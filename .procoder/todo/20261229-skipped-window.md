@@ -25,52 +25,41 @@ Implement in the local faster-whisper path (single and batch): after transcripti
 
 ## Result
 
-Recovery is now gated by the speech detector, with no slice or second limit (user decision, 2026-12-29). Committed on `fix/skipped-window-wide` as `b3b6f7d9`, not pushed. No run on real audio was made with this build. **On the captures, this setting misses 6 accepted segments in 3 stretches, not the one line the brief expects.**
+Critic findings C2-C9 on `4ea68115` are fixed, with origin/main merged first. Code is committed on `fix/skipped-window-wide` as `00b68119`, not pushed. **The real-audio holdout was not re-run on this head.** The reviewer's file on `4ea68115` is a PASS with one info finding (the edge repeat, C3 below).
 
-### What changed
+### What changed in this round
 
-- `generate.py`: every word-free stretch of 10 s or more is read from the extracted (already filtered) 16 kHz wav and given to `faster_whisper.vad.get_speech_timestamps` (CPU, `threshold=0.3`, other options at their defaults). A stretch with speech is re-transcribed whole, once, in time order; the rest are skipped. The ranking, both caps and the 34 s limit are removed. A transcript with no segments now counts as one stretch. The recovered-slice gates and the no-duplicate merge are unchanged.
-- `qc.py` (schema stays 6, which is not released yet): `skip_window_checked`, `_redone`, `_skipped`, `_recovered`, `_empty`, `_failed`, `_detect_failed`. `checked = redone + skipped + detect_failed`; `redone = recovered + empty + failed`. `_gaps` and `_capped` are gone. Each episode with a stretch logs checked, redone, skipped and recovered.
-- `tests/test_skipped_window.py`: 33 tests with invented data and a fake detector; the cap, budget and ranking tests are replaced.
-- `changelog.d/skipped-window.md`: updated.
-
-### What the setting misses
-
-Replay of the 7 captures (holdout not opened) through this build's gates with the show-title gate on, against `vad.jsonl` setting `filtered_t0.3`: 47 segments pass, 41 in stretches the detector hears speech in.
-
-| Capture | Stretch (s)   | Missed                                       |
-| ------- | ------------- | -------------------------------------------- |
-| E2      | 195.34-205.34 | 4 one-word segments, the same word each time |
-| E3      | 67.76-86.96   | 1 segment of 7 words (reads as a theme song) |
-| E6      | 63.72-86.94   | 1 one-word exclamation                       |
-
-- **Why (verified):** the detector reports no speech for these three stretches in all four recorded settings (0.5 and 0.3, raw and filtered), so neither the threshold nor the audio filter explains it, and the whole stretch is skipped.
-- **Unverified:** why Silero hears nothing there (short shouts or singing over music would fit), and which of these the brief meant by "one accepted line"; nothing found identifies it.
-
-### GPU cost
-
-From the captured per-stretch times: 99 of 148 stretches are redone, a mean of 146 s of extra GPU per episode and a worst case of 467 s (all 148: mean 215 s). The repo's bakeoff records about 89 s for a normal 24-minute episode. The detector itself took 1.1-7.8 CPU s per episode in `vad.jsonl`.
+- `generate.py`, C3: a recovered segment is dropped when it starts (or ends) within 0.1 s of a neighbouring line and only repeats that line's last (or first) words.
+- `generate.py`, C4: recovery into an empty transcript now reports the confidence source of the recovered segments, not `none`.
+- `generate.py`, C5: a timestamp that is NaN or infinite is treated as unusable.
+- `generate.py`, C6: recovery stats are popped before the `video-changed` return.
+- `generate.py`, C7: the duplicated admission logic is now `_admitted_span` and `_admitted_segment`; `procoder check` no longer flags the merge function's complexity.
+- `generate.py`, C8: a segment that loses words takes its text from the words kept.
+- `generate.py`, C9: the batch path reuses the measured durations and gets no slice call for an already adapted result.
+- `tests/`: 13 new test cases in `test_skipped_window.py`; one stub in `test_asr_failure_setting.py` takes the new `durations` argument.
+- `changelog.d/skipped-window.md`: mentions the edge repeat.
+- C2: `hallucination.py` and `asr_result.py` added to `Owns:`. The recovered-slice gates need the credit, foreign-script, repeated-filler and show-title helpers in the first and the `compression_ratio` field in the second (commit `7a050fc0`).
 
 ### Checks
 
-- Red first: 14 new or updated tests failed before the change.
-- `PYTEST_XDIST_AUTO_NUM_WORKERS=8 pytest -q` (full suite, `DubTitlerr/.venv`): exit 0.
-- `procoder check` on the four changed files: exit 0, 0 blocking. `ruff check .`: clean.
-- Real Silero (faster-whisper 1.2.1), end to end: synthesised speech (`espeak-ng`) at 100 s in a silent file, written by `extract_wav` with the default audio filter, then `_stretch_has_speech`: `True` for 90-120 s, `False` for 30-60 s and 130-160 s.
-- **Unverified:** that the helper reproduces the `vad.jsonl` spans on library audio; no media was read.
+- Red first: 11 of the new cases fail against the code before this round and pass with it; the other 2 guard lines that must still be kept.
+- `PYTEST_XDIST_AUTO_NUM_WORKERS=8 pytest -q` with `DubTitlerr/.venv/bin` on `PATH`: exit 0 on the second run. The first failed `test_openai_does_not_follow_a_redirect_and_never_forwards_the_key` (`test_bakeoff.py`) and `test_a_redirect_is_refused_and_the_target_never_receives_the_key` (`test_asr_gemini.py`).
+- `procoder check --paths-from` on the 8 changed code, test and changelog files: 0 blocking. `ruff check .`: clean; `ruff format --check` on the changed Python files: clean.
 
-### TRANSCRIBE_VERSION
+### Carried over from the earlier rounds
 
-Stays 4. The decoder options and model are unchanged; only which stretches are re-transcribed changes. A bump would force every stamped episode to re-transcribe. Existing episodes keep their words until their stamp is deleted or a rebuild is forced.
+- Recovery runs on every word-free stretch of 10 s or more where the Silero detector (threshold 0.3) hears speech, with no limit on count or length (user decision, 2026-12-29).
+- Replay of 7 captures: the setting misses 6 accepted segments in 3 stretches where the detector hears no speech in any recorded setting.
+- Extra GPU on the holdout run: 70-173 s per episode against a 139-181 s base.
+- `TRANSCRIBE_VERSION` stays 4: decoder options and model are unchanged, and a bump would re-transcribe every stamped episode. The QC schema is 6; origin/main is still at 5.
+- CI installs neither `numpy` nor `faster-whisper`, so the test of the real detector helper is skipped there.
 
 ### Judgement calls
 
-- Stretches are measured between segment spans, not between words (unchanged from before), so a silent hole inside one long segment is not checked.
-- If the detector fails on a stretch, the stretch is left alone, logged and counted; the episode does not fail.
-- CI installs neither `numpy` nor `faster-whisper`, so the one test of the real helper is skipped there.
+- C3 trade-off: a real immediate repeat that touches a stretch edge is now dropped. The reviewer had judged keeping it correct for that reason.
+- C3 covers a segment that is entirely an echo. An echoed word at the start of a longer recovered segment is kept.
 
 ### Escalations
 
-- **Check the image before release:** `faster_whisper.vad` needs `onnxruntime`. `faster-whisper` declares it (`uv.lock`), but `Dockerfile.builder` takes `faster-whisper` from the `mccloud/subgen` base image, which I did not inspect. Without it every stretch counts as `detect_failed` and recovery is off. Check: `python3 -c "import faster_whisper.vad, onnxruntime"` in the built image.
-- The GPU cost above now has no upper bound per episode.
-- `hallucination.py` and `asr_result.py` were changed by earlier commits on this branch and are outside `Owns:`. This change does not touch them.
+- The two redirect tests above are intermittent and outside this change.
+- C1 is for the lead: record a reviewer verdict for the new head before closing.
