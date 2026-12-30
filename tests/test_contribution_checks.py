@@ -593,3 +593,128 @@ def test_published_state_that_cannot_be_verified_refuses(spoil):
 def test_a_published_ass_that_cannot_be_read_refuses(data):
     verdict = replace(state(data), REWORDED)
     assert not verdict.accepted and verdict.reasons
+
+
+# --- cue text that looks like another subtitle format -------------------------------------
+
+LOOKALIKES = [
+    "[V4+ Styles]",
+    "[V4 Styles]",
+    "V4+ Styles",
+    "v4+ styles",
+    "[Script Info]",
+    "00:00:01:00",
+    "1:00:00:hi",
+    "00:01:00:hi",
+]
+
+
+def recorded(verdict):
+    record = rr.load_record(verdict.record)
+    return [(line["start_ms"], line["end_ms"], line["text_sha256"]) for line in record["lines"]]
+
+
+def expected(cards):
+    return [(a, b, rr.text_sha256(t)) for a, b, t in cards]
+
+
+@pytest.mark.parametrize("text", LOOKALIKES)
+def test_a_line_that_looks_like_another_format_is_recorded_like_any_other(text):
+    cards = with_text(text)
+    verdict = check(cards)
+    assert verdict.accepted, verdict.reasons
+    assert recorded(verdict) == expected(cards)
+
+
+@pytest.mark.parametrize("text", LOOKALIKES)
+@pytest.mark.parametrize("ass", [None, merged_ass()], ids=["srt", "ass"])
+def test_a_replacement_with_such_a_line_records_every_line(ass, text):
+    cards = with_text(text)
+    verdict = replace(state(ass), cards) if ass else replace(state(srt=srt_of()), cards)
+    assert verdict.accepted, verdict.reasons
+    assert recorded(verdict) == expected(cards)
+
+
+@pytest.mark.parametrize("text", LOOKALIKES)
+def test_a_published_srt_with_such_a_line_can_be_corrected(text):
+    old = with_text(text)
+    published = state(srt=srt_of(old))
+    assert codes(replace(published, old)) == {"unchanged"}
+    cards = [*old[:3], (old[3][0], old[3][1], "The ferry was cancelled."), *old[4:]]
+    verdict = replace(published, cards)
+    assert verdict.accepted, verdict.reasons
+    assert recorded(verdict) == expected(cards)
+
+
+@pytest.mark.parametrize(
+    "published",
+    [
+        (merged_ass(), None),
+        (merged_ass(), srt_of()),
+        (merged_ass(style="Default", signs=()), None),
+        (None, srt_of()),
+    ],
+    ids=["merged", "both", "dialogue-only", "srt"],
+)
+def test_lines_are_read_the_way_the_exporter_reads_them(published):
+    ass, srt = published
+    theirs = export_subtitles._published_cards(*(None if d is None else d.decode() for d in (ass, srt)))
+    assert cc._cards(*(None if d is None else d.decode() for d in (ass, srt))) == theirs
+
+
+# --- the longest time an .ass can hold ----------------------------------------------------
+
+ASS_MAX_MS = 35_999_990
+
+
+def test_a_time_past_what_an_ass_can_hold_is_refused():
+    published = state(merged_ass())
+    published["entry"]["duration_seconds"] = 36010.0
+    cards = [*CARDS, (36_000_000, 36_002_000, "Past the limit.")]
+    assert codes(replace(published, cards)) == {"bad_line"}
+    assert codes(check([*CARDS[:-1], (56000, ASS_MAX_MS + 1, "Late.")])) == {"bad_line"}
+
+
+# --- typesetting and empty events under the dialogue style --------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [r"{\p1}m 0 0 l 100 0 100 100{\p0}", r"{\pos(10,10)}Shop"],
+    ids=["drawing", "positioned"],
+)
+def test_typesetting_under_the_dialogue_style_is_refused_not_dropped(text):
+    published = state(merged_ass(signs=(SIGN, event(30000, 31000, text))))
+    assert codes(replace(published, REWORDED)) == {"unsupported_published"}
+
+
+def test_an_event_with_no_words_under_the_dialogue_style_is_kept():
+    blank = event(30000, 31000, r"{\an8}")
+    published = state(merged_ass(signs=(SIGN, blank)))
+    verdict = replace(published, REWORDED)
+    assert verdict.accepted, verdict.reasons
+    assert blank.encode() in verdict.files["ass"]
+
+
+# --- links hidden by combining marks ------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["see evil.\u0301com", "see evil.c\u0301om", "see evil\u0301.com", "see evil.\u0107om"])
+def test_a_combining_mark_does_not_hide_a_link(text):
+    assert "link_or_email" in codes(check(with_text(text)))
+
+
+def test_accented_dialogue_is_not_taken_for_a_link():
+    verdict = check(with_text("Ren\u00e9e said no.\u00c9 voil\u00e0, the caf\u00e9 is shut."))
+    assert verdict.accepted, verdict.reasons
+
+
+# --- base_sha256 must be sent -------------------------------------------------------------
+
+
+def test_a_submission_without_base_sha256_is_refused():
+    sent = submission()
+    del sent["base_sha256"]
+    verdict = cc.check_contribution(sent)
+    assert codes(verdict) == {"bad_submission"}
+    assert "base_sha256" in verdict.reasons[0].message

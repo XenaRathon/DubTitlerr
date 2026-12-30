@@ -40,7 +40,7 @@ from collections import deque
 from dataclasses import dataclass
 
 import pysubs2
-from pysubs2.formats.substation import SubstationFormat
+from pysubs2.formats.substation import MAX_REPRESENTABLE_TIME, SubstationFormat
 
 import publish_gate
 import reflow
@@ -53,7 +53,8 @@ from tools import export_subtitles
 MAX_LINES = review_record.MAX_LINES
 MAX_LINE_CHARS = 1000
 MAX_TOTAL_CHARS = 128 * 1024
-MAX_MS = 24 * 60 * 60 * 1000
+# 9:59:59.99: an .ass holds no later time and would clamp one without saying so.
+MAX_MS = MAX_REPRESENTABLE_TIME
 # A shorter line can round to nothing in the .ass, whose times are centiseconds.
 MIN_LINE_MS = 20
 END_TOLERANCE_S = 0.5
@@ -136,7 +137,9 @@ def _positive_seconds(value) -> float | None:
 
 
 def _shows_link(text: str) -> bool:
-    return bool(_LINK.search(_INVISIBLE.sub("", unicodedata.normalize("NFKC", text))))
+    # Decomposed, so that a mark composed into a letter comes off with the rest.
+    plain = "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.category(char).startswith("M"))
+    return bool(_LINK.search(_INVISIBLE.sub("", plain)))
 
 
 # --- the envelope -----------------------------------------------------------------------
@@ -150,6 +153,8 @@ def _envelope(submission) -> tuple:
     unknown = sorted(ascii(name) for name in set(submission) - _FIELDS)
     if unknown:
         reasons.append(Reason("bad_submission", f"unknown field(s): {', '.join(unknown)[:200]}"))
+    if "base_sha256" not in submission:
+        reasons.append(Reason("bad_submission", "base_sha256 is missing (null for an episode with nothing published)"))
     if submission.get("rights_confirmed") is not True:
         reasons.append(Reason("rights_not_confirmed", "the contributor has not confirmed they may share the lines"))
     key = submission.get("episode_key")
@@ -192,7 +197,9 @@ def _check_size(lines: list) -> None:
             and _is_ms(line["end_ms"])
             and isinstance(line["text"], str)
         ):
-            raise _refuse("bad_line", f"line {number} is not {{start_ms, end_ms, text}} with whole milliseconds and a string")
+            raise _refuse(
+                "bad_line", f"line {number} is not {{start_ms, end_ms, text}} with a string and whole milliseconds up to {MAX_MS}"
+            )
         if len(line["text"]) > MAX_LINE_CHARS:
             raise _refuse("line_too_long", f"line {number} is over {MAX_LINE_CHARS} characters")
         total += len(line["text"])
@@ -322,14 +329,15 @@ def _render_srt(lines: list) -> str:
 
 def _dialogue_style(subs: pysubs2.SSAFile) -> str:
     """The style of the spoken lines: ours in a merged .ass, else the only one a dialogue-only
-    file uses."""
-    if export_subtitles.DIALOGUE_STYLE in subs.styles:
-        return export_subtitles.DIALOGUE_STYLE
+    file uses. Typesetting under it is refused: replacing the speech would lose it."""
     shown = [event for event in subs if not event.is_comment]
     used = {event.style for event in shown}
-    if len(used) != 1 or any(_TYPESET.search(event.text) for event in shown):
+    style = export_subtitles.DIALOGUE_STYLE
+    if style not in subs.styles:
+        style = used.pop() if len(used) == 1 else None
+    if style is None or any(_TYPESET.search(event.text) for event in shown if event.style == style):
         raise _refuse("unsupported_published", "the speech in the published .ass cannot be told apart from its signs")
-    return used.pop()
+    return style
 
 
 def _event_style(line: str) -> str | None:
@@ -349,12 +357,15 @@ def _render_ass(published: str, lines: list) -> str:
     subs = _events(published, "ass")
     style = _dialogue_style(subs)
 
-    def is_ours(event):
+    def is_styled(event):
         return not event.is_comment and event.style == style
+
+    def is_ours(event):  # an event with no words is not speech: it stays as written
+        return is_styled(event) and bool(review_record.canonical_text(event.text))
 
     rows = published.split("\n")
     slots = [index for index, row in enumerate(rows) if _event_style(row) == style]
-    old = dict(zip(slots, filter(is_ours, subs), strict=True))
+    old = {index: event for index, event in zip(slots, filter(is_styled, subs), strict=True) if is_ours(event)}
     kept = {(stamp(e.start), stamp(e.end), review_record.canonical_text(e.text)): rows[i] for i, e in old.items()}
 
     pending = deque()
@@ -396,9 +407,38 @@ def _render(lines: list, old_files: dict | None) -> dict:
     }
 
 
+def _cards(ass_text: str | None, srt_text: str | None) -> list:
+    """The spoken lines, chosen as export_subtitles._published_cards chooses them, but each file
+    read as the format it is: a cue's words can make a reader that guesses take it for another."""
+    if ass_text is None and srt_text is None:
+        return []
+    subs = _events(srt_text, "srt") if ass_text is None else _events(ass_text, "ass")
+    merged = ass_text is not None and export_subtitles.DIALOGUE_STYLE in subs.styles
+    cards = []
+    for event in subs:
+        if event.is_comment or (merged and event.style != export_subtitles.DIALOGUE_STYLE):
+            continue
+        if not review_record.canonical_text(event.text):
+            continue
+        start = max(0, int(event.start))
+        cards.append({"start_ms": start, "end_ms": max(start, int(event.end)), "text": event.text})
+    return cards
+
+
+def _check_cards(cards: list, lines: list, *, ass: bool) -> None:
+    """The record is built from these cards: they have to be exactly the lines sent."""
+    at = SubstationFormat.ms_to_timestamp if ass else int
+    read, sent = (
+        sorted((at(c["start_ms"]), at(c["end_ms"]), review_record.canonical_text(c["text"])) for c in items)
+        for items in (cards, lines)
+    )
+    if read != sent:
+        raise _refuse("render_failed", "the files built from these lines do not read back as them")
+
+
 def _spoken(ass: bytes | None, srt: bytes | None) -> list:
     """The spoken lines as the exporter reads them, in comparable form."""
-    cards = export_subtitles._published_cards(*(None if data is None else _text_of(data) for data in (ass, srt)))
+    cards = _cards(*(None if data is None else _text_of(data) for data in (ass, srt)))
     return [(card["start_ms"], card["end_ms"], review_record.canonical_text(card["text"])) for card in cards]
 
 
@@ -450,7 +490,8 @@ def _check(submission, published) -> Verdict:
 
     ass_text, srt_text = (None if files[kind] is None else _text_of(files[kind]) for kind in ("ass", "srt"))
     subtitle = export_subtitles._subtitle_hashes(files["ass"], files["srt"])
-    cards = export_subtitles._published_cards(ass_text, srt_text)
+    cards = _cards(ass_text, srt_text)
+    _check_cards(cards, lines, ass=ass_text is not None)
     try:
         if prior:
             record = review_record.reconcile(prior, subtitle, cards)
