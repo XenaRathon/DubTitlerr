@@ -676,13 +676,20 @@ def test_a_sign_that_never_shows_is_accepted_and_does_not_stand_in_for_dialogue(
     assert "low_coverage" in codes(cc.check_contribution(submission({"ass": ass(CARDS[:6], extra=late)})))
 
 
+def _cues(body, count):
+    return "".join(f"{n}\n00:00:01,000 --> 00:00:03,000\n{body}\n\n" for n in range(1, count + 1)).encode()
+
+
 @pytest.mark.parametrize(
     "files",
     [
         {"ass": ass(header="x[" + "a" * 60_000 + "\n")},
+        {"ass": ass(header="\ufeffxxx[" + "a" * 60_000 + "\n")},
         {"srt": srt() + b"<a\n\n" * 100_000},
+        {"srt": _cues("<" + " " * 3999, 200)},
+        {"srt": _cues("a" + "\n" * 7000 + "b", 40)},
     ],
-    ids=["open-bracket", "open-tag-across-blank-lines"],
+    ids=["open-bracket", "open-bracket-after-bom", "open-tag-across-blank-lines", "space-run", "blank-line-run"],
 )
 def test_text_the_parser_would_choke_on_is_refused_quickly(files):
     started = time.process_time()
@@ -717,3 +724,9 @@ def test_every_accepted_mutation_of_an_srt_is_what_the_parser_writes_back():
 def test_text_before_the_first_srt_cue_is_not_silently_dropped():
     data = b"1\n00:00:00,100 -\n-> 00:00:00,900\nNever read.\n\n" + srt()
     assert "bad_format" in codes(cc.check_contribution(submission({"srt": data})))
+
+
+@pytest.mark.parametrize("text", ["www.example.{a{b}org", "bit.{a{b}ly/abc", "see {x}www.{{y}example.org{"])
+def test_a_tag_ends_at_the_first_closing_brace_as_a_player_reads_it(text):
+    extra = f"Dialogue: 0,0:00:30.00,0:00:31.00,Sign,,0,0,0,,{text}\n"
+    assert codes(cc.check_contribution(submission({"ass": ass(extra=extra)}))) == {"link_or_email"}

@@ -47,8 +47,9 @@ from tools import export_subtitles
 
 KINDS = ("ass", "srt")
 # The largest published .ass measured 2026-12-29 was 112 MiB uncompressed (0.7 MiB as .ass.xz):
-# heavy sign typesetting. A lower ceiling would refuse the project's own files.
-MAX_BYTES = {"ass": 128 * 1024 * 1024, "srt": 16 * 1024 * 1024}
+# heavy sign typesetting. A lower ceiling would refuse the project's own files. The largest
+# published .srt was 95 KB; pysubs2's tag regexes get very slow on hostile ones much larger.
+MAX_BYTES = {"ass": 128 * 1024 * 1024, "srt": 1024 * 1024}
 END_TOLERANCE_S = 0.5
 # Cue edges this close to a checked line are touching it, not on screen with it: .ass times
 # are centiseconds and .srt times milliseconds.
@@ -61,6 +62,8 @@ MAX_HEADER_LINE = 64 * 1024
 MAX_SRT_BLOCK = 2 * review_record.MAX_TEXT_CHARS
 # pysubs2's heading regex is quadratic on an unclosed bracket, so a longer one never reaches it.
 MAX_HEADING_LINE = 200
+# pysubs2 is also quadratic in a run of spaces or blank lines inside an .srt cue.
+_SRT_LONG_SPACE = re.compile(r"\s{100}")
 
 _FIELDS = {"episode_key", "rights_confirmed", "duration_seconds", "base_sha256", "files"}
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -82,9 +85,9 @@ _LINK = re.compile(
 )
 # Characters that take no space on screen, so a link reads the same with them in it.
 _INVISIBLE = re.compile(r"[\u00ad\u034f\u061c\u180e\u200b-\u200f\u2060-\u2064\ufe00-\ufe0f\ufeff]")
-_TAG = re.compile(r"\{[^{}]*\}")
+_TAG = re.compile(r"\{[^}]*\}")  # a tag ends at the first closing brace, whatever it holds
 _BREAK = re.compile(r"\\[Nnh]")
-_OVERRIDE = re.compile(f"{_TAG.pattern}|{_BREAK.pattern}")
+_OVERRIDE = re.compile(rf"\{{[^{{}}]*\}}|{_BREAK.pattern}")
 _SRT_STYLE_TAG = re.compile(r"</?[ibus]>", re.IGNORECASE)
 # The layouts pysubs2 assumes. A player follows the Format line, so any other one would show
 # something these checks did not read.
@@ -168,6 +171,17 @@ def _positive_seconds(value) -> float | None:
 
 def _shows_link(text: str) -> bool:
     return bool(_LINK.search(_INVISIBLE.sub("", unicodedata.normalize("NFKC", text))))
+
+
+def _without_tags(line: str) -> str:
+    """An .ass line without its override tags. Nothing after the last closing brace can be a
+    tag, and leaving it out of the search keeps a run of opening braces from being quadratic."""
+    end = line.rfind("}") + 1
+    return _TAG.sub("", line[:end]) + line[end:]
+
+
+def _heading_text(line: str) -> str:
+    return line.lstrip("\ufeff").strip()
 
 
 def _envelope(submission) -> tuple:
@@ -268,7 +282,7 @@ def _ass_events(lines: list) -> list:
     of [V4+ Styles] and [Events] once, with its one standard Format line ahead of its entries."""
     section, seen, formatted, events = "", Counter(), Counter(), []
     for line in lines:
-        bare = line.lstrip("\ufeff").strip()
+        bare = _heading_text(line)
         # pysubs2's own test for a heading, which allows a few characters before the bracket.
         if bare.startswith("[") or SECTION_HEADING.match(bare):
             section = line.lstrip("\ufeff").rstrip(" \t")
@@ -378,7 +392,7 @@ def _safety_reasons(kind: str, text: str, subs, cards: list) -> list:
         spoken = "\n".join(card["text"] for card in cards)
         headers = "\n".join(line for line in text.split("\n") if not line.startswith("Dialogue:"))
         shown = (event.text for event in subs or () if not event.is_comment)
-        visible = "\n".join(_BREAK.sub(" ", _TAG.sub("", line)) for line in shown)
+        visible = "\n".join(_BREAK.sub(" ", _without_tags(line)) for line in shown)
     reasons = []
     if "\x00" in text or _CONTROL.search(spoken):
         reasons.append(Reason("control_chars", f"the .{kind} contains control or text-direction characters"))
@@ -392,11 +406,13 @@ def _safety_reasons(kind: str, text: str, subs, cards: list) -> list:
 def _overlong(kind: str, text: str) -> bool:
     """Lengths checked before anything parses the file. An .srt cue runs to the next timing line,
     blank lines included."""
+    if kind == "srt" and _SRT_LONG_SPACE.search(text):
+        return True
     block = 0
     for line in text.split("\n"):
         if kind == "ass":
             limit = MAX_EVENT_LINE if line.startswith(("Dialogue:", "Comment:")) else MAX_HEADER_LINE
-            if "[" in line.strip()[:4]:
+            if "[" in _heading_text(line)[:4]:
                 limit = MAX_HEADING_LINE
             if len(line) > limit:
                 return True
