@@ -2,9 +2,12 @@
 guard that keeps human review. Invented shows and dialogue throughout."""
 
 import hashlib
+import random
+import re
 import socket
 import time
 
+import pysubs2
 import pytest
 
 import contribution_checks as cc
@@ -536,3 +539,181 @@ def test_a_style_value_a_reader_replaces_with_a_default_is_still_a_change():
     state = checked(0)
     spoiled = ass(reworded(3)).replace(b"&H00FFFFFF", b"nonsense", 1)
     assert codes(replacement(state, files={"ass": spoiled, "srt": srt(reworded(3))})) == {"needs_second_install"}
+
+
+# --- agreement with the library that reads the file ---------------------------------------
+
+
+def _ass_only_checked():
+    """A published .ass-only episode whose first line a person has checked."""
+    verdict = cc.check_contribution(submission({"ass": ass()}))
+    record = rr.load_record(verdict.record)
+    return published(verdict, record=rr.set_checked(record, [record["lines"][0]["id"]]))
+
+
+_FIRST_TIMES = b"00:00:01,000 --> 00:00:03,000"
+
+_ODD_TIMINGS = [
+    b"0:0:1,000 --> 0:0:3,000",
+    b"100:00:01,000 --> 100:00:03,000",
+    b"-00:00:01,000 --> 00:00:03,000",
+    b"00:00:01,000 00:00:03,000",
+    b"00:00:01,000 --> 00:00:03,000 X1:0",
+    b"00:00:01.0 --> 00:00:03,000",
+    "00:00:0\u0661,000 --> 00:00:03,000".encode(),
+]
+
+
+@pytest.mark.parametrize("times", _ODD_TIMINGS)
+def test_a_new_srt_timing_line_in_another_form_is_refused(times):
+    data = srt().replace(_FIRST_TIMES, times)
+    assert "bad_format" in codes(cc.check_contribution(submission({"srt": data})))
+
+
+@pytest.mark.parametrize("times", _ODD_TIMINGS)
+def test_an_added_srt_cannot_change_a_checked_line_through_its_timing_line(times):
+    data = srt(reworded(0, "DIFFERENT TEXT SHOWN NOW.")).replace(_FIRST_TIMES, times)
+    verdict = replacement(_ass_only_checked(), files={"ass": ass(), "srt": data})
+    assert not verdict.accepted, verdict.status
+
+
+def test_balancing_a_bogus_arrow_with_an_arrowless_timing_line_is_refused():
+    data = srt().replace(b"00:00:09,000 --> 00:00:11,000", b"00:00:09,000 00:00:11,000").replace(b"pier 0.", b"pier 0. -->")
+    assert "bad_format" in codes(cc.check_contribution(submission({"srt": data})))
+
+
+@pytest.mark.parametrize("text", ["{extra words}The ferry leaves from pier 0.", "Wait\\Nhere.", "< i >Pier 0.</ i >"])
+def test_srt_text_that_is_read_differently_from_what_is_written_is_refused(text):
+    verdict = cc.check_contribution(submission({"srt": srt(reworded(0, text))}))
+    assert not verdict.accepted
+    assert codes(verdict) <= {"bad_format", "markup"}, verdict.reasons
+
+
+def test_an_old_srt_that_cannot_be_read_exactly_cannot_hide_a_change():
+    state = checked(0)
+    old = state["files"]["srt"].replace(b"pier 0.", b"pier 0.{secret words}")
+    record = rr.load_record(state["record"])
+    record["subtitle"]["srt_sha256"] = hashlib.sha256(old).hexdigest()
+    record["subtitle_fingerprint"] = rr.subtitle_fingerprint(record["subtitle"])
+    data = rr.dumps_record(record).encode()
+    state["files"]["srt"], state["record"] = old, data
+    state["entry"]["files"]["srt"]["sha256"] = hashlib.sha256(old).hexdigest()
+    state["entry"]["review"]["sha256"] = hashlib.sha256(data).hexdigest()
+    assert codes(replacement(state, reworded(3))) == {"needs_second_install"}
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["x[Fonts]\nfontname: x.ttf\nAAAA\n", "; [Fonts]\nfontname: x.ttf\nAAAA\n", "x[Graphics]\nfilename: x.png\nAAAA\n"],
+)
+def test_a_section_heading_only_the_parser_sees_is_refused(header):
+    verdict = cc.check_contribution(submission({"ass": ass(header="\n" + header)}))
+    assert "bad_format" in codes(verdict), verdict.reasons
+
+
+@pytest.mark.parametrize("stamp", [b"0:00:01.0", b"0:00:01.000", b"00:00:01.00", b"0:00:61.00"])
+def test_an_ass_time_in_another_form_is_refused(stamp):
+    data = _ass_with(b"Dialogue: 0,0:00:01.00,", b"Dialogue: 0," + stamp + b",")
+    assert "bad_format" in codes(cc.check_contribution(submission({"ass": data})))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "\u00a0Dialogue: 0,0:00:30.00,0:00:31.00,Sign,,0,0,0,,x\n",
+        "dialogue: 0,0:00:30.00,0:00:31.00,Sign,,0,0,0,,x\n",
+    ],
+)
+def test_an_event_line_the_parser_and_a_player_may_disagree_on_is_refused(line):
+    assert "bad_format" in codes(cc.check_contribution(submission({"ass": ass(extra=line)})))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Visit bit.ly/abc now.",
+        "Go to example.org now.",
+        "Visit www.exa\u200bmple.org now.",
+        "Visit www.exa\u00admple.org now.",
+        "Visit www\uff0eexample\uff0eorg now.",
+        "Join discord.gg/abc now.",
+    ],
+)
+@pytest.mark.parametrize("kind", ["ass", "srt"])
+def test_a_disguised_or_bare_link_is_refused(kind, text):
+    build = {"ass": ass, "srt": srt}[kind]
+    assert "link_or_email" in codes(cc.check_contribution(submission({kind: build(reworded(0, text))})))
+
+
+@pytest.mark.parametrize(
+    "text", ["Wait.\\NNet profit is up.", "I said no.Me too.", "It is done.It is.", "Dr.Stone and/or Mr.Osomatsu."]
+)
+def test_ordinary_punctuation_is_not_a_link(text):
+    assert cc.check_contribution(submission({"ass": ass(reworded(0, text))})).accepted
+
+
+def test_a_dotted_show_name_is_not_a_link():
+    key = "Mr.Osomatsu/Season 01/Mr.Osomatsu - S01E01"
+    assert cc.check_contribution(submission(episode_key=key)).accepted
+
+
+@pytest.mark.parametrize(
+    "event, code",
+    [
+        ("Dialogue: 0,0:00:00.00,9:59:59.99,Sign,,0,0,0,,Harbor", "past_end"),
+        ("Dialogue: 0,0:02:00.00,0:00:01.00,Sign,,0,0,0,,Harbor", "bad_time"),
+        ("Dialogue: 0,0:00:40.00,0:00:30.00,Sign,,0,0,0,,Harbor", "bad_time"),
+    ],
+)
+def test_a_timing_fault_in_a_sign_is_refused(event, code):
+    assert code in codes(cc.check_contribution(submission({"ass": ass(extra=event + "\n")})))
+
+
+def test_a_sign_that_never_shows_is_accepted_and_does_not_stand_in_for_dialogue():
+    extra = "Dialogue: 0,0:00:30.00,0:00:30.00,Sign,,0,0,0,,x\n"
+    assert cc.check_contribution(submission({"ass": ass(extra=extra)})).accepted
+    late = "Dialogue: 0,0:00:58.00,0:00:59.00,Sign,,0,0,0,,x\n"
+    assert "low_coverage" in codes(cc.check_contribution(submission({"ass": ass(CARDS[:6], extra=late)})))
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"ass": ass(header="x[" + "a" * 60_000 + "\n")},
+        {"srt": srt() + b"<a\n\n" * 100_000},
+    ],
+    ids=["open-bracket", "open-tag-across-blank-lines"],
+)
+def test_text_the_parser_would_choke_on_is_refused_quickly(files):
+    started = time.process_time()
+    assert not cc.check_contribution(submission(files)).accepted
+    assert time.process_time() - started < 3
+
+
+_PIECES = ["0", "1", "9", ":", ",", ".", " ", "-", ">", "<", "i", "/", "{", "}", "\\", "N", "\n", "\n\n", "-->", "\u00a0"]
+
+
+def test_every_accepted_mutation_of_an_srt_is_what_the_parser_writes_back():
+    """Whatever the checks accept, writing the parser's cues out again gives the file they read."""
+    rng = random.Random(224)
+    plain = srt([(1000, 3000, "<i>Pier one.</i>"), *CARDS[1:]]).decode()
+    stamp = pysubs2.formats.SubripFormat.ms_to_timestamp
+    accepted = 0
+    for _ in range(1500):
+        at = rng.randrange(len(plain))
+        text = plain[:at] + rng.choice(_PIECES) + plain[at + rng.randrange(3) :]
+        verdict = cc.check_contribution(submission({"srt": text.encode()}))
+        if not verdict.accepted:
+            continue
+        accepted += 1
+        written = [
+            f"{stamp(e.start)} --> {stamp(e.end)}\n{e.plaintext}" for e in pysubs2.SSAFile.from_string(text, format_="srt")
+        ]
+        read = re.sub(r"(?m)^ *\d+ *\n(?=.*-->)", "", re.sub(r"</?[ibus]>", "", text))
+        assert " ".join(read.split()) == " ".join(" ".join(written).split()), repr(text)
+    assert accepted > 100
+
+
+def test_text_before_the_first_srt_cue_is_not_silently_dropped():
+    data = b"1\n00:00:00,100 -\n-> 00:00:00,900\nNever read.\n\n" + srt()
+    assert "bad_format" in codes(cc.check_contribution(submission({"srt": data})))
