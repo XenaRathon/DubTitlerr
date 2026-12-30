@@ -1223,13 +1223,23 @@ def locked(show: str, dir: str = DECISIONS_DIR):
     the moment it was replaced. The sidecar's inode never changes, so the lock stays on the
     same file across every write.
 
+    Raises StoreError when the lock cannot be taken (the directory is a symlink loop, unreadable or unwritable); an error
+    from inside the block passes through unchanged.
+
     Advisory, not mandatory: a caller that skips this and calls `load`/`save` directly is
     unprotected, same as before this existed. Every writer in this repo (`review_server.py`,
     `unresolved.py`) takes it; that is the whole of the guarantee."""
-    os.makedirs(dir, exist_ok=True)
-    fd = os.open(path_for(show, dir) + ".lock", os.O_CREAT | os.O_RDWR, 0o644)
+    lock = path_for(show, dir) + ".lock"
+    fd = None
     try:
+        os.makedirs(dir, exist_ok=True)
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o644)
         fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError as e:
+        if fd is not None:
+            os.close(fd)
+        raise StoreError(f"{lock} could not be locked ({e})") from e
+    try:
         yield
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)

@@ -58,6 +58,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import quote
 
@@ -1001,8 +1002,9 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
     if needs_save and show:
         with _WRITE_LOCK:
             ddir = decisions.DECISIONS_DIR
-            with decisions.locked(show, ddir):
+            with ExitStack() as held:
                 try:
+                    held.enter_context(decisions.locked(show, ddir))
                     fresh = decisions.load_strict(show, ddir)
                 except decisions.StoreError as error:
                     return {"error": str(error)}
@@ -1167,8 +1169,9 @@ def handle_shared_decide(verdicts: list) -> dict:
             by_show.setdefault(r["show"], []).append((r, verdict, text, targets.get(sid, [])))
         saved, ddir = 0, decisions.DECISIONS_DIR
         for show, wanted in by_show.items():
-            with decisions.locked(show, ddir):
+            with ExitStack() as held:
                 try:
+                    held.enter_context(decisions.locked(show, ddir))
                     store = decisions.load_strict(show, ddir)
                 except decisions.StoreError as error:
                     errors.append({"id": None, "error": str(error)})
@@ -2098,7 +2101,10 @@ def route_full(method: str, path: str, body: dict, token, client: str = "", head
     decision = review_auth.decide(method, bare, hdrs)
     if decision.status is not None:
         return decision.status, {"error": decision.error}, {}
-    result = _route(method, path, bare, body, decision, client, hdrs)
+    try:
+        result = _route(method, path, bare, body, decision, client, hdrs)
+    except decisions.StoreError as error:  # a write handler that could not take the show's lock
+        result = 200, {"error": str(error)}
     status, payload, extra = result if len(result) == 3 else (*result, {})
     p = decision.principal
     if p is not None and p.kind == "session" and p.refresh and status < 400 and "Set-Cookie" not in extra:
@@ -2560,6 +2566,7 @@ def render_page(stem: str = "") -> str:
             '<hr><div id="removed-lines"><p><b>Removed lines</b> — restore one to bring it back on the '
             f"next Apply.</p><ul>{items}</ul></div>"
         )
+    error_html = f"<p><b>{html.escape(str(doc['error']))}</b></p>" if doc.get("error") else ""
     missing_html = ""
     if stem and doc.get("missing_sidecar"):
         missing_html = (
@@ -2617,6 +2624,7 @@ def render_page(stem: str = "") -> str:
         f"<style>{_CSS}</style>"
         "<h1>Review</h1>"
         f"{controls}"
+        f"{error_html}"
         f"{missing_html}"
         f"{removed_html}"
         f"<div id=list>{''.join(rows)}</div>"
