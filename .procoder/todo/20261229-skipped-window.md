@@ -1,6 +1,6 @@
 # fix: recover speech skipped by a whole decode window
 
-Status: open
+Status: closed 2026-12-30
 Created: 2026-12-29
 Type: code
 Assigned: coder (freebuff), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -18,10 +18,37 @@ Implement in the local faster-whisper path (single and batch): after transcripti
 
 ## Acceptance criteria
 
-- [ ] A fake model that skips a window has its speech recovered with correct timestamps; music-only slices add nothing; both covered by tests that fail without the fix.
-- [ ] `procoder check` has no blocking finding.
+- [x] A fake model that skips a window has its speech recovered with correct timestamps; music-only slices add nothing; both covered by tests that fail without the fix.
+- [x] `procoder check` has no blocking finding.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=d3ac5088ed68f658eecc8d83689e5e6a3aa7e4958e5ec54e9f67cbd872bd067d -->
+
+Head: 1903bf3bafdd21a3da6c0176ec06c1430d83b3e1
+Criteria sha256: 731d10b1a80385e4e5c164d57d977b33cca57cf6ffe9891ea71059b072c709c3
+
+- reviewer: dubtitlerr-reviewer; review_sha 1903bf3bafdd21a3da6c0176ec06c1430d83b3e1; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-skipped-window/reviewer-1903bf3.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: dubtitlerr-critic; review_sha 1903bf3bafdd21a3da6c0176ec06c1430d83b3e1; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-skipped-window/critic-1903bf3.json; findings: 0 blocker, 0 should-fix, 2 nit, 3 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52661513399/job/162970740042 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52661513399/job/162970739674 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52661513399/job/162970740073 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/162971006643                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52661517939/job/162970749580 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52661517939/job/162970750106 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52661517939/job/162970749816 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52661517939/job/162970750004 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52661517939/job/162970749990 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52661517939/job/162970749941 |
+
+<!-- close-gate:end -->
 
 ## Result
 
