@@ -114,3 +114,26 @@ Evidence (verified):
 Not pushed.
 
 Escalation: `docs/wiki/How-To-Guides.md` (outside `Owns:`) says "Machine proposals and `accept` still obey the reading-speed limit." Suggested wording: "Machine proposals and `accept` obey the reading-speed limit, except that a card already over it takes a change that only corrects a glossary name."
+
+### Result (second reviewer fix round, on `d1dd20ef`)
+
+R1 is fixed: "Maam" and the other contraction spellings are no longer replaced by a name. This supersedes the "hand-written list" note under remaining risk above.
+
+`card_fit.py` now decides "ordinary word" by rule, not by listing cases:
+
+- The replaced word and every word-list entry are compared without apostrophes, so `ma'am` in the list covers "Maam". The list's apostrophe entries are read in `card_fit.py`; `glossary.py` is unchanged.
+- An ordinary word followed by `ve`, `of`, `nt`, `ll`, `re` or `d` is never replaced ("Mightve", "Wouldof", "Kindof", "Mightnt").
+- The informal list now holds only slang; the contraction spellings in it are covered by the two rules.
+
+The cost is that a mangled name that happens to read as an ordinary word plus one of those endings, or as a possessive without its apostrophe, stays refused on an over-limit card.
+
+**Remaining risk:** contraction cover now depends on the installed word list having apostrophe entries (`wamerican` does). Slang that the list lacks is still a hand-written list.
+
+Evidence (verified):
+
+- New tests failed before the change (the reviewer's five cases, the other spoken forms, and the sweeps over apostrophe entries), and pass after it.
+- Sweep over every apostrophe entry of Debian `wamerican` 2020.12.07-4, with and without the apostrophe: none is replaceable. Run with `WORDLIST_PATH` set to the saved copy; this machine has no installed list, so that one test skips by default and a sweep over the 92 non-possessive entries always runs.
+- name-run-6: all 2636 distinct words of the 1779 cards get the same replaceable-or-not answer as at `d1dd20ef`, so the measurement is unchanged (21 fixed, 76 missed).
+- `PYTEST_XDIST_AUTO_NUM_WORKERS=8 python -m pytest -q`: exit 0 (the thread warning from `test_repair_transport_retry.py` remains). `ruff check .`: clean. `procoder check` on the two changed files: 0 blocking, 0 unformatted.
+
+Not pushed.
