@@ -16,7 +16,7 @@ that shipped since.
 
 - A new lock file, `<episode>.dubtitles.episode.lock`, is written beside each episode's outputs.
 - Added env var `FEEDBACK_PROMPT` (default `true`, also in Settings > General). It has no visible effect before 0.6.0.
-- New state files in the config volume: `feedback_processed.json`, written when an episode is delivered, and `feedback_prompt.json`, written when the card is dismissed through `POST /api/feedback`.
+- New state files in the config volume: `feedback_processed.json`, written when an episode is delivered, and `feedback_prompt.json`, written by `POST /api/feedback`.
 - New glossary key `deleted_names`, written when you delete a name on the Glossary page.
 - New optional glossary key `exact_only`: a list of names that are never a fuzzy or phonetic correction target.
 - Manifest entries gain an optional `review` pointer (`path`, `sha256`). Entries without it stay valid.
