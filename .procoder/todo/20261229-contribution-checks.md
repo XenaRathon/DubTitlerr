@@ -27,19 +27,19 @@ Build the checks as a standalone module with no network and no service, for the 
 
 ## Result
 
-The checks are built as `contribution_checks.py` and committed on `feat/contribution-checks` (not pushed): commits `24c9bd51`, `5b9b87b8` and `2ce091d2`, then `origin/main` merged in (`186504fa`, which brings #448's waiting-proposal changes to `review_record.py`). Nothing calls it yet. Acceptance boxes are left for close.
+The checks are built as `contribution_checks.py` and committed on `feat/contribution-checks` (not pushed): commits `24c9bd51`, `5b9b87b8`, `2ce091d2` and `56e07e40`, with `origin/main` merged in (`186504fa`, which brings #448's waiting-proposal changes to `review_record.py`) before the last of them. Nothing calls it yet. Acceptance boxes are left for close.
 
 ### What changed
 
 - `contribution_checks.py` (new): `check_contribution(submission, published) -> Verdict`. No network, service or writes.
-- `tests/test_contribution_checks.py` (new): 111 cases, invented text only.
+- `tests/test_contribution_checks.py` (new): 132 cases, invented text only.
 - `Dockerfile.builder`: module added to `COPY`.
 - `docs/AGENT-GUIDE.md`: file map row.
 
 ### What it checks
 
 - **Envelope:** known fields only (a contributor cannot claim review state), `rights_confirmed` is `True`, safe episode key, positive duration, and `base_sha256` equal to what is published.
-- **Format:** strict UTF-8, readable `.ass`/`.srt` with no cue silently dropped, the standard `.ass` `Format:` lines, only `<i> <b> <u> <s>` markup in `.srt`, bounded line lengths and file sizes, no embedded fonts or graphics.
+- **Format:** strict UTF-8, readable `.ass`/`.srt` with no cue silently dropped, only the known `.ass` section headers with one standard `Format:` line each, only `<i> <b> <u> <s>` markup in `.srt`, bounded line lengths and file sizes, no embedded fonts or graphics.
 - **Safety:** no control or text-direction characters in spoken lines, no link or email address in anything visible or in the episode key, no local path in spoken lines or `.ass` headers. Aegisub editor sections are removed and the verdict says so.
 - **Timing, per file:** positive durations, order, no overlap, nothing past the duration (+0.5 s), and the existing `publish_gate` minimums (last line at 90% of the episode, 6 lines a minute).
 - **Human review:** a reviewed file is never replaced; nothing shown during a checked line may change in either format; a published format cannot be dropped; published state that does not verify refuses.
@@ -47,10 +47,10 @@ The checks are built as `contribution_checks.py` and committed on `feat/contribu
 ### Evidence, per criterion
 
 1. **Passing new contribution:** `test_a_passing_new_contribution_is_unreviewed_and_ready_to_publish`.
-2. **Refusals with reasons, never raises:** the envelope, format/safety, timing and hostile-text tests. Review of the first version found two ways to hang it (quadratic regexes: 23 s on 100k characters) and two ways to change a checked line unseen (`pysubs2` ignores `Format:` and drops `.srt` tags); each has a test.
+2. **Refusals with reasons, never raises:** the envelope, format/safety, timing and hostile-text tests. Review of the first version found two ways to hang it (quadratic regexes: 23 s on 100k characters) and two ways to change a checked line unseen (`pysubs2` ignores `Format:` and drops `.srt` tags); each has a test. A last review found that a near-miss header such as `[V4+ Styles] x` skipped the `Format:` check; fixed in `56e07e40`, with its tests.
 3. **Human review kept:** the `replacing a published episode` tests.
 4. **Rollback:** `test_replacing_an_unreviewed_file_names_what_it_replaces` and the stale-base test. The revert itself is the publisher's.
-5. **Published corpus** (`XenaRathon/DubTitlerr-subtitles` at `3e916bd`, code at `5b9b87b8`), each episode submitted as new: 1,794 of 1,811 accepted, 17 refused (0.94%). 515 had editor sections removed. An episode can hit more than one rule.
+5. **Published corpus** (`XenaRathon/DubTitlerr-subtitles` at `3e916bd`, code at `56e07e40`), each episode submitted as new: 1,794 of 1,811 accepted, 17 refused (0.94%). 515 had editor sections removed. An episode can hit more than one rule.
 
    | Rule                                 | Episodes |
    | ------------------------------------ | -------- |
@@ -60,9 +60,9 @@ The checks are built as `contribution_checks.py` and committed on `feat/contribu
    | `link_or_email` (`.ass` signs)       | 2        |
    | `no_dialogue` (`.ass`)               | 1        |
 
-   As a correction (every line checked but one, that line edited): 192 of 192 accepted; the `.ass` edit applied in all, the `.srt` edit in 144. The slowest of the 16 runs on the largest files took 9 s.
+   As a correction (every line checked but one, that line edited): 192 of 192 accepted; the `.ass` edit applied in all, the `.srt` edit in 144. The slowest of the 16 runs on the largest files took 10 s.
 
-6. **Tests and gate:** tests written first and seen failing. Full suite with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: 8383 passed, 1 skipped after the merge (the corpus run above is from before it). `procoder check --paths-from` over the changed files: 0 blocking. Both need `../DubTitlerr/.venv/bin` on `PATH`; without it three `publish_backfill` tests in `tests/test_export_subtitles.py` fail here.
+6. **Tests and gate:** tests written first and seen failing. Full suite with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: 8404 passed, 1 skipped. `procoder check --paths-from` over the changed files: 0 blocking. Both need `../DubTitlerr/.venv/bin` on `PATH`; without it three `publish_backfill` tests in `tests/test_export_subtitles.py` fail here.
 
 ### Escalations
 
