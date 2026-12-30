@@ -1,6 +1,6 @@
 # fix(export): publish .srt from the delivered track and refuse truncated exports
 
-Status: open
+Status: closed 2026-12-30
 Created: 2026-12-30
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,11 +14,38 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-b475x, branch fix/export-srt-sour
 
 ## Acceptance criteria
 
-- [ ] conf.json text differing from the track yields a published .srt equal to the .ass dialogue.
-- [ ] A track ending far before conf.json leaves published files untouched and reports it.
-- [ ] `procoder check` has no blocking finding.
+- [x] conf.json text differing from the track yields a published .srt equal to the .ass dialogue.
+- [x] A track ending far before conf.json leaves published files untouched and reports it.
+- [x] `procoder check` has no blocking finding.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=2b52fa80e3500d900eb1f95b449a3ad07871886ed6d34405ad1d562f1ef8524d -->
+
+Head: 137a3a64a25bddeeeb66a8c2b45ce19078305e1c
+Criteria sha256: 43aa12a366d260036ff69414fd007a571284e07cdef2fe78ea0240ab876e02e0
+
+- reviewer: dubtitlerr-reviewer; review_sha 137a3a64a25bddeeeb66a8c2b45ce19078305e1c; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-export-srt-source/reviewer-137a3a6.json; findings: 0 blocker, 0 should-fix, 0 nit, 3 info
+- critic: dubtitlerr-critic; review_sha 137a3a64a25bddeeeb66a8c2b45ce19078305e1c; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-export-srt-source/critic-137a3a6.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52842929154/job/163580890994 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52842929154/job/163580890632 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52842929154/job/163580891062 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163581288977                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52842933657/job/163580899710 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52842933657/job/163580899679 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52842933657/job/163580899091 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52842933657/job/163580899642 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52842933657/job/163580899613 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52842933657/job/163580899534 |
+
+<!-- close-gate:end -->
 
 ## Result
 
