@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import pathlib
 
 import pytest
 
@@ -11,6 +12,7 @@ import community_glossary as cg
 import glossary
 from tools import clean_glossaries
 
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 ORDINARY = {"boss", "dragon", "smoker", "castle"}
 
 
@@ -128,3 +130,13 @@ def test_a_file_that_cannot_be_cleaned_fails_the_run_but_not_the_other_files(tmp
 
 def test_a_directory_without_glossaries_is_an_error(tmp_path):
     assert clean_glossaries.main([str(tmp_path / "nowhere")]) == 1
+
+
+@pytest.mark.parametrize("path", sorted((ROOT / "glossaries").glob("*.json")), ids=lambda p: p.stem)
+def test_shipped_verified_and_curated_names_survive_even_if_every_word_were_ordinary(path, monkeypatch):
+    monkeypatch.setattr(glossary, "is_ordinary_word", lambda term: True)
+    doc = read(path)
+    _cleaned, removed = cg.clean_glossary(doc)
+    if doc.get("_curated"):
+        assert removed == []
+    assert not {term.casefold() for term in removed} & {term.casefold() for term in doc.get("verified", [])}
