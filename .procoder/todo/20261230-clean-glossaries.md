@@ -41,13 +41,16 @@ This host has no `/usr/share/dict`; the runs below used Debian's `wamerican` lis
 - **Criterion 2 (verified, with the limit in escalation 3):** `share_copy` and the cleaner share one rule (`test_clean_removes_the_same_names_the_share_copy_drops`, `test_share_to_writes_the_cleaned_contribution_and_keeps_the_local_file`).
 - **TDD:** the new tests failed first with `cannot import name 'clean_glossaries'`.
 - **Tests:** `pytest -n auto` with `.venv/bin` on `PATH`: `8730 passed, 2 skipped`.
-- **Gate:** `procoder check` on the staged change: `0 blocking`, 27 hygiene findings. It needs `.venv/bin` on `PATH`; with the system pytest it failed or timed out.
+- **Gate:** `procoder check` on the staged change of `6835f680`: `0 blocking`, 27 hygiene findings. The later run said `no changed files`, so it did not check the test-only commit `2b0c696e`; that one is covered by the full suite above and `ruff check`.
+- **Environment:** the gate needs `.venv/bin` on `PATH`. Under the system Python 3.14 pytest, `test_deeply_nested_json_raises_value_error_not_recursion_error` fails; it passes in the 3.13 project venv. This change does not touch the code it tests (`_load_shared_json`).
 
 ### Sound effects and `initial_prompt`
 
 - The share-copy rules do not touch `initial_prompt`; it is copied as is, and no prompt was changed.
 - `Fwoosh` and `Blam` are in neither glossary directory (word grep). `Bang` is only in the published Digimon `names`, where the rule removes it (verified by the run below).
-- Stored words: removing names never changes the prompt, because `prompt_for` (`glossary.py`) uses only `initial_prompt` or the show name. Editing `initial_prompt` does change it, and `stale_tier` then returns `transcribe`, so stored words are redone on the GPU.
+- **Sound effects in prompts (verified by reading):** I read the `initial_prompt` of all 15 shipped and all 5 other published glossaries; none holds a sound effect. A deployment's live glossary can differ from both repos, and it was not inspected, so the examples Bang, Fwoosh and Blam may come from one.
+- **Stored words, names:** removing names never changes the prompt: `prompt_for` (`glossary.py:331-345`) uses only `initial_prompt` or the show name.
+- **Stored words, `initial_prompt` edits (verified by reading, not run):** an edit does not by itself queue any episode, because `common.stale_tiers` (`common.py:1057`) does not look at the prompt. Words recorded under the old prompt then count as unusable (`read_words`, `common.py:529`, against `decoder_identity`, `generate.py:241-259`). So the next time such an episode is stale for another reason (a `TEXT_VERSION` bump, a mode switch), it is transcribed again instead of replayed (`_tier_for_file`, `generate.py:1515`); a held, unstamped sidecar stays held. `tools/reapply_glossary.py:204` reports it as `transcribe`. Words with no stored prompt are still replayed (`read_words` treats the field as unknown), while `reapply_glossary` reports them as `transcribe` (`glossary.py:364`).
 
 ### Ordinary words kept in shipped glossaries because the file is curated (not `verified`)
 
