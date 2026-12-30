@@ -98,9 +98,6 @@ REVIEW_SUFFIX = review_record.REVIEW_SUFFIX
 STATUS_RANK = {status: rank for rank, status in enumerate(("unreviewed", "partially_reviewed", "reviewed"))}
 # The dialogue style dub_signs_merge gives our own lines in a merged .ass; every other event there is a sign or a song.
 DIALOGUE_STYLE = "Dubtitles"
-# conf.json cards that may follow the track's last dialogue line before the track counts as cut short (#475). Repair and
-# review drop the odd closing card; the shortest known truncation loses ten.
-MAX_CARDS_AFTER_LAST_CUE = 5
 # How much earlier an unverifiable track may end than the published copy: .ass times are centiseconds, .srt milliseconds.
 SAME_END_MS = 1000
 # What ffmpeg prints, while still returning 0, when its input ends early or cannot be read.
@@ -384,14 +381,24 @@ def _srt_from_events(events: list) -> str:
     )
 
 
+def uncovered_cues(subs: pysubs2.SSAFile, cues) -> list:
+    """The completeness rule (#475), shared by the export and the .srt repair tool: of `cues`, (start_ms, end_ms) pairs
+    from a .srt or conf.json, those that start after the last dialogue line of the .ass `subs` and that no song covers
+    (the merge drops sung cards on purpose). Any such cue means the track may be cut short, so the caller keeps the
+    files it was about to replace and reports the episode. There is no tolerance count."""
+    last = max((ev.end for ev in _dialogue_events(subs)), default=0)
+    songs = dub_signs_merge._song_spans(ev for ev in subs if not ev.is_comment)
+    return [(start, end) for start, end in cues if start >= last and not dub_signs_merge._overlaps_any(start, end, songs)]
+
+
 class _ConfUnreadable(Exception):
     """conf.json is there but cannot be read as a card list."""
 
 
-def _cards_after_track_end(stem: str, subs: pysubs2.SSAFile, events: list) -> tuple:
-    """(count, verified). `count` is how many conf.json cards start after the track's last dialogue line, not counting
-    those a song covers (the merge drops them on purpose). `verified` is False when there is no conf.json, it holds no
-    cards, or one has no text or no usable time: the count then cannot vouch for the track."""
+def _cards_after_track_end(stem: str, subs: pysubs2.SSAFile) -> tuple:
+    """(count, verified). `count` is how many conf.json cards `uncovered_cues` finds past the track. `verified` is False
+    when there is no conf.json, it holds no cards, or one has no text or no usable time: the count then cannot vouch for
+    the track."""
     try:
         with open(out_path(stem + CONF_SUFFIX), encoding="utf-8") as f:
             cards = json.load(f)
@@ -401,9 +408,7 @@ def _cards_after_track_end(stem: str, subs: pysubs2.SSAFile, events: list) -> tu
         raise _ConfUnreadable(str(exc)) from exc
     if not isinstance(cards, list):
         raise _ConfUnreadable("it is not a list of cards")
-    last = max(ev.end for ev in events)
-    songs = dub_signs_merge._song_spans(ev for ev in subs if not ev.is_comment)
-    count, verified = 0, bool(cards)
+    cues, verified = [], bool(cards)
     for card in cards:
         start, end = _card_time_range(card)
         if start is None:
@@ -411,9 +416,24 @@ def _cards_after_track_end(stem: str, subs: pysubs2.SSAFile, events: list) -> tu
             continue
         if not str(card.get("text") or "").strip():
             verified = False
-        if start * 1000 >= last and not dub_signs_merge._overlaps_any(start * 1000, end * 1000, songs):
-            count += 1
-    return count, verified
+        cues.append((start * 1000, end * 1000))
+    return len(uncovered_cues(subs, cues)), verified
+
+
+def _published_srt_past_track(subs: pysubs2.SSAFile, srt_path: str) -> str | None:
+    """Why the published .srt must not be replaced by this track's lines, or None."""
+    if not os.path.lexists(srt_path):
+        return None
+    try:
+        with open(srt_path, "rb") as f:
+            text = f.read().decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+        cues = [(card["start_ms"], card["end_ms"]) for card in _published_cards(None, text)]
+    except Exception as exc:
+        return f"the published .srt cannot be read to compare ({exc})"
+    lost = uncovered_cues(subs, cues)
+    if lost:
+        return f"{len(lost)} cues of the published .srt follow the track's last dialogue, from {lost[0][0] / 1000:.1f}s"
+    return None
 
 
 def _shorter_than_published(events: list, ass_xz_path: str, legacy_ass_path: str, srt_path: str) -> str | None:
@@ -934,7 +954,7 @@ def export_episode(
     episode: it accepts only our own suffix-named sidecar or a TRACK_NAME-titled track, and
     always computes a partially_reviewed/unreviewed status (never reviewed).
 
-    An `.ass` with no dialogue, or one whose dialogue ends far short of conf.json's cards (a cut-short track), publishes
+    An `.ass` with no dialogue, or one that `uncovered_cues` shows may be cut short, publishes
     nothing and leaves the published files as they are.
 
     Writes the compressed `.ass.xz` and readable `.srt` (or `.srt` alone for a delivered
@@ -1095,16 +1115,20 @@ def export_episode(
             print(f"export: {episode_title}: the .ass has no dialogue; keeping existing published files", file=sys.stderr)
             return None
         try:
-            missing, verified = _cards_after_track_end(stem, subs, dialogue)
+            missing, verified = _cards_after_track_end(stem, subs)
         except _ConfUnreadable as exc:
             print(f"export: {episode_title}: cannot read conf.json: {exc}; keeping existing published files", file=sys.stderr)
             return None
-        if missing > MAX_CARDS_AFTER_LAST_CUE:
+        if missing:
             print(
                 f"export: {episode_title}: the track looks cut short: {missing} conf.json cards after the track's last "
                 "dialogue; keeping existing published files",
                 file=sys.stderr,
             )
+            return None
+        reason = _published_srt_past_track(subs, srt_path)
+        if reason:
+            print(f"export: {episode_title}: {reason}; keeping existing published files", file=sys.stderr)
             return None
         if not verified:
             print(f"export: {episode_title}: no usable conf.json cards; completeness not checked", file=sys.stderr)

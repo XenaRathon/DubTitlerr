@@ -2473,6 +2473,11 @@ def test_a_shared_stamp_never_matches_a_prior_manifest_as_unchanged(tmp_path):
 # --- round 6: older text versions with human review, and opt-in backfill (#276) ---
 
 
+def _both_lines(first):
+    """A delivered track holding both of _old_text_episode's default cards."""
+    return _delivered_sidecar(".ass", [(0.0, 2.0, first), (3.0, 5.0, "Second line")])
+
+
 def _old_text_episode(tmp_path, cards=None, sidecar=OLD_SIDECAR_ASS):
     """An episode stamped under an older TEXT_VERSION, delivered by sidecar, with the
     current transcription tier. Default cards are the lines a human verdict can name."""
@@ -2595,7 +2600,7 @@ def test_an_older_text_version_episode_is_published_when_a_human_review_changed_
 
     ep = _old_text_episode(tmp_path)
     store = decisions.record({}, "Hello world", proposed, verdict, text=text)
-    _redeliver_old_sidecar(ep, dub(text).encode())
+    _redeliver_old_sidecar(ep, _both_lines(text))
     assert es.completed_episodes("One Pace", str(tmp_path), store=store) == [ep]
     out_root = tmp_path / "out"
     entry = es.export_episode(
@@ -2656,7 +2661,7 @@ def test_plan_export_publishes_an_older_text_version_episode_reviewed_by_a_human
 
     ep = _old_text_episode(tmp_path)
     store = decisions.record({}, "Hello world", "old proposal", "correct", text="Human wording")
-    _redeliver_old_sidecar(ep, dub("Human wording").encode())
+    _redeliver_old_sidecar(ep, _both_lines("Human wording"))
     entries, stats = es.plan_export(
         [ep],
         str(tmp_path / "out"),
@@ -4686,7 +4691,7 @@ def _backfill_over(tmp_path, prior_status="unreviewed", *, keep_record=False, ch
         _legacy_entry(tmp_path, prior_status)
     os.remove(ep + common.STAMP_SUFFIX)
     path = ep + common.output_suffix() + ".ass"
-    Path(path).write_bytes(_delivered_sidecar(".ass", [(0.0, 2.0, "Backfill text")]))
+    Path(path).write_bytes(_delivered_sidecar(".ass", [(0.0, 2.0, "Backfill text"), (3.0, 5.0, "Second line")]))
     _mark_finished_sidecar(ep, ".ass")
     return ep
 
@@ -4716,7 +4721,7 @@ def test_backfill_replaces_an_unchecked_entry_with_an_unchecked_record(tmp_path)
 
     assert _entries(tmp_path)[0]["status"] == "unreviewed"
     record = _record(tmp_path)
-    assert len(record["lines"]) == 1 and not record["lines"][0]["checked"]
+    assert len(record["lines"]) == 2 and not any(line["checked"] for line in record["lines"])
 
 
 def test_backfill_of_an_episode_with_verdicts_starts_with_no_checks(tmp_path):

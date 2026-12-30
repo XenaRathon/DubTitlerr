@@ -4,6 +4,7 @@ import json
 import lzma
 import os
 
+import pysubs2
 import pytest
 from ass_fixtures import ass
 
@@ -116,11 +117,12 @@ def test_a_late_sign_does_not_hide_cut_short_dialogue(tmp_path):
     assert _tree(tmp_path) == {}
 
 
-@pytest.mark.parametrize("missing, exported", [(5, True), (6, False)])
-def test_only_more_than_a_handful_of_trailing_cards_refuses(tmp_path, missing, exported):
+@pytest.mark.parametrize("missing, exported", [(0, True), (1, False)])
+def test_a_single_uncovered_conf_cue_after_the_last_line_refuses(tmp_path, capsys, missing, exported):
     stem = _episode(tmp_path, _cards(10 + missing))
 
     assert (_export(tmp_path, stem, ass(*_lines(10))) is not None) is exported
+    assert ("1 conf.json cards after the track's last dialogue" in capsys.readouterr().err) is not exported
 
 
 def test_cards_over_a_trailing_ending_song_do_not_count(tmp_path):
@@ -264,6 +266,57 @@ def test_the_checked_lines_record_holds_the_same_lines_as_the_srt(tmp_path):
 def test_a_complete_srt_is_kept_even_when_the_ass_beside_it_is_not(tmp_path, published_ass):
     stem = _publish_then_damage_conf(tmp_path, None)
     _published(tmp_path, ".ass.xz").write_bytes(es.compress_ass(published_ass.encode()))
+    before = _tree(tmp_path)
+
+    assert _export(tmp_path, stem, ass(*_lines(4))) is None
+
+    assert _tree(tmp_path) == before
+
+
+# --- the shared completeness rule ------------------------------------------------------------
+
+
+def test_uncovered_cues_are_those_after_the_last_dialogue_that_no_song_covers():
+    subs = pysubs2.SSAFile.from_string(
+        ass((0.0, 2.0, "Dubtitles", "a"), (10.0, 20.0, "ED1-English", "la"), (30.0, 31.0, "Signs", "END")), format_="ass"
+    )
+    cues = [(0, 2000), (1500, 2500), (2000, 3000), (12000, 13000), (30000, 31000)]
+
+    assert es.uncovered_cues(subs, cues) == [(2000, 3000), (30000, 31000)]
+
+
+def test_every_cue_is_uncovered_when_the_track_has_no_dialogue():
+    subs = pysubs2.SSAFile.from_string(ass(), format_="ass")
+
+    assert es.uncovered_cues(subs, [(0, 1000)]) == [(0, 1000)]
+
+
+@pytest.mark.parametrize("conf", [_cards(4), None], ids=["conf agrees with the short track", "no conf"])
+def test_one_published_srt_cue_after_the_last_line_keeps_the_files(tmp_path, capsys, conf):
+    stem = _publish_then_damage_conf(tmp_path, None if conf is None else json.dumps(conf))
+    before = _tree(tmp_path)
+    capsys.readouterr()
+
+    assert _export(tmp_path, stem, ass(*_lines(19 if conf is None else 4))) is None
+
+    assert _tree(tmp_path) == before
+    assert "published .srt" in capsys.readouterr().err
+
+
+def test_published_srt_cues_under_a_song_do_not_keep_the_files(tmp_path):
+    stem = _episode(tmp_path, _cards(4))
+    lyrics = [(100.0, 102.0, "Dubtitles", "la"), (103.0, 105.0, "Dubtitles", "la la")]
+    assert _export(tmp_path, stem, ass(*_lines(4), *lyrics)) is not None
+
+    assert _export(tmp_path, stem, ass(*_lines(4), (100.0, 110.0, "ED1-English", "la la"))) is not None
+
+    assert "la la" not in _published(tmp_path).read_text()
+
+
+def test_a_published_srt_that_cannot_be_read_is_kept_even_when_conf_agrees(tmp_path):
+    stem = _episode(tmp_path, _cards(4))
+    assert _export(tmp_path, stem, ass(*_lines(4))) is not None
+    _published(tmp_path).write_text("not a subtitle")
     before = _tree(tmp_path)
 
     assert _export(tmp_path, stem, ass(*_lines(4))) is None
