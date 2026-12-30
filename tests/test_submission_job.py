@@ -569,7 +569,10 @@ def test_github_client_finds_creates_merges_and_closes(api):
     url = "https://github.com/owner/subtitles/pull/4"
     api.replies[("GET", pulls)] = (
         200,
-        [{"number": 3, "html_url": url, "state": "closed", "merged_at": None}, {"number": 4, "html_url": url, "state": "closed", "merged_at": "2026-12-30T00:00:00Z"}],
+        [
+            {"number": 3, "html_url": url, "state": "closed", "merged_at": None},
+            {"number": 4, "html_url": url, "state": "closed", "merged_at": "2026-12-30T00:00:00Z"},
+        ],
     )
     api.replies[("POST", pulls)] = (201, {"number": 4, "html_url": url})
     api.replies[("PUT", f"{pulls}/4/merge")] = (200, {"merged": True})

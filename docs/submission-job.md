@@ -15,30 +15,30 @@
 
 Secrets are read from the environment, by these names. Put them in a file only the job's account can read; never on the command line.
 
-| Name                  | What it is                                                                                             | Needed       |
-| --------------------- | ------------------------------------------------------------------------------------------------------ | ------------ |
-| `SUBMIT_JOB_KEY`      | The same value as the Worker's secret of this name                                                     | always       |
-| `SUBMIT_GITHUB_TOKEN` | Fine-grained token with Contents and Pull requests write on the two shared repositories, nothing else  | `--publish`  |
-| `DISCORD_BOT_TOKEN`   | Token of the bot that sends the takedown alerts                                                        | `--publish`  |
-| `DISCORD_USER_ID`     | The numeric id of the person the bot sends a direct message to (they must share a server with the bot) | `--publish`  |
-| `WORDLIST_PATH`       | Another word list (not a secret)                                                                       | no           |
+| Name                  | What it is                                                                                             | Needed      |
+| --------------------- | ------------------------------------------------------------------------------------------------------ | ----------- |
+| `SUBMIT_JOB_KEY`      | The same value as the Worker's secret of this name                                                     | always      |
+| `SUBMIT_GITHUB_TOKEN` | Fine-grained token with Contents and Pull requests write on the two shared repositories, nothing else  | `--publish` |
+| `DISCORD_BOT_TOKEN`   | Token of the bot that sends the takedown alerts                                                        | `--publish` |
+| `DISCORD_USER_ID`     | The numeric id of the person the bot sends a direct message to (they must share a server with the bot) | `--publish` |
+| `WORDLIST_PATH`       | Another word list (not a secret)                                                                       | no          |
 
 On GitHub, both repositories must allow merge commits, and no rule may require a review on their publish branch.
 
 Options:
 
-| Option            | Default                                 |
-| ----------------- | --------------------------------------- |
-| `--intake-url`    | required; `https` only                  |
-| `--subs-repo`     | required: clone of the subtitle repository |
-| `--glossary-repo` | required: clone of the glossary repository |
-| `--state-dir`     | required: a folder outside both clones  |
-| `--subs-slug`     | `XenaRathon/DubTitlerr-subtitles`       |
-| `--glossary-slug` | `XenaRathon/DubTitlerr-glossaries`      |
-| `--subs-branch`   | `master`                                |
-| `--glossary-branch` | `master`                              |
-| `--pause-file`    | none; while this file exists, nothing runs |
-| `--publish`       | off: a dry run                          |
+| Option              | Default                                    |
+| ------------------- | ------------------------------------------ |
+| `--intake-url`      | required; `https` only                     |
+| `--subs-repo`       | required: clone of the subtitle repository |
+| `--glossary-repo`   | required: clone of the glossary repository |
+| `--state-dir`       | required: a folder outside both clones     |
+| `--subs-slug`       | `XenaRathon/DubTitlerr-subtitles`          |
+| `--glossary-slug`   | `XenaRathon/DubTitlerr-glossaries`         |
+| `--subs-branch`     | `master`                                   |
+| `--glossary-branch` | `master`                                   |
+| `--pause-file`      | none; while this file exists, nothing runs |
+| `--publish`         | off: a dry run                             |
 
 ## Run
 
