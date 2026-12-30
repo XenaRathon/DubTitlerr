@@ -1,6 +1,6 @@
 # feat(glossary): clean ordinary words out of shared glossaries
 
-Status: open
+Status: closed 2026-12-30
 Created: 2026-12-30
 Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer)
@@ -14,10 +14,37 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-b230, branch feat/clean-shared-gl
 
 ## Acceptance criteria
 
-- [ ] Every shipped glossary is cleaned and the removed entries are listed; verified and curated names are kept (tested).
-- [ ] Contributions are cleaned by the same rule before publishing; `procoder check` has no blocking finding.
+- [x] Every shipped glossary is cleaned and the removed entries are listed; verified and curated names are kept (tested).
+- [x] Contributions are cleaned by the same rule before publishing; `procoder check` has no blocking finding.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=a4fcdad61970d497181e68d1b8c5a2c60345c3affd6301d817db0d3592123f94 -->
+
+Head: 5fd0f025898c510d9d7a9ae5abe03a7ded33f36a
+Criteria sha256: 02121b91232e4a7dec5d2011cf9c45b8baaebce5bee6e81be8c779f09f76ece3
+
+- reviewer: dubtitlerr-reviewer; review_sha 5fd0f025898c510d9d7a9ae5abe03a7ded33f36a; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-clean-glossaries/reviewer-5fd0f02.json; findings: 0 blocker, 0 should-fix, 0 nit, 2 info
+- critic: dubtitlerr-critic; review_sha 5fd0f025898c510d9d7a9ae5abe03a7ded33f36a; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-clean-glossaries/critic-5fd0f02.json; findings: 0 blocker, 0 should-fix, 2 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52784891645/job/163382974028 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52784891645/job/163382973490 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52784891645/job/163382974181 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163383226826                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52784896619/job/163382979242 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52784896619/job/163382979255 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52784896619/job/163382978541 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52784896619/job/163382979131 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52784896619/job/163382979227 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52784896619/job/163382978885 |
+
+<!-- close-gate:end -->
 
 ## Result
 
