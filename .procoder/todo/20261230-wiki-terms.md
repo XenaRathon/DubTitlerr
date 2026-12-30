@@ -1,6 +1,6 @@
 # feat(glossary): mine creature, place and technique terms from the wikis
 
-Status: open
+Status: closed 2026-12-30
 Created: 2026-12-30
 Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,10 +14,37 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-wikinames, branch feat/wiki-terms
 
 ## Acceptance criteria
 
-- [ ] Added terms come from wiki categories other than characters, with the source category recorded in the Result per show (counts).
-- [ ] A test fails if any added term would rewrite a word-list word; `procoder check` has no blocking finding.
+- [x] Added terms come from wiki categories other than characters, with the source category recorded in the Result per show (counts).
+- [x] A test fails if any added term would rewrite a word-list word; `procoder check` has no blocking finding.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=8e6adfc65b2c71b7601cd77b05639de1783a66aadd80ba38794349d7e89759f4 -->
+
+Head: 77ce8bb0dda42b08f0704b7998d7c7991794d019
+Criteria sha256: 3f26ba8f94466c91d8d059a11f94846b9e16d4c7876e05bd4d3be89c073bfab1
+
+- reviewer: dubtitlerr-reviewer; review_sha 77ce8bb0dda42b08f0704b7998d7c7991794d019; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-wiki-terms/reviewer-77ce8bb.json; findings: 0 blocker, 0 should-fix, 2 nit, 0 info
+- critic: dubtitlerr-critic; review_sha 77ce8bb0dda42b08f0704b7998d7c7991794d019; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-wiki-terms/critic-77ce8bb.json; findings: 0 blocker, 0 should-fix, 1 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52722422331/job/163171251342 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52722422331/job/163171250783 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52722422331/job/163171251374 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163171622586                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52722425747/job/163171256232 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52722425747/job/163171256242 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52722425747/job/163171255897 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52722425747/job/163171256155 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52722425747/job/163171256532 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52722425747/job/163171256324 |
+
+<!-- close-gate:end -->
 
 ## Result
 
