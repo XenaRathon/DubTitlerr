@@ -716,6 +716,7 @@ def produce_finished_texts(cards, gloss, ivals, arc, episode, model, settings, k
     refs = [""] * len(cards)
     meta = []
     rec = qc.Recorder()
+    seen = repair.seen_words([c.get("text", "") for c in cards if isinstance(c, dict)] + [t for _s, _e, t in ivals])
     stats = {
         "targets": 0,
         "model_targets": 0,
@@ -772,7 +773,7 @@ def produce_finished_texts(cards, gloss, ivals, arc, episode, model, settings, k
             continue
         stats["model_targets"] += 1
         meta[-1]["model_target"] = True
-        prompt = repair.build_prompt(orig, ref_for_prompt, gloss, prev_text, next_text, arc, episode)
+        prompt = repair.build_prompt(orig, ref_for_prompt, gloss, prev_text, next_text, arc, episode, seen)
         key = request_key(model, prompt, settings)
         entry = cache.get(key)
         if entry is not None:

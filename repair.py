@@ -123,7 +123,7 @@ import reflow
 import review_apply
 import tools.repair_name_score as rns
 import unresolved
-from card_fit import fits_card
+from card_fit import PHONETIC_MIN, fits_card
 from common import (
     MEDIA_GID,
     MEDIA_UID,
@@ -385,7 +385,43 @@ def is_reference_target(c, ivals, entries):
     return False
 
 
-def _glossary_terms(gloss, arc=None, episode=None):
+def seen_words(texts):
+    """The lower-cased words of ``texts`` (an episode's cards and reference lines), possessive endings dropped."""
+    return {low for text in texts for _core, low in _said_tokens(text)}
+
+
+def _by_relevance(terms, line, ref, seen):
+    """``terms`` with the ones this line needs first (#451): named in the line or its reference, then spelled like a word
+    (or run of two or three) of them, best match first, then named elsewhere in the episode, then the rest as they were.
+    A part of a multi-word name counts, unless it is an ordinary English word."""
+    said = [low for _core, low in _said_tokens(line)]
+    ref_said = [low for _core, low in _said_tokens(ref)]
+    here = set(said) | set(ref_said)
+    heard = {"".join(w[i : i + n]) for w in (said, ref_said) for n in (1, 2, 3) for i in range(len(w) - n + 1)}
+    heard = [h for h in heard if len(h) >= 3]
+    ranked = []
+    for at, term in enumerate(terms):
+        words = [low for _core, low in _said_tokens(term)]
+        joined = "".join(words)
+        keys = [w for w in words if len(words) == 1 or (len(w) > 1 and not glossary.is_english(w))]
+        tier, score = 3, 0.0
+        if here.intersection(keys) or (joined and joined in heard):
+            tier = 0
+        else:
+            if glossary.jellyfish is not None:
+                similarity = glossary.jellyfish.jaro_winkler_similarity
+                score = max((similarity(h, k) for k in {joined, *keys} for h in heard), default=0.0)
+            if score >= PHONETIC_MIN:
+                tier = 1
+            else:
+                # A phrase made only of ordinary words ('Devil Fruit') has no key of its own: all of it must have been seen.
+                elsewhere = seen.intersection(keys) if keys else words and seen.issuperset(words)
+                tier, score = (2 if elsewhere else 3), 0.0
+        ranked.append((tier, -score, at, term))
+    return [term for *_order, term in sorted(ranked)]
+
+
+def _glossary_terms(gloss, arc=None, episode=None, line="", ref="", seen=frozenset()):
     """The reference-spelling list for the prompt, current episode first, then arc.
 
     S-13: the cap below is not cosmetic -- measured 2026-08-26 on the live One Pace
@@ -409,14 +445,13 @@ def _glossary_terms(gloss, arc=None, episode=None):
     the arc tier -- it simply falls through to the (unchanged) arc-tier logic below, which
     still applies its own untagged-defaults-IN rule. This is what keeps `episode=None`
     byte-identical to today's 2-tier behaviour: with no episode tier ever populated, the
-    rest of the function runs exactly as it did before this parameter existed."""
+    rest of the function runs exactly as it did before this parameter existed.
+
+    #451: when the whole list is over the cap, ``line``, ``ref`` and ``seen`` put the names relevant to this line and
+    episode ahead of everything above (:func:`_by_relevance`). A list that fits is left exactly as it was."""
     terms = list(gloss["names"]) + list(gloss["phrases"])
     terms += list(gloss["token_fixes"].values()) + list(gloss["phrase_fixes"].values())
-    seen, out = set(), []
-    for t in terms:  # de-dup, preserve order
-        if t not in seen:
-            seen.add(t)
-            out.append(t)
+    out = list(dict.fromkeys(terms))  # de-dup, preserve order
     episode_tags = gloss.get("episode_tags") or {}
     episode_first = []
     if episode and episode_tags:
@@ -437,6 +472,8 @@ def _glossary_terms(gloss, arc=None, episode=None):
         arc_first = []
     arc_first_set = set(arc_first)
     out = episode_first + arc_first + [t for t in remaining if t not in arc_first_set]
+    if (line or ref or seen) and len(", ".join(out)) > 1000:
+        out = _by_relevance(out, line, ref, seen)
     # C12: cap the prompt size on WHOLE-TERM boundaries -- a raw [:1000] slice can cut a
     # name in half mid-word, which would feed the model a garbled "canonical spelling".
     result = ""
@@ -478,7 +515,7 @@ def skips_unanchored(ref, gloss=None):
     return not ref and not (REPAIR_UNANCHORED or (gloss or {}).get("unanchored_repair"))
 
 
-def build_prompt(asr, sub, gloss, prev_text="", next_text="", arc=None, episode=None):
+def build_prompt(asr, sub, gloss, prev_text="", next_text="", arc=None, episode=None, seen=frozenset()):
     """Build the repair prompt. Every element here is the result of a measured sweep over
     real conf.json targets (3 shows x 40 targets, temperature 0), not authorship taste.
 
@@ -502,8 +539,9 @@ def build_prompt(asr, sub, gloss, prev_text="", next_text="", arc=None, episode=
     Measured on 120 targets: qwen 6 -> 23 safe fixes (17 -> 14 name edits), nanbeige
     0 -> 16 safe fixes (1 -> 2 name edits), zero prompt leaks or length blowups for either.
 
-    prev_text/next_text are extra context only -- never part of what gets corrected."""
-    names = _glossary_terms(gloss, arc, episode)
+    prev_text/next_text are extra context only -- never part of what gets corrected. ``seen`` (seen_words of the episode)
+    orders a name list that is over the cap, see _glossary_terms."""
+    names = _glossary_terms(gloss, arc, episode, asr, sub, seen)
     head = "You fix speech-recognition errors in one English-dub subtitle line.\n"
     name_line = (f"Reference spellings (VERIFICATION ONLY - this is NOT a list of names to insert): {names}.\n") if names else ""
     # Only with reference spellings to refer to AND the name-part check on (REPAIR_KEEP_NAME_PARTS, default on): the rule and the
@@ -658,9 +696,6 @@ def borrowed_from_ref(orig, new, ref):
     hallucination, a different failure with its own guards."""
     had, have, in_ref = set(_words(orig)), _words(new), set(_words(ref))
     return [w for w in have if w not in had and w in in_ref]
-
-
-PHONETIC_MIN = float(os.environ.get("REPAIR_PHONETIC_MIN", "0.75"))
 
 
 def _proper_cores(text):
@@ -1214,7 +1249,7 @@ def rejecting_guard(orig, new, ref, dur, gloss, punct_case_ok=None, prev_text=No
     ratio = len(new) / max(1, len(orig))
     if not (LEN_RATIO_MIN <= ratio <= LEN_RATIO_MAX):
         return "length_ratio"  # added or dropped a clause
-    if not (_no_new_layout_fault(new, dur, orig) if special else fits_card(new, dur, orig)):
+    if not (_no_new_layout_fault(new, dur, orig) if special else fits_card(new, dur, orig, name_gloss=gloss)):
         return "fits_card"  # unreadable/undisplayable on THIS card
     if len(borrowed_from_ref(orig, new, ref)) >= MAX_REF_BORROW:
         return "ref_borrow"
@@ -1477,7 +1512,7 @@ def _card_ruling(c, store, stem, queued):
     )
 
 
-def apply_human_text(c, store, stem, words_doc=None, queued=None):
+def apply_human_text(c, store, stem, words_doc=None, queued=None, gloss=None):
     """A card the repair loop is about to SKIP: ship the human's wording if one is stored.
 
     `decisions.lookup` sits further down the loop and needs both sides of the pair, so a card
@@ -1501,7 +1536,8 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
 
     C1 keeps card timing immutable for humans too, and line length, line count and the
     card character limits still apply. Since #309 a human's own `correct`/`force` wording
-    may exceed reading speed; `accept` still satisfies the whole card profile."""
+    may exceed reading speed; `accept` still satisfies the whole card profile, except for the name-only
+    fix on an already over-cps card that #452 admits (``gloss``)."""
     if not DECISIONS_APPLY:
         return None
     resolved = _card_ruling(c, store, stem, queued)
@@ -1509,7 +1545,7 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
         text = resolved["text"]
         if resolved["resolved"] and resolved["verdict"] in ("correct", "force", "accept") and text.strip():
             allow_over_cps = resolved["verdict"] in ("correct", "force")
-            if not fits_card(text, c["end"] - c["start"], c["text"], allow_over_cps=allow_over_cps):
+            if not fits_card(text, c["end"] - c["start"], c["text"], allow_over_cps=allow_over_cps, name_gloss=gloss):
                 cw = card_split.card_words(words_doc, c["start"], c["end"])
                 split = card_split.find_legal_split(text, c["start"], c["end"], cw, allow_over_cps=allow_over_cps)
                 if split is None:
@@ -1819,22 +1855,24 @@ def _process_episode(conf_path):
     _queued = unresolved.items(stem)
     # [F-2, F8] The queue's history is consulted by STATE, not by presence (see queue_proposal): a pair settles a line only when a
     # human resolved it or it is still pending. A pair the queue merely superseded is reopened if the model proposes it again.
-    chosen = {i for i, c in enumerate(conf) if not removed_flags[i] and is_target(c, gloss)}
+    selected = {i for i, c in enumerate(conf) if not removed_flags[i] and is_target(c, gloss)}
     # #459: a line can also be selected by its reference, so the cues are read even when no line is a target yet.
     name_entries = reference_name_entries(gloss)
-    ivals = dialogue_intervals(video) if chosen or name_entries else []
-    chosen |= {i for i, c in enumerate(conf) if not removed_flags[i] and is_reference_target(c, ivals, name_entries)}
-    targets = [(i, conf[i]) for i in sorted(chosen)]
+    ivals = dialogue_intervals(video) if selected or name_entries else []
+    selected |= {i for i, c in enumerate(conf) if not removed_flags[i] and is_reference_target(c, ivals, name_entries)}
+    targets = [(i, conf[i]) for i in sorted(selected)]
     # A card a human ruled on keeps that ruling even if it is no longer a model target (for
     # example the confidence threshold or glossary changed since review). Those cards need no
     # model call; they still have to reach the render pass instead of the early clean exit.
     ruled_non_targets = []
     if DECISIONS_APPLY and (store.get("decisions") or store.get("card_rulings")):
         for i, c in enumerate(conf):
-            if not removed_flags[i] and i not in chosen and _card_ruling(c, store, stem, _ruled_queue) is not None:
+            if not removed_flags[i] and i not in selected and _card_ruling(c, store, stem, _ruled_queue) is not None:
                 ruled_non_targets.append((i, c))
     if not conf or (not targets and not ruled_non_targets and not any(removed_flags) and not unmatched_removals):
         return "clean"  # nothing to repair (e.g. S15E01)
+    # #451: taken once, before the loop rewrites any card, so a card's prompt never depends on loop order.
+    seen = seen_words([c.get("text", "") for c in conf] + [t for _s, _e, t in ivals])
     audit, fixed, skipped_no_ref, rejected = [], 0, 0, 0
     rec = qc.Recorder()  # S-6 liveness counters, merged into the summary below
     llm_empty = 0
@@ -1902,7 +1940,7 @@ def _process_episode(conf_path):
             ref = overlap_ref(ivals, c.get("source_start", c["start"]), c.get("source_end", c["end"]))
         if skips_unanchored(ref, gloss):
             unjudged_no_ref += 1
-            bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue)
+            bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue, gloss)
             if bucket == "rescued":
                 verdict_rescued += 1
                 continue
@@ -1928,7 +1966,7 @@ def _process_episode(conf_path):
             continue  # see skips_unanchored() for why, and for what opens this path
         prev_text = conf[i - 1]["text"] if i > 0 else ""
         next_text = conf[i + 1]["text"] if i + 1 < len(conf) else ""
-        prompt = build_prompt(c["text"], ref, gloss, prev_text, next_text, arc, episode)
+        prompt = build_prompt(c["text"], ref, gloss, prev_text, next_text, arc, episode, seen)
         t0, slept0 = time.monotonic(), _retry_slept  # V2 A2: per-call latency
         llm_calls += 1
         _take_reject()
@@ -1949,7 +1987,7 @@ def _process_episode(conf_path):
             unreachable += 1
             streak += 1
             new = ""
-            bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue)
+            bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue, gloss)
             if bucket == "rescued":
                 verdict_rescued += 1
             elif bucket == "unfittable":
@@ -1971,7 +2009,7 @@ def _process_episode(conf_path):
             rejected_4xx += 1
         if not new:
             unjudged_empty += 1
-            bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue)
+            bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue, gloss)
             if bucket == "rescued":
                 verdict_rescued += 1
                 continue
@@ -2052,7 +2090,7 @@ def _process_episode(conf_path):
         # satisfies the whole card profile. `c["text"]` as `orig` keeps the existing
         # already-over-cps allowance for the unrelaxed paths.
         allow_over_cps = ruling in ("correct", "force")
-        if ruling in APPLYING and not fits_card(new, dur, c["text"], allow_over_cps=allow_over_cps):
+        if ruling in APPLYING and not fits_card(new, dur, c["text"], allow_over_cps=allow_over_cps, name_gloss=gloss):
             # A single cue can't hold it -- try a legal split before refusing outright.
             # A human's wording may split even into over-cps halves; for any other verdict
             # the halves must pass every limit.
@@ -2260,7 +2298,7 @@ def _process_episode(conf_path):
             continue
         text = resolved["text"]
         allow_over_cps = resolved["verdict"] in ("correct", "force")
-        if not fits_card(text, c["end"] - c["start"], c["text"], allow_over_cps=allow_over_cps):
+        if not fits_card(text, c["end"] - c["start"], c["text"], allow_over_cps=allow_over_cps, name_gloss=gloss):
             cw = card_split.card_words(words_doc, c["start"], c["end"])
             split = card_split.find_legal_split(text, c["start"], c["end"], cw, allow_over_cps=allow_over_cps)
             if split is None:
