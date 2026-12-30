@@ -52,6 +52,8 @@ Critic findings C2-C9 on `4ea68115` are fixed, with origin/main merged first. Co
 - Replay of 7 captures: the setting misses 6 accepted segments in 3 stretches where the detector hears no speech in any recorded setting.
 - Extra GPU on the holdout run: 70-173 s per episode against a 139-181 s base.
 - `TRANSCRIBE_VERSION` stays 4: decoder options and model are unchanged, and a bump would re-transcribe every stamped episode. The QC schema is 6; origin/main is still at 5.
+- Stretches are measured between segment spans, so a silent hole inside one long segment is not checked.
+- If the detector fails on a stretch, that stretch is left alone and counted; the episode does not fail.
 - CI installs neither `numpy` nor `faster-whisper`, so the test of the real detector helper is skipped there.
 
 ### Judgement calls
@@ -61,5 +63,7 @@ Critic findings C2-C9 on `4ea68115` are fixed, with origin/main merged first. Co
 
 ### Escalations
 
-- The two redirect tests above are intermittent and outside this change.
+- The two redirect tests above, outside this change: they failed in one full run, then passed in a second full run and in a `-n0` run of their two files. I did not read the failure output; the cause is **unverified**.
+- `ruff format --check .` reports 8 files it would reformat, none of them the 7 Python files this branch changes.
+- The earlier `onnxruntime` image check is closed: critic C11 reports `skipped>0` on all 5 holdout runs in image v0.5.4, so the detector ran there.
 - C1 is for the lead: record a reviewer verdict for the new head before closing.
