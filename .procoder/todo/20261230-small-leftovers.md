@@ -18,3 +18,43 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-small, branch feat/small-leftover
 - [ ] `procoder check` has no blocking finding.
 
 ## Evidence
+
+## Result
+
+All three issues are fixed on `feat/small-leftovers`, not pushed. All five items of #420 are done; none declined.
+
+### What changed
+
+- `repair.py`: `llm_ollama` and `llm_llamacpp` reset `_last_reject` on entry (#463; llama.cpp had the same omission).
+- `merge_pass.sh`: resolves its own path once, walking `PATH` for a readable file when `$0` is bare and not in the cwd; `APP` and the per-root re-exec both use it (#422). 60fd9f9c had removed an earlier fallback because dash does not search `PATH`; this one handles bash, which does.
+- `generate.py` (#420): the `process()` fallback in `_batch_transcribe` lets `RuntimeError` and `ASRSpendLimitError` through; `_transcribe_one_batch_item` writes the in-flight marker (moved there from `_retry_batch_one_by_one`); the fallback `finally` restores parked sidecars only for episodes that did not succeed; an empty hosted transcript writes a `transcribe` stage record.
+- `tests/`: regression tests for the above; one #420 test renamed; `IFS` and `PATH` added to `NON_SETTINGS` in the settings registry scan.
+- `changelog.d/small-leftovers.md`: `### Fixed` fragment.
+
+Commits: 6afa4644 (#463), 22e0f5a0 (#422), cbb545ab (#420).
+
+### Evidence
+
+Criterion 1, each issue has a test that fails without its fix:
+
+- Before the source edits, `pytest -k 'earlier_rejection or swallow_a_gpu or in_flight or restore_over or on_path'` over `test_repair.py`, `test_generate_batch.py` and `test_merge_pass.py` gave `8 failed`; after them, `8 passed`.
+- `pytest tests/test_asr_provider.py -k stops_being_rebilled` failed with `KeyError: 'transcribe'` before the stage record was added, then passed.
+- The test rename has no red phase.
+
+Criterion 2, `procoder check` has no blocking finding:
+
+- The last three runs, with `.venv/bin` on `PATH`: `0 blocking`. The first run had one, `python tests: FAILED (0 passed, 0 failed)`; it did not recur and I did not capture the failing test, so the cause is unknown.
+- `python -m pytest -q` with `.venv/bin` on `PATH`: reached 100% with no `FAILED` line.
+- `shellcheck -x merge_pass.sh`, `shfmt -d merge_pass.sh`, `ruff check .`: clean.
+
+Also seen:
+
+- Without `.venv/bin` on `PATH`, three `test_publish_backfill_*` tests fail (system `python3` has no `pysubs2`); they fail the same way on a clean checkout of b5c7eb5f.
+- `ruff format --check .` (0.17.8) lists 8 files, none touched here.
+- `/bin/sh` is bash on this machine: the `merge_pass.sh` change is **unverified** under dash.
+- The new stage record does not hold back delivery: `merge_pass.sh` gates each stage with `only=`. It does count the episode in the pass's `INCOMPLETE` total (`merge_pass.sh`, end-of-pass scan) and makes `tools/export_subtitles.py` `_backfill_blocked_reason` skip it, as other hosted transcribe failures already do.
+- Episodes capped before this change show no reason until their crash record is deleted and they are retried.
+
+### Escalations
+
+1. `common.py` (outside `Owns:`): no stage outcome fits an empty transcript. It is recorded as `backend-unreachable`, though the backend did answer; the detail text gives the real reason. A dedicated outcome is the lead's call.
