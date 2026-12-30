@@ -1086,3 +1086,13 @@ def test_pruning_drops_expired_proposals():
     once = submit_edits(checked_record(), [0], PEER_A)
     assert rr.prune_stale_pending(once, JUST_INSIDE)["pending"] == once["pending"]
     assert rr.prune_stale_pending(once, JUST_OUTSIDE)["pending"] == []
+
+
+@pytest.mark.parametrize(
+    "char", ["\u2028", "\u2029", "\u3164", "\uffa0", "\u2800", "\ufe0f", "\ue000", "\u034f", "%E3%85%A4"], ids=ascii
+)
+def test_a_blank_or_private_use_character_is_not_a_safe_path(char):
+    key = f"Maple{char}Harbor/Season 01/Episode"
+    assert not rr.is_safe_record_path(f"subtitles/{key}.review.json")
+    with pytest.raises(rr.ValidationError):
+        rr.record_path(key)

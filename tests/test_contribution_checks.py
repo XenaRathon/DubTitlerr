@@ -680,8 +680,15 @@ def test_a_time_past_what_an_ass_can_hold_is_refused():
 
 @pytest.mark.parametrize(
     "text",
-    [r"{\p1}m 0 0 l 100 0 100 100{\p0}", r"{\pos(10,10)}Shop"],
-    ids=["drawing", "positioned"],
+    [
+        r"{\p1}m 0 0 l 100 0 100 100{\p0}",
+        r"{\pos(10,10)}Shop",
+        r"{\p01}m 0 0 l 100 0 100 100{\p0}",
+        r"{\p001}m 0 0 l 100 0 100 100{\p0}",
+        r"{\clip(0,0,10,10)}Shop",
+        r"{\iclip(0,0,10,10)}Shop",
+    ],
+    ids=["drawing", "positioned", "drawing-01", "drawing-001", "clipped", "inverse-clipped"],
 )
 def test_typesetting_under_the_dialogue_style_is_refused_not_dropped(text):
     published = state(merged_ass(signs=(SIGN, event(30000, 31000, text))))
@@ -694,6 +701,33 @@ def test_an_event_with_no_words_under_the_dialogue_style_is_kept():
     verdict = replace(published, REWORDED)
     assert verdict.accepted, verdict.reasons
     assert blank.encode() in verdict.files["ass"]
+
+
+def test_a_spoken_line_that_only_turns_drawing_off_is_replaced():
+    published = state(merged_ass(signs=(SIGN, event(30000, 31000, r"{\p00}Over here."))))
+    verdict = replace(published, REWORDED)
+    assert verdict.accepted, verdict.reasons
+
+
+# --- links written with another full stop ----------------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["see evil\u3002com", "see evil\uff61com", "mail a\uff20b\u3002de"])
+def test_an_ideographic_full_stop_does_not_hide_a_link(text):
+    assert "link_or_email" in codes(check(with_text(text)))
+
+
+def test_dialogue_with_an_ideographic_full_stop_is_accepted():
+    verdict = check(with_text("She said no\u3002"))
+    assert verdict.accepted, verdict.reasons
+
+
+# --- characters that show nothing in an episode key -------------------------------------------
+
+
+@pytest.mark.parametrize("char", ["\u2028", "\u2029", "\u3164", "\uffa0", "\u2800", "\ufe0f", "\ue000", "\u034f"], ids=ascii)
+def test_an_episode_key_with_a_blank_or_private_use_character_is_refused(char):
+    assert codes(check(episode_key=f"Maple{char}Harbor/Season 01/Episode")) == {"bad_episode_key"}
 
 
 # --- links hidden by combining marks ------------------------------------------------------

@@ -68,9 +68,6 @@ _MARKUP = re.compile(r"[{}<>\\]|&(?:#|[A-Za-z][A-Za-z0-9]{1,31};)")
 # Controls (newlines included), format characters (zero width, text direction), surrogates,
 # private use, unassigned, and the line and paragraph separators.
 _HIDDEN_CATEGORIES = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
-# Characters outside those categories that show nothing: joiners, fillers, variation selectors.
-_BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\ufe00-\ufe0f\U000e0100-\U000e01ef]")
-
 # Every repeat is bounded: these run over untrusted text.
 # A bare domain needs an ending that is not an English word ("done.It is" is a typo, not a link);
 # any other ending counts when a path follows it, as in a shortened link.
@@ -84,8 +81,8 @@ _INVISIBLE = re.compile(r"[\u00ad\u034f\u061c\u180e\u200b-\u200f\u2060-\u2064\uf
 _LOCAL_PATH = re.compile(
     r"(?<![A-Za-z])[A-Za-z]:[\\/](?=[^\\/\s])|\\\\[\w.-]{1,253}\\|(?<![\w.])/(?:home|Users|mnt|media|srv|root|var|tmp)/"
 )
-# Override tags that place or draw something: an event carrying one is typesetting, not speech.
-_TYPESET = re.compile(r"\\(?:pos|move|org|p[1-9])")
+# Override tags that place, clip or draw something: an event carrying one is typesetting, not speech.
+_TYPESET = re.compile(r"\\(?:pos|move|org|i?clip|p0*[1-9])")
 
 
 @dataclass(frozen=True)
@@ -139,7 +136,8 @@ def _positive_seconds(value) -> float | None:
 def _shows_link(text: str) -> bool:
     # Decomposed, so that a mark composed into a letter comes off with the rest.
     plain = "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.category(char).startswith("M"))
-    return bool(_LINK.search(_INVISIBLE.sub("", plain)))
+    # NFKD leaves the ideographic full stop, and turns the halfwidth one into it.
+    return bool(_LINK.search(_INVISIBLE.sub("", plain).replace("\u3002", ".")))
 
 
 # --- the envelope -----------------------------------------------------------------------
@@ -209,7 +207,9 @@ def _check_size(lines: list) -> None:
 
 def _text_faults(text: str):
     """(code, what is wrong) for one line's text."""
-    hidden = bool(_BLANK.search(text)) or any(unicodedata.category(char) in _HIDDEN_CATEGORIES for char in text)
+    hidden = bool(review_record.BLANK_CHARS.search(text)) or any(
+        unicodedata.category(char) in _HIDDEN_CATEGORIES for char in text
+    )
     if hidden:
         yield "control_chars", "a line break, control, text-direction or invisible character"
     elif not any(unicodedata.category(char)[0] in "LNPS" for char in text):

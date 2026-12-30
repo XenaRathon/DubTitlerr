@@ -328,15 +328,22 @@ def lines_digest(lines: list[dict]) -> str:
     return _hash_json(tuples)
 
 
+# Characters that show nothing and are in no category that says so: joiners, fillers, variation
+# selectors and the blank braille pattern.
+BLANK_CHARS = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+# Controls, format characters, private use, and the line and paragraph separators.
+_UNSAFE_PATH_CATEGORIES = ("Cc", "Cf", "Co", "Zl", "Zp")
+
+
 def _has_unsafe_path_char(text: str) -> bool:
-    return any(unicodedata.category(char) in ("Cc", "Cf") for char in text)
+    return bool(BLANK_CHARS.search(text)) or any(unicodedata.category(char) in _UNSAFE_PATH_CATEGORIES for char in text)
 
 
 def _episode_key(episode_key) -> str:
     if not isinstance(episode_key, str) or not episode_key or len(episode_key) > 512:
         raise ValidationError("episode_key must be a non-empty string of at most 512 characters")
     if _has_unsafe_path_char(episode_key):
-        raise ValidationError("episode_key contains control or format characters")
+        raise ValidationError("episode_key contains control, invisible or private-use characters")
     if "\\" in episode_key or episode_key.startswith("/"):
         raise ValidationError("episode_key must be a public show/season/episode key")
     parts = episode_key.split("/")
