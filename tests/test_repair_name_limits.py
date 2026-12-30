@@ -17,6 +17,13 @@ PHRASES = ["Nico Robin"]
 DUR = 1.0  # every line below is far over 17 cps on it
 
 
+@pytest.fixture(autouse=True)
+def _word_list(monkeypatch):
+    """A readable word list whatever the machine has installed: these are its ordinary words."""
+    monkeypatch.setattr(glossary, "_ORDINARY", {"shin", "that", "friend"})
+    monkeypatch.setattr(glossary, "_ORDINARY_STATUS", "ok")
+
+
 def gl():
     return glossary.load_dict({"names": NAMES, "phrases": PHRASES})
 
@@ -89,6 +96,16 @@ def test_the_exception_needs_a_card_that_was_already_over_the_limit():
 def test_the_exception_keeps_the_line_and_card_length_limits():
     orig = "a" * 41 + " " + "b" * 36 + " Adora"  # 84 characters: exactly the card ceiling
     assert guard(orig, orig.replace("Adora", "Adolla")) == "fits_card"
+
+
+def test_an_ordinary_word_is_not_a_misheard_name():
+    """'shin' sounds like 'Shinra', but swapping a real word for a name changes what was said."""
+    assert guard("Kick him in the shin right now.", "Kick him in the Shinra right now.") == "fits_card"
+
+
+def test_the_exception_needs_a_word_list(monkeypatch):
+    monkeypatch.setattr(glossary, "_ORDINARY_STATUS", "missing")
+    assert guard("We must reach Adora before dawn.", "We must reach Adolla before dawn.") == "fits_card"
 
 
 def test_the_exception_needs_jellyfish(monkeypatch):

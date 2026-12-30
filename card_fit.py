@@ -30,9 +30,9 @@ def name_only_fix(orig, new, gloss):
 
     Strict on purpose, because it lifts the reading-speed limit: the same number of words, identical punctuation, spacing and
     possessive endings, and every changed word is (a) part of a whole glossary entry written in ``new`` as the glossary spells
-    it, (b) sounding like the word it replaces, and (c) not replacing a word that is itself a known name. Without jellyfish
-    nothing can be compared, so nothing qualifies."""
-    if glossary.jellyfish is None:
+    it, (b) sounding like the word it replaces, and (c) replacing neither a known name nor an ordinary word ('hero' is not a
+    misheard 'Gero'). Without jellyfish or the word list those cannot be judged, so nothing qualifies."""
+    if glossary.jellyfish is None or glossary.wordlist_status() == "missing":
         return False
     old, old_rest = _split(orig)
     fresh, new_rest = _split(new)
@@ -54,7 +54,10 @@ def name_only_fix(orig, new, gloss):
                 covered.update(at + k for k, p in enumerate(parts) if p.lower() in mine)
     similarity = glossary.jellyfish.jaro_winkler_similarity
     return all(
-        i in covered and old[i].lower() not in names and similarity(old[i].lower(), fresh[i].lower()) >= PHONETIC_MIN
+        i in covered
+        and old[i].lower() not in names
+        and not glossary.is_ordinary_word(old[i])
+        and similarity(old[i].lower(), fresh[i].lower()) >= PHONETIC_MIN
         for i in changed
     )
 
