@@ -912,8 +912,10 @@ def adds_unheard_name(orig, new, ref, gloss):
     names = set()
     for entry in entries + phrases:
         parts = _said_tokens(entry)
-        # A listed name counts even when it is also an English word; in a mined phrase only its other words do.
-        names.update(low for _core, low in parts if entry in entries or not glossary.is_english(low))
+        # A listed name counts even when it is also an English word; in a mined phrase or a dotted name ('No.6') only its
+        # other words do. A single letter is a name only when it is the whole entry ('L', not the pieces of 'U.A.').
+        whole = entry in entries and not re.search(r"\w\.\w", entry)
+        names.update(low for _core, low in parts if (len(low) > 1 or len(parts) == 1) and (whole or not glossary.is_english(low)))
 
     listed = [[low for _core, low in _said_tokens(entry)] for entry in entries + phrases]
     before, after = _said_tokens(orig), _said_tokens(new)

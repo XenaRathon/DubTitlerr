@@ -36,7 +36,8 @@ Done, with decisions for the maintainer below. On the saved replies for the issu
 
 - F1 (curly apostrophes): the guard no longer tokenises with `glossary._TOKEN_RE`. Every run of letters and digits is a word, and U+2019 reads as `'`. The same cause also let an added name through next to an em-dash or an ellipsis, or inside single quotes; all are fixed. New tests: 5 of their cases failed before the fix; the rest pin behaviour that already held.
 - N1 (table padding): `docs/wiki/Reference.md` re-formatted with `procoder format`; only table padding changed.
-- After the fix: full suite (8 workers) passed; `ruff check .` and `ruff format --check` on the changed Python files clean; with the Debian word list the three touched test files have one failure, `test_name_list_draft_coverage_and_mismatch_flag`, which also fails on `origin/main` (d8dfa3a3). The saved-reply scorings below were re-run and are identical under the old and new tokeniser.
+- Found while checking the new tokeniser: it split a dotted name (`U.A.`, `A.I.`, `No.6`) into pieces that then counted as names, so adding an ordinary "A", "I" or "No" was refused. Fixed where the name set is built, with tests that failed first. A one-letter name that is a whole entry (`L`) is still guarded. The repo glossaries hold no dotted names; a deployed one might.
+- After the fixes: full suite (8 workers) passed; `ruff check .` and `ruff format --check` on the changed Python files clean. The full suite with the Debian word list has 32 failures, all of which also fail on `origin/main` (d8dfa3a3). Both saved-reply scorings below were re-run and are unchanged.
 
 ### Evidence
 

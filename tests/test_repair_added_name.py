@@ -121,3 +121,19 @@ def test_a_curly_apostrophe_does_not_hide_the_word_the_name_replaces(orig, new):
 )
 def test_punctuation_does_not_hide_an_added_name(new):
     assert repair.adds_unheard_name("Come here for a minute.", new, "", gl())
+
+
+@pytest.mark.parametrize(
+    "name, orig, new",
+    [
+        ("U.A.", "Boy came in.", "A boy came in."),
+        ("A.I.", "Think so.", "I think so."),
+        ("No.6", "Way out.", "No way out."),
+    ],
+)
+def test_the_pieces_of_a_dotted_name_are_not_names(name, orig, new):
+    assert not repair.adds_unheard_name(orig, new, "", glossary.load_dict({"names": [name]}))
+
+
+def test_a_one_letter_name_is_still_a_name():
+    assert repair.adds_unheard_name("Come here.", "L, come here.", "", glossary.load_dict({"names": ["L"]}))
