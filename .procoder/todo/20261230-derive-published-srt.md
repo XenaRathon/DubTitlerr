@@ -22,7 +22,7 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-b478, branch feat/derive-publishe
 
 ## Result
 
-Done: the tool now refuses an episode on the exporter's shared keep-rule (`uncovered_cues`) alone, and the F1 and F2 tests pass as normal tests. The dry run would rebuild 1317 of 1785 episodes, leave 427 that already match and skip 41. `--apply` was not run, no published file was changed, nothing pushed.
+Done: the tool now refuses an episode on the exporter's shared keep-rule (`uncovered_cues`) alone, and the F1 and F2 tests pass as normal tests. The dry run on the current published set would rebuild 1343 of 1811 episodes, leave 427 that already match and skip 41 (two decisions under Escalations). `--apply` was not run, no published file was changed, nothing pushed.
 
 ### What changed
 
@@ -43,17 +43,29 @@ Done: the tool now refuses an episode on the exporter's shared keep-rule (`uncov
 
 ### Dry run (verified)
 
-On a fresh clone of `DubTitlerr-subtitles` at `ab67fdc` in the scratchpad: exit 0, the clone stayed clean. `would-rebuild=1317 matches=427 incomplete=40 empty=1`. The 40 and 1 are the same totals the exporter task measured.
+On a fresh clone of `DubTitlerr-subtitles` in the scratchpad: exit 0, the clone stayed clean.
+
+| Commit | Episodes | would-rebuild | matches | incomplete | empty |
+|---|---|---|---|---|---|
+| `3e916bd` (`origin/master`, 2026-12-28) | 1811 | 1343 | 427 | 40 | 1 |
+| `ab67fdc` (the local checkout's HEAD) | 1785 | 1317 | 427 | 40 | 1 |
+
+The 41 skipped episodes are the same at both commits. The 40 and 1 are also the totals the exporter task measured at `ab67fdc`.
 
 - Cut-short tracks, 10: Digimon S01E22; JUJUTSU KAISEN S03E04; JoJo (2012) S01E17; One Pace S13E02, S13E08, S14E11, S19E04, S36E28; Vending Machine S01E04, S02E08.
 - No dialogue, 1: One Piece (1999) S23E03.
-- Other `incomplete`, 30: Sword Art Online S01E01-E14 and E25; One Pace S17E03-E06, S27E01-E06, S36E29-E32; JoJo (2012) S01E14. The exporter task traced these to `.srt` cues under songs; I did not re-check that. They stay unchanged, pre-repair text included.
-- `partially_reviewed`: at `ab67fdc` no entry has that status or a checked-lines record. One Pace S35E50 is `unreviewed` there and would be rebuilt. The handling stays and is tested.
+- Other `incomplete`, 30: Sword Art Online S01E01-E14 and E25; One Pace S17E03-E06, S27E01-E06, S36E29-E32; JoJo (2012) S01E14. The exporter task traced these to `.srt` cues under songs; I did not re-check that.
+- `partially_reviewed`: at `3e916bd`, One Pace S35E50 is named in a note, keeps its status and would be rebuilt. At `ab67fdc` it was still `unreviewed`.
 
 ### Limits
 
 - The tool has no decision store, so it cannot excuse lines a reviewer removed, as the exporter does. Such an episode would be skipped, not rewritten.
-- A malformed timing line in an `.srt` is folded into the cue before it, which no cue check sees. In the published set this occurs 0 times: in all 1785 `.srt` files the number of `-->` lines equals the number of parsed cues (verified).
+- A malformed timing line in an `.srt` is folded into the cue before it, which no cue check sees. In the published set this occurs 0 times: in all 1811 `.srt` files at `3e916bd` the number of `-->` lines equals the number of parsed cues (verified).
+
+### Escalations
+
+- **30 sung-cue episodes (decision):** may the `.srt` cues that the `.ass` lacks under songs be dropped? Until someone decides, the exporter and this tool both refuse these episodes, so they keep their pre-repair text.
+- **11 cut-short or empty episodes:** this tool cannot repair them. `notes/srt-ass.md` recommends a forced re-export, then a rebuild of the video's track or an earlier `.ass` from git history. The exporter task reports that the episode with no dialogue will refuse even a healthy replacement, so it needs a manual repair.
 
 ### Noticed outside `Owns:`
 
