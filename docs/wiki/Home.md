@@ -48,8 +48,8 @@ It runs as one container, per episode, incrementally.
    kept as a backup for 14 days.
 
 Then it stops and waits for you. The lines it was unsure about are queued at
-**http://localhost:8842**, and a verdict you give there applies to that line everywhere in
-the show.
+**http://localhost:8842**, and a verdict you give there stays in that episode (a verdict on
+the **Shared lines** list covers every episode it lists).
 
 ---
 
@@ -76,24 +76,24 @@ the show.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`. `:latest` follows the project's
 releases, which land about nightly, so a restart can pull a newer version. To stay on one version, pin a
-release tag such as `v0.5.4` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
+release tag such as `v0.5.5` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
 shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.5.4
+## What's new in 0.5.5
 
-0.5.4 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. If you run your own compose file, add `stop_grace_period: 15m` to the `dubtitlerr` service first. Coming from an older version? Read the [0.5.3](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#053---2026-12-28) notes and earlier too.
+0.5.5 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first.
 
-- **Check a whole episode.** Review every spoken line and declare the episode fully reviewed. Saved changes whose line no longer exists are listed for you to discard ([how to](How-To-Guides.md#review-every-line-and-declare-an-episode-fully-reviewed), [#270](https://github.com/XenaRathon/DubTitlerr/issues/270)).
-- **Take back a queued request.** Administrators can [remove it](How-To-Guides.md#remove-a-queued-request) before it starts ([#45](https://github.com/XenaRathon/DubTitlerr/issues/45)).
-- **Safer redos.** A failed transcription, or a video replaced mid-transcription, no longer costs you the subtitle you had ([#369](https://github.com/XenaRathon/DubTitlerr/issues/369), [#368](https://github.com/XenaRathon/DubTitlerr/issues/368)).
-- **Stops wait for the current episode.** The supplied `compose.yaml` now allows 15 minutes ([#375](https://github.com/XenaRathon/DubTitlerr/issues/375)).
-- **Safer publishing.** The subtitle publisher works in a temporary copy of your checkout and leaves your own files alone.
+- **Less missing dialogue.** With the default local speech model, speech skipped during transcription is now recovered in new episodes. To recover it in a finished one, [redo the episode](How-To-Guides.md#redo-an-episode-from-scratch) ([#441](https://github.com/XenaRathon/DubTitlerr/issues/441)).
+- **Cleaner text.** Dialogue is normalized before it is written, and repair no longer adds a name the line gives no evidence for ([#174](https://github.com/XenaRathon/DubTitlerr/issues/174)).
+- **More names in the shipped glossaries** ([#353](https://github.com/XenaRathon/DubTitlerr/issues/353)).
+- **Verdicts stay in their episode** when you apply or repair. **Shared lines** verdicts still cover every episode listed ([#361](https://github.com/XenaRathon/DubTitlerr/issues/361)).
+- **Publish older corrections.** Including an optional [one-time backfill](Reference.md#one-time-backfill) you run yourself.
 
-The [0.5.4 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#054---2026-12-29) has the full list.
+The [0.5.5 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#055---2026-12-30) has the full list.
 
 ---
 

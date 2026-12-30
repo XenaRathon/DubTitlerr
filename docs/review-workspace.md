@@ -2,7 +2,7 @@
 
 The new workspace is at `/review` on the existing review-server port (8842 by default).
 The classic pages remain at `/` and `/shared`. Both interfaces use the same queues and
-show-wide decision store; there is no migration or alternate source of verdicts.
+per-show decision store; there is no migration or alternate source of verdicts.
 
 ## Open it
 
@@ -54,9 +54,8 @@ and `/healthz` to the Python server at `127.0.0.1:8842`.
    It rebuilds sidecars and queues the existing merge loop to remux. It does not run a mux
    in the browser request. Existing timing/layout guards still apply.
 
-A decision saved from the queue is show-wide, keyed on the original/proposed text pair,
-except **Remove line**, which affects only that line in that episode. **Shared lines**
-lets you settle an admitted pair appearing in multiple episodes once. This first version
+A decision saved from an episode's queue stays in that episode. **Shared lines**
+lets you settle a pair appearing in multiple episodes once, for every episode it lists. This first version
 has audio evidence on episode reviews, not the shared-line view. Use the episode inbox
 when a repeated line needs occurrence-specific listening.
 
