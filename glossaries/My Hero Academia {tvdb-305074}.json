@@ -59,12 +59,12 @@
     "Claustro",
     "Tiamat",
     "Blackwhip",
-    "Terakoya",
     "Hellflame",
     "Detnerat",
-    "Naruhata",
     "Foldabody",
-    "Bloodcurdle"
+    "Bloodcurdle",
+    "Gigantification",
+    "Orcinus"
   ],
   "hard_fixes": {
     "bakugou": "Bakugo"
@@ -193,11 +193,11 @@
     "Claustro",
     "Tiamat",
     "Blackwhip",
-    "Terakoya",
     "Hellflame",
     "Detnerat",
-    "Naruhata",
     "Foldabody",
-    "Bloodcurdle"
+    "Bloodcurdle",
+    "Gigantification",
+    "Orcinus"
   ]
 }

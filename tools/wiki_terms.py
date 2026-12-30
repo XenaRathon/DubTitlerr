@@ -6,7 +6,8 @@ Each term is recorded with the wiki category it came from in tests/fixtures/glos
 
     python -m tools.wiki_terms --ordinary WORDLIST [WORDLIST ...] --cache DIR
 
-A dev tool for the shipped glossaries: run it once from the repository root; a second run appends to what the first added.
+A dev tool for the shipped glossaries, run from the repository root against the glossaries as they were before mining: it skips
+terms already listed and rewrites the record with only what this run added. The page cache ignores later changes to SOURCES.
 """
 
 from __future__ import annotations
@@ -70,8 +71,10 @@ SOURCES = {
         "item": ["Cursed Tools", "Cursed Objects+"],
         "technique": ["Innate Techniques+", "Extension Techniques+", "Techniques by Character+"],
     },
-    # Shares a wiki with My Hero Academia: only the categories that name the spin-off.
+    # Shares a wiki with My Hero Academia: the categories that name the spin-off, and places and gear listed in ONLY.
     "My Hero Academia Vigilantes (2025) {tvdb-458058}.json": {
+        "place": ["Locations+"],
+        "item": ["Equipment & Weapons+"],
         "technique": ["Vigilantes Original Quirks", "Vigilantes Original Ultimate Moves", "Koichi Haimawari's Ultimate Moves"],
     },
     "My Hero Academia {tvdb-305074}.json": {
@@ -106,12 +109,35 @@ GENERIC_NOUNS = frozenset(
     "Barometz Basilisk Bicorn Cockatrice Couatl Cyclops Doppelganger Hippogriff Jackalope Kaiju Kelpie Kobolds Kraken "
     "Longshot Quirkless Shapeshifter Undine Warg Wurm Wyvern".split()
 )
-# Terms whose own wiki page puts them outside the show: manga only, film only, or the other Trigun series.
+# Places and gear whose wiki page gives a Vigilantes debut: they belong to the spin-off, though the wiki files them with the rest.
+VIGILANTES_PAGES = frozenset(
+    {
+        "Captain Celebrity Corporation HQ",
+        "Hopper's Cafe",
+        "Knuckleduster's Warehouse",
+        "Koichi's Penthouse",
+        "Marukane Department Store",
+        "Marvelous Central University",
+        "Naruhata",
+        "Naruhata Disaster Medical Center",
+        "Onomura Pharma Corp.",
+        "Purple Revolution Agency",
+        "Recycle Shop: Hoppers",
+        "Taser Knuckle",
+        "Tokyo Sky Egg",
+    }
+)
+# Pages whose own text puts the term outside the show: manga only, film or live action only, a sequel, or another series.
 NOT_SPOKEN = {
-    "My Hero Academia {tvdb-305074}.json": {"Allmobile", "Otheon"},
+    "Cowboy Bebop (1998) {tvdb-76885}.json": {"Cafe Ifrane", "Earthland", "WcDonald's"},
+    "Delicious in Dungeon (2024) {tvdb-423257}.json": {"Doppelganger Takoyaki"},
+    "JUJUTSU KAISEN (2020) {tvdb-377543}.json": {"Simuria"},
+    "My Hero Academia {tvdb-305074}.json": {"Allmobile", "Klayd", "Otheon", "Terakoya", *VIGILANTES_PAGES},
     "TRIGUN STAMPEDE (2023) {tvdb-421378}.json": {"Felnarl", "Octovern", "Voldoor"},
     "Trigun (1998) {tvdb-77680}.json": {"Octovern"},
 }
+# On a shared wiki, the only pages of these kinds that are read for the spin-off.
+ONLY = {"My Hero Academia Vigilantes (2025) {tvdb-458058}.json": (("place", "item"), VIGILANTES_PAGES)}
 
 
 def term_of(title: str) -> str:
@@ -258,7 +284,11 @@ def main() -> None:
         if show in NOT_IN_SHOW:
             out_of_show = re.compile(NOT_IN_SHOW[show], re.I)
             pages = [p for p in pages if not any(out_of_show.search(c) for c in p["categories"])]
-        skip = set(raw.get("flagged", {})) | GENERIC_NOUNS | NOT_SPOKEN.get(show, set())
+        if show in ONLY:
+            kinds, titles = ONLY[show]
+            pages = [p for p in pages if p["kind"] not in kinds or p["title"] in titles]
+        pages = [p for p in pages if p["title"] not in NOT_SPOKEN.get(show, set())]
+        skip = set(raw.get("flagged", {})) | GENERIC_NOUNS
         names, phrases = select(pages, glossary.load(path), ordinary, skip)
         record[show].update(names=names, phrases=phrases)
         for key, added in (("names", names), ("phrases", phrases), ("exact_only", [*names, *phrases])):

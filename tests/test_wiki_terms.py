@@ -70,6 +70,12 @@ def test_every_shipped_glossary_but_two_gained_terms():
 
 
 @pytest.mark.parametrize("name", SHIPPED)
+def test_no_term_its_own_page_puts_outside_the_show_is_shipped(name):
+    titles = {source["title"] for source in [*TERMS[name]["names"].values(), *TERMS[name]["phrases"].values()]}
+    assert titles & wiki_terms.NOT_SPOKEN.get(name, set()) == set()
+
+
+@pytest.mark.parametrize("name", SHIPPED)
 def test_every_term_records_a_non_character_wiki_category(name):
     for term, source in [*TERMS[name]["names"].items(), *TERMS[name]["phrases"].items()]:
         assert source["kind"] in wiki_terms.KINDS, term

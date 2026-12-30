@@ -17,11 +17,6 @@
         "category": "Ships",
         "kind": "item"
       },
-      "WcDonald's": {
-        "title": "WcDonald's",
-        "category": "Locations",
-        "kind": "place"
-      },
       "Pyortle": {
         "title": "Pyortle",
         "category": "Locations",
@@ -36,20 +31,9 @@
         "title": "Pescaderia",
         "category": "Locations",
         "kind": "place"
-      },
-      "Earthland": {
-        "title": "Earthland",
-        "category": "Locations",
-        "kind": "place"
       }
     },
-    "phrases": {
-      "Cafe Ifrane": {
-        "title": "Cafe Ifrane",
-        "category": "Locations",
-        "kind": "place"
-      }
-    }
+    "phrases": {}
   },
   "Cyberpunk Edgerunners (2022) {tvdb-384541}.json": {
     "wiki": "https://cyberpunk.fandom.com/api.php",
@@ -158,11 +142,6 @@
         "title": "Barometz Balut",
         "category": "Dishes",
         "kind": "item"
-      },
-      "Doppelganger Takoyaki": {
-        "title": "Doppelganger Takoyaki",
-        "category": "Dishes",
-        "kind": "item"
       }
     }
   },
@@ -268,15 +247,15 @@
   "JUJUTSU KAISEN (2020) {tvdb-377543}.json": {
     "wiki": "https://jujutsu-kaisen.fandom.com/api.php",
     "names": {
-      "Simuria": {
-        "title": "Simuria",
+      "Shinjuku": {
+        "title": "Shinjuku",
         "category": "Locations",
         "kind": "place"
       },
-      "Kogane": {
-        "title": "Kogane",
-        "category": "Shikigami",
-        "kind": "creature"
+      "Hiten": {
+        "title": "Hiten",
+        "category": "Cursed Tools",
+        "kind": "item"
       }
     },
     "phrases": {}
@@ -325,11 +304,6 @@
         "category": "Quirks",
         "kind": "technique"
       },
-      "Terakoya": {
-        "title": "Terakoya",
-        "category": "Locations",
-        "kind": "place"
-      },
       "Hellflame": {
         "title": "Hellflame",
         "category": "Quirks",
@@ -340,11 +314,6 @@
         "category": "Locations",
         "kind": "place"
       },
-      "Naruhata": {
-        "title": "Naruhata",
-        "category": "Locations",
-        "kind": "place"
-      },
       "Foldabody": {
         "title": "Foldabody",
         "category": "Quirks",
@@ -352,6 +321,16 @@
       },
       "Bloodcurdle": {
         "title": "Bloodcurdle",
+        "category": "Quirks",
+        "kind": "technique"
+      },
+      "Gigantification": {
+        "title": "Gigantification",
+        "category": "Quirks",
+        "kind": "technique"
+      },
+      "Orcinus": {
+        "title": "Orcinus",
         "category": "Quirks",
         "kind": "technique"
       }
