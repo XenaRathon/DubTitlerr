@@ -20,8 +20,8 @@ stricter manifest remains the tool for a future reviewed release.
 
 Per episode: the merged `.ass` and the dialogue-only `.srt` derived from it, never from
 `.dubtitles.conf.json`, which holds the pre-repair text (#475). The `.ass` is stored compressed as
-`.ass.xz` ( stdlib lzma, deterministic, so the repository stays under GitHub's size
-limits; the `.srt` stays readable plain text). The stamp's recorded delivery mode picks the
+`.ass.xz` (stdlib lzma, deterministic, so the repository stays under GitHub's size limits); the
+`.srt` stays readable plain text. The stamp's recorded delivery mode picks the
 source, never the publisher's own `OUTPUT_MODE`: a `mux` stamp is read from the muxed
 video's own "Dubtitles"-titled subtitle stream (the track mux.py wrote INTO the file); a
 `sidecar` stamp is read from the delivered sidecar the stamp owns by name, size and mtime
