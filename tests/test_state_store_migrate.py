@@ -1747,3 +1747,77 @@ def test_export_apply_skip_leaves_the_parent_directory_mtime_alone(tmp_path, cap
     assert rc != 0
     assert out["written"] == 0
     assert os.stat(folder).st_mtime_ns == touched_ns, "a skipped export must not touch the parent directory"
+
+
+def test_export_dry_run_skips_unreadable_and_differing_destinations_without_force(tmp_path, capsys):
+    if os.geteuid() == 0:
+        pytest.skip("permission check needs a non-root user")
+    root, state_paths = _episode_library(tmp_path, 1)
+    db = tmp_path / "state.db"
+    dest = state_paths[("Show - S01E01", "words")]
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    capsys.readouterr()
+
+    dest.write_bytes(b'{"newer_hand_edit": true}')
+    rc = state_store.main(["--db", str(db), "export", str(root), "--kind", "words", "--json"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc != 0
+    assert out["would_write"] == 0
+    assert out["mismatched"] == 1
+    assert any(entry["path"].endswith(KIND_SUFFIXES["words"]) for entry in out["skipped"])
+
+    os.chmod(dest, 0o000)
+    try:
+        rc = state_store.main(["--db", str(db), "export", str(root), "--kind", "words", "--json"])
+        out = json.loads(capsys.readouterr().out)
+        assert rc != 0, "dry run on an unreadable destination must match --apply and exit non-zero"
+        assert out["would_write"] == 0
+        assert out["mismatched"] == 1
+        assert any(
+            entry["path"].endswith(KIND_SUFFIXES["words"]) and "cannot be read" in entry["reason"] for entry in out["skipped"]
+        )
+
+        rc_force = state_store.main(["--db", str(db), "export", str(root), "--kind", "words", "--force", "--json"])
+        out_force = json.loads(capsys.readouterr().out)
+        assert rc_force == 0
+        assert out_force["would_write"] == 1
+        assert out_force["skipped"] == []
+    finally:
+        os.chmod(dest, 0o640)
+
+
+def test_unbound_database_with_only_spend_entries_refuses_import_apply(tmp_path, capsys):
+    db = tmp_path / "state.db"
+    conn = state_store.connect(db)
+    try:
+        conn.execute(
+            "INSERT INTO spend_entries(id, at, month, provider, estimated_usd, amount_usd, status) "
+            "VALUES ('entry-1', 1767052800.0, '2026-12', 'openai', 0.01, 0.01, 'settled')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    raw = sqlite3.connect(db)
+    try:
+        raw.execute("DROP TABLE store_meta")
+        raw.commit()
+    finally:
+        raw.close()
+
+    root_b = tmp_path / "root_b"
+    folder_b = root_b / "ShowB" / "Season 1"
+    folder_b.mkdir(parents=True)
+    (folder_b / "Ep02.mkv").write_bytes(b"video")
+    sidecar = folder_b / "Ep02.dubtitles.words.json"
+    sidecar.write_text("{}")
+
+    rc = state_store.main(["--db", str(db), "import", str(root_b), "--apply", "--json"])
+    captured = capsys.readouterr()
+    assert rc != 0
+    assert "not bound" in captured.err.lower()
+    assert sidecar.exists()
+    conn = state_store.connect(db)
+    try:
+        assert state_store._stored_root(conn) is None
+    finally:
+        conn.close()

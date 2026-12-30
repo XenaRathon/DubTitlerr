@@ -553,9 +553,10 @@ def _stored_root(conn):
 
 
 def _has_state_rows(conn):
-    if conn.execute("SELECT 1 FROM episodes LIMIT 1").fetchone() is not None:
-        return True
-    return conn.execute("SELECT 1 FROM artifacts LIMIT 1").fetchone() is not None
+    for table in ("episodes", "artifacts", "spend_entries"):
+        if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
+            return True
+    return False
 
 
 def _write_root_binding(conn, root_key):
@@ -568,8 +569,9 @@ def _check_or_bind_root(conn, root, *, action, bind, target):
     """Refuse a command whose root differs from the database's bound root (#386).
 
     import --apply establishes the bound root only for an unbound database with no state.
-    An unbound database that already holds episodes or artifacts is never bound implicitly:
-    its real root is unknown, so guessing one could delete or write another root's rows."""
+    An unbound database that already holds episodes, artifacts, or spend entries is never
+    bound implicitly: its real root is unknown, so guessing one could mix or remove another
+    root's rows."""
     root_key = _library_root(root)
     stored = _stored_root(conn)
     if stored is not None:
@@ -1494,12 +1496,12 @@ def export_library(root, *, db=None, apply=False, kind=None, force=False):
                         continue
                     meta = row["meta"]
                     state = _export_file_state(dest, row["payload"], meta)
-                    if state == "different":
+                    if state in ("different", "unreadable"):
                         result["mismatched"] += 1
                     if state == "current":
                         result["current"] += 1
                         action = "current"
-                    elif apply and state in ("different", "unreadable") and not force:
+                    elif state in ("different", "unreadable") and not force:
                         result["skipped"].append(
                             {
                                 "path": _safe_display(rel_out),
@@ -1866,7 +1868,11 @@ def main(argv=None):
                 print(json.dumps(result, sort_keys=True))
             else:
                 _print_export(result)
-            return 1 if result["skipped"] or result["lease_skips"] or (not args.apply and result["mismatched"]) else 0
+            return (
+                1
+                if result["skipped"] or result["lease_skips"] or (not args.apply and not args.force and result["mismatched"])
+                else 0
+            )
         if args.command == "prune":
             result = prune(args.root, db=args.db, apply=args.apply, force=args.force)
             _report_lease_skips(result)
