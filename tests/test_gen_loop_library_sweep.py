@@ -149,3 +149,50 @@ def test_order_file_without_final_newline_visits_last_show(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     calls = (tmp_path / "calls.log").read_text().splitlines()
     assert calls == ["First", "Last"]
+
+
+def test_hash_prefixed_show_folder_is_swept(tmp_path):
+    """#332: a show whose folder name starts with # must not be treated as an order-file comment."""
+    app = tmp_path / "app"
+    (app / "shell").mkdir(parents=True)
+    shutil.copy(REPO / "shell" / "lib.sh", app / "shell" / "lib.sh")
+    (app / "mine_glossary.py").write_text("")
+    (app / "generate.py").write_text(
+        'import os\nwith open(os.environ["CALLLOG"], "a") as f:\n    f.write(os.environ.get("SHOW_NAME", "") + "\\n")\n'
+    )
+    (app / "review_requests.py").write_text(
+        "import os, pathlib, sys\n"
+        'if sys.argv[1:2] == ["recover"]:\n'
+        '    seen = pathlib.Path(os.environ["STOP_FLAG"] + ".seen")\n'
+        "    if seen.exists():\n"
+        '        pathlib.Path(os.environ["STOP_FLAG"]).touch()\n'
+        "    else:\n"
+        "        seen.touch()\n"
+        'elif sys.argv[1:2] == ["window-open"]:\n'
+        '    print("open")\n'
+    )
+    anime = tmp_path / "anime"
+    (anime / "#TaggedShow").mkdir(parents=True)
+    (anime / "Normal").mkdir()
+    order = tmp_path / "order.txt"
+    order.write_text("# this is a comment\n#TaggedShow\nNormal\n")
+    requests_dir = tmp_path / "config" / "requests"
+    requests_dir.mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if k not in ("REQUIRE_ENG", "WATCH_QUEUE_WINDOW_DAYS", "LIBRARY_SWEEP")}
+    env.update(
+        APP_DIR=str(app),
+        ANIME_ROOT=str(anime),
+        ANIME_ORDER=str(order),
+        CONFIG_DIR=str(tmp_path / "config"),
+        REQUESTS_DIR=str(requests_dir),
+        GLOSSARY_DIR=str(tmp_path / "gloss"),
+        STOP_FLAG=str(tmp_path / "stop"),
+        CALLLOG=str(tmp_path / "calls.log"),
+        RESCAN_INTERVAL="0",
+        WATCH_QUEUE_WINDOW_DAYS="0",
+    )
+    proc = subprocess.run(["sh", str(REPO / "gen_loop.sh")], env=env, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    calls = (tmp_path / "calls.log").read_text().splitlines()
+    assert calls == ["#TaggedShow", "Normal"]
+    assert "skip-missing: # this is a comment" not in proc.stdout
