@@ -41,3 +41,4 @@ Escalations (not changed, no issue item names them):
 - `decisions.locked()` still creates its lock file 0o644, so a second UID in the group cannot take it; it now gets a refusal instead of a traceback.
 - Critic nit N3: the warning `print` in `unresolved.locked` is still unguarded.
 - Without the venv on PATH, three `publish_backfill` tests fail (`ModuleNotFoundError: pysubs2`), also on `origin/main`: `publish_subtitles.sh` uses the PATH `python3`.
+- A dry run with `export --force` over a differing or unreadable destination still exits 1, though `--apply --force` exits 0 (already so for differing files; the new test pins it).
