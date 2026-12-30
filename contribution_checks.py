@@ -23,11 +23,13 @@ compared with the audio.
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import math
 import re
 from collections import Counter
 from dataclasses import dataclass
+from itertools import accumulate
 
 import pysubs2
 
@@ -43,6 +45,12 @@ END_TOLERANCE_S = 0.5
 # Cue edges this close to a checked line are touching it, not on screen with it: .ass times
 # are centiseconds and .srt times milliseconds.
 EDGE_MS = 10
+# Longest lines measured in the published files 2026-12-29: 884k characters for an .ass event
+# (a drawn sign), 14k for an .ass header, under 1k for an .srt block. Longer text is refused
+# before anything parses it.
+MAX_EVENT_LINE = 2 * 1024 * 1024
+MAX_HEADER_LINE = 64 * 1024
+MAX_SRT_BLOCK = 2 * review_record.MAX_TEXT_CHARS
 
 _FIELDS = {"episode_key", "rights_confirmed", "duration_seconds", "base_sha256", "files"}
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -53,9 +61,22 @@ _EVENT = re.compile(r"\s*(?:Dialogue|Comment):[^,]*,\s*\d+:\d\d:\d\d\.\d+,\s*\d+
 _EDITOR_SECTIONS = ("aegisub project garbage", "aegisub extradata")
 _EMBEDDED_SECTIONS = ("fonts", "graphics")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
-_LINK = re.compile(r"https?://|(?<!\w)www\.[\w-]+\.\w{2,}|[\w.+-]+@[\w-]+\.[A-Za-z]{2,}", re.IGNORECASE)
+# Every repeat is bounded: these run over untrusted text of any length.
+_LINK = re.compile(r"https?://|(?<!\w)www\.[\w-]{1,63}\.\w{2}|[\w.+-]@[\w-]{1,63}\.[A-Za-z]{2}", re.IGNORECASE)
+_OVERRIDE = re.compile(r"\{[^{}]*\}|\\[Nnh]")
+_SRT_STYLE_TAG = re.compile(r"</?[ibus]>", re.IGNORECASE)
+_SRT_OTHER_TAG = re.compile(r"<(?!/?[ibus]>)[/!?]?[A-Za-z][^<>\n]*>", re.IGNORECASE)
+_SRT_TIMES = re.compile(r"\s*(\d+):(\d\d):(\d\d)[,.](\d{1,3})\s*-->\s*(\d+):(\d\d):(\d\d)[,.](\d{1,3})")
+# The layouts pysubs2 assumes. A player follows the Format line, so any other one would show
+# something these checks did not read.
+_FORMATS = {
+    "events": "Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text",
+    "v4+ styles": "Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,"
+    "StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding",
+}
+_OTHER_STYLE_SECTIONS = ("v4 styles", "v4++ styles")
 _LOCAL_PATH = re.compile(
-    r"(?<![A-Za-z])[A-Za-z]:[\\/](?=[^\\/\s])|\\\\[\w.-]+\\|(?<![\w.])/(?:home|Users|mnt|media|srv|root|var|tmp)/"
+    r"(?<![A-Za-z])[A-Za-z]:[\\/](?=[^\\/\s])|\\\\[\w.-]{1,253}\\|(?<![\w.])/(?:home|Users|mnt|media|srv|root|var|tmp)/"
 )
 _LAYOUT_INFO = ("PlayResX", "PlayResY", "LayoutResX", "LayoutResY", "WrapStyle", "ScaledBorderAndShadow", "Collisions", "Timer")
 
@@ -124,6 +145,8 @@ def _envelope(submission) -> tuple:
     key = submission.get("episode_key")
     try:
         review_record.record_path(key)
+        if _LINK.search(key):
+            reasons.append(Reason("bad_episode_key", "the episode key contains a link or email address"))
     except review_record.ValidationError as exc:
         reasons.append(Reason("bad_episode_key", str(exc)))
     duration = _positive_seconds(submission.get("duration_seconds"))
@@ -208,13 +231,19 @@ def _parse(kind: str, text: str):
     if kind == "srt":
         expected = sum("-->" in line for line in lines)
     else:
-        events = False
+        name = ""
         expected = 0
         for line in lines:
             section = _SECTION.match(line)
             if section:
-                events = section.group(1).strip().casefold() == "events"
-            elif events and line.lstrip().startswith(("Dialogue:", "Comment:")):
+                name = section.group(1).strip().casefold()
+                if name in _OTHER_STYLE_SECTIONS:
+                    raise _refuse("bad_format", "the .ass styles are not in the [V4+ Styles] layout")
+            elif line.lstrip().startswith("Format:") and name in _FORMATS:
+                fields = ",".join(field.strip() for field in line.split(":", 1)[1].split(","))
+                if fields != _FORMATS[name]:
+                    raise _refuse("bad_format", f"the .ass [{name}] section has a non-standard Format line")
+            elif name == "events" and line.lstrip().startswith(("Dialogue:", "Comment:")):
                 if not _EVENT.match(line):
                     raise _refuse("bad_format", "the .ass has a malformed event line")
                 expected += 1
@@ -226,7 +255,8 @@ def _parse(kind: str, text: str):
             raise ValueError(f"{expected} cue(s) in the file, {len(subs)} could be read")
         if not subs:
             raise _refuse("no_dialogue", f"the .{kind} has no cues")
-        if pysubs2.formats.autodetect_format(text) != kind:
+        # The exporter's reader guesses the format from the first 10000 characters only.
+        if pysubs2.formats.autodetect_format(text[:10000]) != kind:
             raise ValueError("the content is not that format")
     except _Refused:
         raise
@@ -235,20 +265,57 @@ def _parse(kind: str, text: str):
     return subs
 
 
-def _safety_reasons(kind: str, text: str, cards: list) -> list:
-    """Links and control characters are looked for in the spoken lines only: a fansub's credits
-    and signs carry links of their own. Local paths are also looked for in .ass headers."""
-    spoken = text if kind == "srt" else "\n".join(card["text"] for card in cards)
-    spoken_plain = "\n".join(review_record.canonical_text(card["text"]) for card in cards)
-    headers = "" if kind == "srt" else "\n".join(line for line in text.split("\n") if not line.startswith("Dialogue:"))
+def _safety_reasons(kind: str, text: str, subs, cards: list) -> list:
+    """Links are looked for in everything a viewer sees (not in comments or headers, where fansub
+    credits keep theirs), control characters in the spoken lines, local paths in the spoken lines
+    and .ass headers."""
+    plain = "\n".join(review_record.canonical_text(card["text"]) for card in cards)
+    if kind == "srt":
+        spoken, headers, visible = text, "", _OVERRIDE.sub("", _SRT_STYLE_TAG.sub("", text))
+    else:
+        spoken = "\n".join(card["text"] for card in cards)
+        headers = "\n".join(line for line in text.split("\n") if not line.startswith("Dialogue:"))
+        visible = "\n".join(_OVERRIDE.sub("", event.text) for event in subs or () if not event.is_comment)
     reasons = []
     if "\x00" in text or _CONTROL.search(spoken):
         reasons.append(Reason("control_chars", f"the .{kind} contains control or text-direction characters"))
-    if _LINK.search(spoken):
-        reasons.append(Reason("link_or_email", f"the .{kind} has a link or email address in its spoken lines"))
-    if _LOCAL_PATH.search(spoken_plain) or _LOCAL_PATH.search(headers):
+    if _LINK.search(visible):
+        reasons.append(Reason("link_or_email", f"the .{kind} shows a link or email address"))
+    if _LOCAL_PATH.search(plain) or _LOCAL_PATH.search(headers):
         reasons.append(Reason("local_path", f"the .{kind} contains a path from somebody's computer"))
+    if kind == "srt" and _SRT_OTHER_TAG.search(text):
+        reasons.append(Reason("markup", "the .srt has markup other than <i>, <b>, <u> and <s>"))
     return reasons
+
+
+def _overlong(kind: str, text: str) -> bool:
+    block = 0
+    for line in text.split("\n"):
+        if kind == "ass":
+            limit = MAX_EVENT_LINE if line.startswith(("Dialogue:", "Comment:")) else MAX_HEADER_LINE
+            if len(line) > limit:
+                return True
+        else:
+            block = block + len(line) + 1 if line.strip() else 0
+            if len(line) > review_record.MAX_TEXT_CHARS or block > MAX_SRT_BLOCK:
+                return True
+    return False
+
+
+def _spoken_cards(kind: str, text: str, subs) -> list:
+    """The spoken lines as the exporter reads them, after bounding what its regexes will see."""
+    merged = kind == "ass" and export_subtitles.DIALOGUE_STYLE in subs.styles
+    for event in subs:
+        if event.is_comment or (merged and event.style != export_subtitles.DIALOGUE_STYLE):
+            continue
+        if len(event.text) > review_record.MAX_TEXT_CHARS:
+            raise _refuse("line_too_long", f"the .{kind} has a spoken line over {review_record.MAX_TEXT_CHARS} characters")
+        if "{" in _OVERRIDE.sub("", event.text):
+            raise _refuse("bad_format", f"the .{kind} has a spoken line with an unclosed override tag")
+    cards = export_subtitles._published_cards(*((text, None) if kind == "ass" else (None, text)))
+    if not cards:
+        raise _refuse("no_dialogue", f"the .{kind} has no spoken lines")
+    return cards
 
 
 def _timing_reasons(kind: str, cards: list, duration: float) -> list:
@@ -284,9 +351,11 @@ def _check_file(kind: str, data: bytes, duration: float) -> tuple:
     if len(data) > MAX_BYTES[kind]:
         return data, None, [Reason("too_large", f"the .{kind} is over {MAX_BYTES[kind]} bytes")]
     try:
-        _text_of(data)
+        raw = _text_of(data)
     except UnicodeDecodeError:
         return data, None, [Reason("bad_encoding", f"the .{kind} is not UTF-8")]
+    if _overlong(kind, raw):
+        return data, None, [Reason("line_too_long", f"the .{kind} has a line or cue too long to be a subtitle")]
     note, reasons = None, []
     if kind == "ass":
         data, stripped, embedded = _strip_sections(data)
@@ -295,38 +364,76 @@ def _check_file(kind: str, data: bytes, duration: float) -> tuple:
         if embedded:
             reasons.append(Reason("embedded_data", "the .ass carries embedded fonts or graphics"))
     text = _text_of(data)
+    subs = None
     try:
-        _parse(kind, text)
-        cards = export_subtitles._published_cards(*((text, None) if kind == "ass" else (None, text)))
-        if not cards:
-            raise _refuse("no_dialogue", f"the .{kind} has no spoken lines")
+        subs = _parse(kind, text)
+        cards = _spoken_cards(kind, text, subs)
     except _Refused as exc:
-        return data, note, reasons + list(exc.reasons) + _safety_reasons(kind, text, [])
-    return data, note, reasons + _safety_reasons(kind, text, cards) + _timing_reasons(kind, cards, duration)
+        return data, note, reasons + list(exc.reasons) + _safety_reasons(kind, text, subs, [])
+    return data, note, reasons + _safety_reasons(kind, text, subs, cards) + _timing_reasons(kind, cards, duration)
 
 
 # --- human review ------------------------------------------------------------------------
 
 
-def _on_screen(subs, windows: list) -> Counter:
-    """Everything visible during any of the windows, exactly as written."""
-    return Counter(
-        (e.start, e.end, e.style, e.layer, e.marginl, e.marginr, e.marginv, e.effect, e.text)
-        for e in subs
-        if not e.is_comment and any(e.start < end - EDGE_MS and e.end > start + EDGE_MS for start, end in windows)
-    )
+def _srt_cues(text: str) -> list:
+    """(start_ms, end_ms, body) with each body exactly as written: pysubs2 drops unknown tags and
+    some lines a player shows."""
+    cues, body = [], None
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        times = _SRT_TIMES.match(line)
+        if times:
+            h1, m1, s1, f1, h2, m2, s2, f2 = times.groups()
+            start = ((int(h1) * 60 + int(m1)) * 60 + int(s1)) * 1000 + int(f1.ljust(3, "0"))
+            end = ((int(h2) * 60 + int(m2)) * 60 + int(s2)) * 1000 + int(f2.ljust(3, "0"))
+            body = []
+            cues.append((start, end, body))
+        elif body is not None:
+            next_is_times = i + 1 < len(lines) and _SRT_TIMES.match(lines[i + 1])
+            if not (next_is_times and line.strip().isdigit() and not lines[i - 1].strip()):
+                body.append(line)
+    return [(start, end, "\n".join(body).strip()) for start, end, body in cues]
+
+
+def _timed_items(kind: str, data: bytes) -> tuple:
+    """(everything a player would show as (start, end, ...), the parsed .ass or None)."""
+    text = _text_of(data)
+    if kind == "srt":
+        return _srt_cues(text), None
+    subs = pysubs2.SSAFile.from_string(text, format_=kind)
+    items = [
+        (e.start, e.end, e.style, e.layer, e.marginl, e.marginr, e.marginv, e.effect, e.text) for e in subs if not e.is_comment
+    ]
+    return items, subs
+
+
+def _on_screen(items: list, windows: list) -> Counter:
+    """The items visible during any of the windows."""
+    windows = sorted(windows)
+    starts = [start for start, _end in windows]
+    shown_until = list(accumulate((end for _start, end in windows), max))
+
+    def visible(item):
+        before = bisect.bisect_left(starts, item[1] - EDGE_MS)
+        return before > 0 and shown_until[before - 1] > item[0] + EDGE_MS
+
+    return Counter(item for item in items if visible(item))
 
 
 def _screen_changed(kind: str, old: bytes | None, new: bytes, checked: list) -> bool:
     """True when what a viewer sees during a checked line differs in this format. A format not
     published before may only show the checked lines themselves at those times."""
     windows = [(line["start_ms"], line["end_ms"]) for line in checked]
-    fresh = pysubs2.SSAFile.from_string(_text_of(new), format_=kind)
+    items, fresh = _timed_items(kind, new)
     if old is None:
         known = {(line["start_ms"], line["end_ms"], line["text_sha256"]) for line in checked}
-        return any((e[0], e[1], review_record.text_sha256(e[8])) not in known for e in _on_screen(fresh, windows).elements())
-    prior = pysubs2.SSAFile.from_string(_text_of(old), format_=kind)
-    if _on_screen(prior, windows) != _on_screen(fresh, windows):
+        return any(
+            (e[0], e[1], review_record.text_sha256(_SRT_STYLE_TAG.sub("", e[-1]))) not in known
+            for e in _on_screen(items, windows)
+        )
+    old_items, prior = _timed_items(kind, old)
+    if _on_screen(old_items, windows) != _on_screen(items, windows):
         return True
     return kind == "ass" and (
         any(fresh.styles.get(name) != style for name, style in prior.styles.items())
