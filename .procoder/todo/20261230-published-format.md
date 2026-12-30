@@ -1,6 +1,6 @@
 # fix(export): parse published subtitles with an explicit format
 
-Status: open
+Status: closed 2026-12-30
 Created: 2026-12-30
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer)
@@ -14,10 +14,36 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-b475, branch fix/published-format
 
 ## Acceptance criteria
 
-- [ ] A published .srt with a style-header line parses as srt, and an .ass parses as ass; tests fail without the fix.
-- [ ] `procoder check` has no blocking finding.
+- [x] A published .srt with a style-header line parses as srt, and an .ass parses as ass; tests fail without the fix.
+- [x] `procoder check` has no blocking finding.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=cdf0955c4315de0ada38c4ec74abdf8e8a46b24d25a2c223296dd0d634eb1fe9 -->
+
+Head: 6e08bc9ae38d49f34595a6dfd2ccb54460ef9043
+Criteria sha256: 3ce93ad0aa48672e5a42a737165a236008e13f5d243b4f2a98d0ea9df3b55c0a
+
+- reviewer: dubtitlerr-reviewer; review_sha 6e08bc9ae38d49f34595a6dfd2ccb54460ef9043; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-published-format/reviewer-6e08bc9.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52810943455/job/163472231242 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52810943455/job/163472231743 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52810943455/job/163472231837 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163472498385                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52810946353/job/163472231491 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52810946353/job/163472232053 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52810946353/job/163472231969 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52810946353/job/163472231866 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52810946353/job/163472232050 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52810946353/job/163472231923 |
+
+<!-- close-gate:end -->
 
 ## Result
 
