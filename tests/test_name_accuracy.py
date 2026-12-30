@@ -94,6 +94,15 @@ def _run(tmp_path, manifest, report_name="report.json", **extra):
 
 
 @pytest.fixture(autouse=True)
+def _word_list(tmp_path, monkeypatch):
+    """``run`` stops without the word list, which not every host has: give it an invented one."""
+    path = tmp_path / "words"
+    path.write_text("we saw the brim wall today\n", encoding="utf-8")
+    monkeypatch.setattr(glossary, "WORDLIST_PATH", str(path))
+    monkeypatch.setattr(glossary, "_WORDS", None)
+
+
+@pytest.fixture(autouse=True)
 def _key(monkeypatch):
     monkeypatch.setenv("NAME_ACC_TEST_KEY", "sk-test-secret-value-12345")
 
@@ -887,3 +896,44 @@ def test_singular_and_plural_name_list_entries_count_one_spoken_name_once(tmp_pa
     s = report["sources"]["ep"]
     assert s["counts"]["missed"] == 1
     assert s["counts"]["names_wrong"] == 1
+
+
+def _offset_source(tmp_path, offset_s=20.0):
+    cards = [_card(0, 4, "we saw the brim wall today")]
+    cues = [(offset_s, offset_s + 4, "We saw Brimwald today.")]
+    names = {"names": [{"name": "Brimwald"}]}
+    source = _source(tmp_path, "shifted", cards, {"names": ["Brimwald"]}, names, cues)
+    source["reference_offset_s"] = offset_s
+    return source
+
+
+def test_the_reference_name_rule_selects_with_the_offset_applied(tmp_path, monkeypatch):
+    prompts = []
+
+    def fake(model, prompt, settings, key_env):
+        prompts.append(prompt)
+        return "We saw Brimwald today.", 0.1, {"prompt_tokens": 1, "completion_tokens": 1, "cached_tokens": 0}
+
+    monkeypatch.setattr(na, "call_model", fake)
+    detail = tmp_path / "detail.jsonl"
+    report = _run(tmp_path, _manifest(tmp_path, [_offset_source(tmp_path)]), detail=detail)
+    assert report["sources"]["shifted"]["targets"] == 1
+    assert report["pooled"]["counts"]["fixed"] == 1
+    assert "<official_subtitle_reference>We saw Brimwald today.</official_subtitle_reference>" in prompts[0]
+    assert json.loads(detail.read_text(encoding="utf-8").splitlines()[0])["reference_name"] is True
+
+
+def test_run_stops_before_any_model_call_without_the_word_list(tmp_path, monkeypatch):
+    monkeypatch.setattr(glossary, "WORDLIST_PATH", str(tmp_path / "absent"))
+    monkeypatch.setattr(na, "call_model", lambda *a, **k: pytest.fail("no model call without the word list"))
+    with pytest.raises(SystemExit, match="word list .* cannot be read"):
+        _run(tmp_path, _manifest(tmp_path, [_offset_source(tmp_path)]))
+    assert not (tmp_path / "report.json").exists()
+
+
+def test_a_run_allowed_without_the_word_list_says_so_everywhere(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(glossary, "WORDLIST_PATH", str(tmp_path / "absent"))
+    report = _run(tmp_path, _manifest(tmp_path, [_offset_source(tmp_path)]), allow_missing_wordlist=True)
+    out = capsys.readouterr()
+    assert report["wordlist"] == "missing"
+    assert "WARNING" in out.err and "not comparable with production" in out.out

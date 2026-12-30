@@ -44,7 +44,7 @@ def harness(tmp_path):
     for name in os.listdir(REPO):
         if name.endswith(".py") and name != "repair.py":
             os.symlink(os.path.join(REPO, name), app / name)
-    for sub in ("shell", "data"):
+    for sub in ("shell", "data", "tools"):  # what the image ships beside the root modules
         os.symlink(os.path.join(REPO, sub), app / sub)
     (app / "repair.py").write_text(STUB_REPAIR % (WATCHED,))
     config = tmp_path / "config"

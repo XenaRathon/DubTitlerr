@@ -100,6 +100,7 @@ Requires ffmpeg/ffprobe + pysubs2.  Built with help of Claude (Anthropic).
 """
 
 import csv
+import difflib
 import http.client
 import json
 import math
@@ -115,10 +116,12 @@ import card_split
 import decisions
 import glossary
 import hallucination
+import mine_glossary
 import ordering
 import qc
 import reflow
 import review_apply
+import tools.repair_name_score as rns
 import unresolved
 from card_fit import fits_card
 from common import (
@@ -340,6 +343,46 @@ def is_target(c, gloss):
     if lp is not None and lp < LOGPROB_MIN:
         return True
     return has_low_prob_word(c) or glossary.name_suspect(c.get("text", ""), gloss)
+
+
+REFERENCE_NAME_MIN_RATIO = 0.5  # difflib ratio between a word of the line and a word of the name (#459)
+
+
+def _ordinary_name_word(token):
+    return token in mine_glossary.COMMON or glossary.is_ordinary_word(token)
+
+
+def reference_name_entries(gloss):
+    """The glossary names is_reference_target() may select on. A name made only of ordinary words is left out, since the
+    reference uses those words in their ordinary sense. Telling them apart needs the word list, so none without it."""
+    entries = rns.glossary_name_entries(gloss)
+    if entries and glossary.wordlist_status() == "missing":
+        log(f"  WARNING word list {glossary.WORDLIST_PATH} unreadable: reference-name selection is off")
+        return []
+    return [e for e in entries if not all(_ordinary_name_word(t) for t in rns._tokens(e.name))]
+
+
+def is_reference_target(c, ivals, entries):
+    """A conf row to send to the LLM although is_target() passes it over: its overlapping reference cues carry a glossary
+    name that the line lacks, and a word of the line is spelled like a word of that name. ``entries`` come from
+    reference_name_entries(); ``ivals`` are reference cues on the card's own clock. The speech gate still applies."""
+    nsp = c.get("no_speech_prob")
+    a, b = c.get("source_start", c.get("start")), c.get("source_end", c.get("end"))
+    if not entries or (nsp is not None and nsp > NSP_MAX) or a is None or b is None or hallucination.bad_source_window(c):
+        return False
+    heard = rns.present_indices(" ".join(rns.spoken_text(t) for s, e, t in ivals if e > a and s < b), entries)
+    if not heard:
+        return False
+    line = c.get("text", "")
+    words = set(rns._tokens(line))
+    for i in heard - rns.present_indices(line, entries):
+        parts = [t for alias in entries[i].aliases for t in alias if not _ordinary_name_word(t)]
+        # One part of a multi-word name said alone is the name already in the line.
+        if words & {t for alias in entries[i].aliases if len(alias) > 1 for t in alias if t in parts}:
+            continue
+        if any(difflib.SequenceMatcher(None, t, w).ratio() >= REFERENCE_NAME_MIN_RATIO for t in parts for w in words):
+            return True
+    return False
 
 
 def _glossary_terms(gloss, arc=None, episode=None):
@@ -1776,18 +1819,22 @@ def _process_episode(conf_path):
     _queued = unresolved.items(stem)
     # [F-2, F8] The queue's history is consulted by STATE, not by presence (see queue_proposal): a pair settles a line only when a
     # human resolved it or it is still pending. A pair the queue merely superseded is reopened if the model proposes it again.
-    targets = [(i, c) for i, c in enumerate(conf) if not removed_flags[i] and is_target(c, gloss)]
+    chosen = {i for i, c in enumerate(conf) if not removed_flags[i] and is_target(c, gloss)}
+    # #459: a line can also be selected by its reference, so the cues are read even when no line is a target yet.
+    name_entries = reference_name_entries(gloss)
+    ivals = dialogue_intervals(video) if chosen or name_entries else []
+    chosen |= {i for i, c in enumerate(conf) if not removed_flags[i] and is_reference_target(c, ivals, name_entries)}
+    targets = [(i, conf[i]) for i in sorted(chosen)]
     # A card a human ruled on keeps that ruling even if it is no longer a model target (for
     # example the confidence threshold or glossary changed since review). Those cards need no
     # model call; they still have to reach the render pass instead of the early clean exit.
     ruled_non_targets = []
     if DECISIONS_APPLY and (store.get("decisions") or store.get("card_rulings")):
         for i, c in enumerate(conf):
-            if not removed_flags[i] and not is_target(c, gloss) and _card_ruling(c, store, stem, _ruled_queue) is not None:
+            if not removed_flags[i] and i not in chosen and _card_ruling(c, store, stem, _ruled_queue) is not None:
                 ruled_non_targets.append((i, c))
     if not conf or (not targets and not ruled_non_targets and not any(removed_flags) and not unmatched_removals):
         return "clean"  # nothing to repair (e.g. S15E01)
-    ivals = dialogue_intervals(video) if targets else []
     audit, fixed, skipped_no_ref, rejected = [], 0, 0, 0
     rec = qc.Recorder()  # S-6 liveness counters, merged into the summary below
     llm_empty = 0
