@@ -59,6 +59,7 @@ class RepoError(Exception):
 class Change:
     new_show: bool = False
     changed: bool = True
+    found: bool = True  # takedown: something was published under the key
     notes: tuple = ()
 
 
@@ -436,8 +437,9 @@ def apply_takedown(root: Path, key: str) -> Change:
         if len(kept) != len(entries):
             export_subtitles.write_manifest(str(_path(root, "manifest", filename)), kept)
             changed = True
+    found = changed
     blocked = _blocklist(root)
     if _fold(key) not in {_fold(item) for item in blocked}:
         write_json_atomic(str(_path(root, BLOCKLIST)), [*blocked, key], trailing_newline=True, indent=2)
         changed = True
-    return Change(changed=changed)
+    return Change(changed=changed, found=found)

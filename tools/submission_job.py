@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,6 +43,8 @@ DISCORD_USER_ENV = "DISCORD_USER_ID"
 
 MAX_NEW_SHOWS = 3  # per network per day
 MAX_ATTEMPTS = 3
+MERGE_TRIES, MERGE_WAIT = 10, 3  # GitHub works out in the background whether a new pull request can be merged
+MAX_RESULT_BYTES = 60_000  # the intake takes 64 KiB
 DAY = 86400
 _GIT_TIMEOUT = 600
 
@@ -74,6 +77,7 @@ class Config:
     state_dir: Path
     publish: bool = False
     pause_file: Path | None = None
+    sleep: Callable = time.sleep
 
 
 def log(message: str) -> None:
@@ -130,6 +134,13 @@ def _throwaway_clone(repo: Repo):
         yield tree
 
 
+def _remote_head(repo: Repo) -> str:
+    listed = _git(repo.path, "ls-remote", "origin", f"refs/heads/{repo.branch}")
+    if not listed:
+        raise GitError(f"the remote has no branch {repo.branch}")
+    return listed.split()[0]
+
+
 def _remote_branches(repo: Repo, name: str) -> set:
     listed = _git(repo.path, "ls-remote", "origin", f"refs/heads/{name}", f"refs/heads/{name}-*")
     return {line.split("\trefs/heads/", 1)[1] for line in listed.splitlines() if "\trefs/heads/" in line}
@@ -183,12 +194,38 @@ class State:
 # --- publishing ----------------------------------------------------------------------------
 
 
+def _merge(cfg: Config, repo: Repo, number: int, sha: str) -> bool:
+    """True when merged, False on a conflict. Anything else that keeps GitHub from merging stops the run."""
+    for _try in range(MERGE_TRIES):
+        try:
+            if cfg.forge.merge_pr(repo.slug, number, sha):
+                return True
+        except remote.RemoteError:
+            if cfg.forge.get_pr(repo.slug, number)["merged"]:  # it worked and only its answer was lost
+                return True
+            raise
+        pr = cfg.forge.get_pr(repo.slug, number)
+        if pr["merged"]:
+            return True
+        if pr["mergeable"] is False:
+            return False
+        cfg.sleep(MERGE_WAIT)
+    raise remote.RemoteError(
+        f"GitHub will not merge pull request #{number} of {repo.slug}: look for a required check or review on {repo.branch}"
+    )
+
+
 def _settle(cfg: Config, repo: Repo, state: State, name: str) -> str | None:
-    """What became of earlier attempts under `name`: the merged pull request's address, or None. An attempt that is
-    still open is closed, so that it is checked again against what is published now."""
-    for branch in sorted(set(state.branches.get(name, [])) | _remote_branches(repo, name)):
+    """What became of earlier attempts under `name`: the merged pull request's address, or None. One that is still
+    open is merged if the repository has not moved since it was built, so that a rule which forbids merging leaves one
+    pull request and not one a run; otherwise it is closed and the item is checked again."""
+    known = state.branches.get(name, {})
+    for branch in sorted(set(known) | _remote_branches(repo, name)):
         pr = cfg.forge.find_pr(repo.slug, branch)
         if pr and not pr["merged"] and pr["open"]:
+            built = known.get(branch)
+            if built and built["base"] == _remote_head(repo) and _merge(cfg, repo, pr["number"], built["head"]):
+                return pr["url"]
             cfg.forge.close_pr(repo.slug, pr["number"])
             pr = cfg.forge.find_pr(repo.slug, branch)
             if pr is None or (pr["open"] and not pr["merged"]):
@@ -204,28 +241,24 @@ def _publish(cfg: Config, repo: Repo, state: State, name: str, apply) -> str | N
         with _worktree(repo) as tree:
             if not apply(tree).changed:
                 return None
-            taken = set(state.branches.get(name, [])) | _remote_branches(repo, name)
+            taken = set(state.branches.get(name, {})) | _remote_branches(repo, name)
             branch, number = name, 1
             while branch in taken:
                 number += 1
                 branch = f"{name}-{number}"
-            state.branches.setdefault(name, []).append(branch)
-            state.save()
+            base = _git(tree, "rev-parse", "HEAD")
             _git(tree, "add", "-A", "-f")
             _git(tree, "commit", "-q", "-m", name)
             sha = _git(tree, "rev-parse", "HEAD")
+            state.branches.setdefault(name, {})[branch] = {"base": base, "head": sha}
+            state.save()
             _git(tree, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
         pr = cfg.forge.create_pr(repo.slug, branch, repo.branch, name, "Checked and published by the submission job.")
-        try:
-            merged = cfg.forge.merge_pr(repo.slug, pr["number"], sha)
-        except remote.RemoteError:
-            after = cfg.forge.find_pr(repo.slug, branch)  # the merge may have worked and only its answer been lost
-            if not (after and after["merged"]):
-                raise
-            merged = True
-        if merged:
+        if _merge(cfg, repo, pr["number"], sha):
             return pr["url"]
         cfg.forge.close_pr(repo.slug, pr["number"])
+        if cfg.forge.get_pr(repo.slug, pr["number"])["merged"]:
+            return pr["url"]
     raise remote.RemoteError(f"{name} could not be merged in {MAX_ATTEMPTS} attempts")
 
 
@@ -260,7 +293,11 @@ def _decide(cfg: Config, state: State, item: dict) -> dict:
         # Before any check: once merged, checking again would call a published item stale.
         url = _settle(cfg, repo, state, name) or _publish(cfg, repo, state, name, apply)
     except content.Refused as exc:
-        return {"state": "refused", "reasons": exc.reasons} | ({"kind": kind} if kind else {})
+        result = {"state": "refused", "reasons": list(exc.reasons)} | ({"kind": kind} if kind else {})
+        # Encoded, a character can take twelve bytes: a result the intake turns away would be resent for ever.
+        while len(json.dumps(result)) > MAX_RESULT_BYTES and len(result["reasons"]) > 1:
+            result["reasons"].pop()
+        return result
     return {"state": "published", "pr_url": url, "kind": kind}
 
 
@@ -303,25 +340,37 @@ def _alert_takedowns(cfg: Config, state: State) -> bool:
 
 def remove(cfg: Config, key: str, takedown_id: str | None = None) -> int:
     """The maintainer's takedown of one episode."""
+
+    def apply(tree):
+        change = content.apply_takedown(tree, key)
+        if change.changed and not change.found:  # a mistyped key must not pass for a takedown
+            raise content.Refused("not_found: nothing is published under this key")
+        return change
+
     try:
         if not cfg.publish:
             with _throwaway_clone(cfg.subs) as tree:
-                content.apply_takedown(tree, key)
+                apply(tree)
                 _git(tree, "add", "-A", "-f")
                 log(f"DRY RUN: would commit\n{_git(tree, 'status', '--short') or 'nothing'}")
             return 0
         with lock(cfg.state_dir / "job.lock"):
             state = State(cfg.state_dir)
             name = f"contrib/takedown-{hashlib.sha256(key.encode('utf-8')).hexdigest()[:24]}"
-            url = _publish(cfg, cfg.subs, state, name, lambda tree: content.apply_takedown(tree, key))
+            earlier = _settle(cfg, cfg.subs, state, name)  # finishes or closes what a run that died left open
+            url = _publish(cfg, cfg.subs, state, name, apply) or earlier
             state.branches.pop(name, None)
             state.save()
             log(f"removed by {url}" if url else "it is already removed and blocked")
-            if takedown_id:
-                cfg.intake.mark_takedown(takedown_id, "closed")
     except (content.Refused, *STOPS) as exc:
         log(f"not removed: {exc}")
         return 1
+    if takedown_id:
+        try:
+            cfg.intake.mark_takedown(takedown_id, "closed")
+        except remote.RemoteError as exc:
+            log(f"the request {takedown_id} could not be closed, run the same command again: {exc}")
+            return 1
     return 0
 
 

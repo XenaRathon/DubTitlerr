@@ -47,6 +47,9 @@ class _Client:
         try:
             with self.opener.open(request, timeout=_TIMEOUT) as response:
                 status, body = response.status, response.read(cap)
+                # A sized read returns what arrived when the connection drops: the rest is still expected.
+                if len(body) < cap and response.length:
+                    raise RemoteError(f"{method} {path.split('?')[0]}: the reply was cut short")
         except urllib.error.HTTPError as exc:
             status, body = exc.code, b""
             exc.close()
@@ -170,8 +173,15 @@ class GitHub:
         except (KeyError, TypeError, ValueError) as exc:
             raise RemoteError("GitHub's new pull request cannot be read") from exc
 
+    def get_pr(self, repo: str, number: int) -> dict:
+        """Whether it is merged, and `mergeable`: None while GitHub is still working it out."""
+        pr = self.client.json("GET", f"/repos/{repo}/pulls/{number}")
+        if "merged" not in pr or "mergeable" not in pr:
+            raise RemoteError("GitHub's pull request cannot be read")
+        return {"merged": bool(pr["merged"]), "mergeable": pr["mergeable"]}
+
     def merge_pr(self, repo: str, number: int, sha: str) -> bool:
-        """False when GitHub will not merge it: a conflict (405) or a head that moved (409)."""
+        """False when GitHub does not merge it now (405) or the head moved (409); `get_pr` says more."""
         data = {"sha": sha, "merge_method": "merge"}
         status, _body = self.client.call("PUT", f"/repos/{repo}/pulls/{number}/merge", data, ok=(200, 405, 409))
         return status == 200

@@ -3,7 +3,9 @@ intake on 127.0.0.1, a fake GitHub over local bare repositories and a fake alert
 
 import http.server
 import json
+import re
 import shutil
+import socket
 import subprocess
 import threading
 from pathlib import Path
@@ -16,6 +18,7 @@ from tools import submission_job as job
 from tools import submission_remote as remote
 
 JOB_KEY = "made-up-job-key"
+PR_URL = r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+"
 FIXTURES = Path(__file__).parent / "fixtures" / "glossary_repo"
 
 
@@ -109,6 +112,13 @@ class FakeIntake(Server):
                 return 200, {"ok": True}
             return (200, i["body"]) if i["body"] is not None else (404, {"error": "Not found"})
         result = json.loads(data)
+        if len(data) > 64 * 1024:
+            return 413, {"error": "Payload too large"}
+        reasons = result.get("reasons")
+        if result["state"] == "refused" and not (reasons and all(isinstance(r, str) and r for r in reasons)):
+            return 400, {"error": "Invalid result"}
+        if result["state"] == "published" and not re.fullmatch(PR_URL, result.get("pr_url", "")):
+            return 400, {"error": "Invalid result"}
         if i["state"] == "queued":
             i["state"], i["result"] = result["state"], result
             return 200, {"ok": True}
@@ -121,6 +131,7 @@ class FakeForge:
     def __init__(self, origins: dict, tmp: Path):
         self.origins, self.tmp = origins, tmp
         self.pulls, self.crash_on, self.lose_merge_reply = [], None, False
+        self.computing, self.rule = 0, False  # answers "not yet" this many times; a branch rule that forbids merging
 
     def _crash(self, step):
         if self.crash_on == step:
@@ -141,8 +152,17 @@ class FakeForge:
         self._crash("after_create")
         return dict(pr)
 
+    def get_pr(self, repo, number):
+        pr = self.pulls[number - 1]
+        return {"merged": pr["merged"], "mergeable": None if self.computing else True}
+
     def merge_pr(self, repo, number, sha):
         pr = self.pulls[number - 1]
+        if self.computing:
+            self.computing -= 1
+            return False
+        if self.rule:
+            return False
         work = self.tmp / f"merge-{number}"
         git(self.tmp, "clone", "-q", str(self.origins[repo]), str(work))
         try:
@@ -211,6 +231,7 @@ class World:
             "glossaries": job.Repo(self.gloss, SLUGS["gloss"], "master"),
             "state_dir": self.tmp / "state",
             "publish": True,
+            "sleep": lambda seconds: None,
         }
         return job.Config(**(values | over))
 
@@ -382,10 +403,54 @@ def test_a_conflicting_merge_is_checked_again_on_the_new_head(world, monkeypatch
         return False if len(calls) == 1 else real(repo, number, sha)
 
     monkeypatch.setattr(world.forge, "merge_pr", conflicts_once)
+    monkeypatch.setattr(world.forge, "get_pr", lambda repo, number: {"merged": False, "mergeable": False})
     world.intake.queue(1, body("lines", payload()))
     assert world.run() == 0
     assert calls == [1, 2] and world.merges() == 1
     assert [p["open"] for p in world.forge.pulls] == [False, False]
+
+
+def test_a_merge_refused_while_github_is_still_computing_is_retried_on_the_same_pull_request(world):
+    world.forge.computing = 2
+    world.intake.queue(1, body("lines", payload()))
+    waited = []
+    assert world.run(sleep=waited.append) == 0
+    assert outcome(world, 1)[0] == "published" and len(world.forge.pulls) == 1 and len(waited) == 2
+
+
+def test_a_repository_rule_that_forbids_merging_stops_without_piling_up_pull_requests(world, capsys):
+    world.forge.rule = True
+    world.intake.queue(1, body("lines", payload()))
+    assert [world.run(), world.run(), world.run()] == [1, 1, 1]
+    assert len(world.forge.pulls) == 1 and world.intake.item(1)["state"] == "queued"
+    assert "will not merge" in capsys.readouterr().out
+    world.forge.rule = False
+    assert world.run() == 0
+    assert outcome(world, 1)[0] == "published" and len(world.forge.pulls) == 1
+
+
+def test_an_open_pull_request_is_rebuilt_when_the_repository_moved_on(world, tmp_path):
+    world.forge.rule = True
+    world.intake.queue(1, body("lines", payload()))
+    assert world.run() == 1
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(world.subs_origin), str(other))
+    (other / "blocklist.json").write_text(json.dumps([KEY]))
+    git(other, "add", "blocklist.json")
+    git(other, "commit", "-qm", "takedown")
+    git(other, "push", "-q", "origin", "master")
+    world.forge.rule = False
+    assert world.run() == 0
+    assert outcome(world, 1) == ("refused", ["removed"])
+    assert world.merges() == 0 and [p["open"] for p in world.forge.pulls] == [False]
+
+
+def test_a_long_refusal_still_reaches_the_intake(world):
+    fixes = {f"{n}" + "\U0001f600" * 140: "x" for n in range(60)}
+    world.intake.queue(1, body("glossary", glossary_payload(["Quorra"], hard_fixes=fixes)))
+    world.intake.queue(2, body("lines", payload()))
+    assert world.run() == 0
+    assert outcome(world, 1)[0] == "refused" and outcome(world, 2)[0] == "published"
 
 
 def test_an_unreadable_remote_stops_the_run_without_a_result(world):
@@ -497,6 +562,42 @@ def test_remove_takes_the_episode_down_and_closes_the_request(world):
     assert outcome(world, 3) == ("refused", ["removed"])
 
 
+def test_a_mistyped_key_removes_nothing_and_leaves_the_request_open(world, capsys):
+    world.intake.queue(1, body("lines", payload()))
+    world.intake.take_down(2)
+    world.run()
+    head = world.refs(world.subs_origin)
+    assert job.remove(world.config(), KEY + " typo", item_id(2)) == 1
+    assert world.refs(world.subs_origin) == head and world.intake.takedowns[0]["state"] == "notified"
+    assert "nothing is published" in capsys.readouterr().out
+
+
+def test_a_request_that_cannot_be_closed_is_not_reported_as_not_removed(world, monkeypatch, capsys):
+    world.intake.queue(1, body("lines", payload()))
+    world.run()
+    cfg = world.config()
+
+    def fails(*args):
+        raise remote.RemoteError("timed out")
+
+    monkeypatch.setattr(cfg.intake, "mark_takedown", fails)
+    assert job.remove(cfg, KEY, item_id(2)) == 1
+    out = capsys.readouterr().out
+    assert world.published(f"subtitles/{KEY}.srt") is None
+    assert "could not be closed" in out and "not removed" not in out
+
+
+def test_a_removal_that_died_leaves_no_pull_request_open(world):
+    world.intake.queue(1, body("lines", payload()))
+    world.run()
+    world.forge.crash_on = "after_create"
+    with pytest.raises(Crash):
+        job.remove(world.config(), KEY)
+    assert job.remove(world.config(), KEY) == 0
+    assert [p["open"] for p in world.forge.pulls if p["open"]] == []
+    assert world.published(f"subtitles/{KEY}.srt") is None
+
+
 def test_remove_is_a_dry_run_unless_publishing(world, capsys):
     world.intake.queue(1, body("lines", payload()))
     world.intake.take_down(2)
@@ -587,8 +688,31 @@ def test_github_client_finds_creates_merges_and_closes(api):
     assert json.loads(api.requests[2][3]) == {"sha": "a" * 40, "merge_method": "merge"}
 
 
+def test_github_client_reads_whether_a_pull_request_can_be_merged(api):
+    api.replies[("GET", "/repos/o/r/pulls/4")] = (200, {"merged": False, "mergeable": None})
+    assert remote.GitHub("t", api.base).get_pr("o/r", 4) == {"merged": False, "mergeable": None}
+
+
+def test_a_reply_cut_short_is_an_error_and_not_a_shorter_answer():
+    def handle(connection):
+        connection.recv(65536)
+        connection.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{"schema": 1')
+        connection.close()
+
+    listener = socket.create_server(("127.0.0.1", 0))
+    thread = threading.Thread(target=lambda: handle(listener.accept()[0]), daemon=True)
+    thread.start()
+    client = remote.Intake(f"http://127.0.0.1:{listener.getsockname()[1]}", JOB_KEY)
+    try:
+        with pytest.raises(remote.RemoteError):
+            client.body(item_id(1), 1000)
+    finally:
+        thread.join(5)
+        listener.close()
+
+
 @pytest.mark.parametrize("status", [405, 409])
-def test_github_client_reports_a_conflict(api, status):
+def test_github_client_reports_a_refused_merge(api, status):
     api.replies[("PUT", "/repos/o/r/pulls/1/merge")] = (status, {})
     assert remote.GitHub("t", api.base).merge_pr("o/r", 1, "a" * 40) is False
 

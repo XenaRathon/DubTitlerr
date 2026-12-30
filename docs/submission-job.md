@@ -23,7 +23,7 @@ Secrets are read from the environment, by these names. Put them in a file only t
 | `DISCORD_USER_ID`     | The numeric id of the person the bot sends a direct message to (they must share a server with the bot) | `--publish` |
 | `WORDLIST_PATH`       | Another word list (not a secret)                                                                       | no          |
 
-On GitHub, both repositories must allow merge commits, and no rule may require a review on their publish branch.
+On GitHub, both repositories must allow merge commits, and no rule or branch protection on their publish branch may require a review or a status check: the job merges its own pull request at once. (The glossary repository has a check workflow; do not make it required.) If GitHub will not merge, the job stops and leaves that one pull request open.
 
 Options:
 
