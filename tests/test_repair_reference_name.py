@@ -8,7 +8,7 @@ import pytest
 import glossary
 import repair
 
-WORDS = "we saw the brim wall today old gate is waiting fern fen at".split()
+WORDS = "we saw the brim wall today old gate is waiting cedar cellar at".split()
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +48,7 @@ def test_a_similar_spelling_of_a_name_in_the_reference_is_selected():
         pytest.param("we saw the old gate", "We saw Brimwald.", gl(), id="no-similar-word"),
         pytest.param("we saw Brimwald today", "We saw Brimwald.", gl(), id="name-already-there"),
         pytest.param("toren is waiting", "Toren Brimwald is waiting.", gl((), ("Toren Brimwald",)), id="part-already-there"),
-        pytest.param("we saw the fen today", "We saw Fern.", gl(("Fern",)), id="ordinary-word-name"),
+        pytest.param("we saw the cellar today", "We saw Cedar.", gl(("Cedar",)), id="ordinary-word-name"),
         pytest.param("we saw the brim wall today", "[BRIMWALD] We saw it.", gl(), id="caption-label-only"),
     ],
 )

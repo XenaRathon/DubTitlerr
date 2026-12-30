@@ -38,6 +38,8 @@ The measured 0.5 rule is built into repair target selection, and replaying the f
 
 - `bb63aed8`: this task, on `origin/main`.
 - `cb439960`: merge of `d1dd20ef`. One conflict in `repair.py`, two hunks: both sets of functions kept, and the `seen = ...` line of the other branch kept after the earlier reference read. `git show cb439960` shows the resolution.
+- `f211ccab` and after: this Result, and one test renamed its invented ordinary-word name.
+- **Review range:** `git show bb63aed8`, then `git show cb439960`, then the later commits. A diff against `origin/main` mixes in the other branch's `card_fit.py` and `review_apply.py` changes. If `fix/repair-name-limits` changes in review, this branch needs that merge again.
 
 ### Evidence
 
@@ -45,10 +47,11 @@ The measured 0.5 rule is built into repair target selection, and replaying the f
 - Not selected cases: `tests/test_repair_reference_name.py` covers each one in the criterion, and `process` with and without a glossary name.
 - Tool: three tests in `tests/test_name_accuracy.py` cover the offset, the stop, and the marked report.
 - Replay on `bb63aed8`'s code, measurement word list, saved replies, model calls stubbed: extra lines per source 0/17/4/7/5, the same lines as measured; target flags and finished text identical on all 1779 cards; 126 names right, 69 wrong; no model call attempted.
-- Replay after the stack: the same selected lines. 106 prompts differ (the other branch reorders long name lists), so they miss the saved replies and name scores from this replay mean nothing.
+- Replay after the stack: the same selected lines. 106 prompts miss the saved replies, so that run's name scores mean nothing. With the other branch's name reordering (`_by_relevance`) patched out: no model call attempted, the same lines, and one card of 1779 differs (a name fix on a dense card that is now accepted, #452; 127 right, 68 wrong).
 - Selection time: 0.32 s for 400 cards against the largest repo glossary (97 names).
 - `pytest` on the stacked branch: 8641 passed, 1 skipped.
-- `procoder check --paths-from <files changed since origin/main>`: 0 blocking; 1 unformatted file, the other branch's task file `.procoder/todo/20261229-repair-name-limits.md`, left as is. Both commits passed the commit hook.
+- `procoder check --paths-from <files changed since origin/main>`: **exit 1**, with 0 blocking findings and 1 unformatted file, the other branch's task file `.procoder/todo/20261229-repair-name-limits.md`, left as is.
+- No git pre-commit hook is installed (the hooks directory holds only samples, `core.hooksPath` is unset), so the commits were not gated by one; the runs above are the gate evidence.
 - Docs and fragment: listed above.
 
 ### Escalations
@@ -56,6 +59,8 @@ The measured 0.5 rule is built into repair target selection, and replaying the f
 - Not measured: names right with both this rule and `fix/repair-name-limits`. It needs new model calls for the reordered prompts.
 - With a word list at `WORDLIST_PATH`, about 30 tests fail on plain `origin/main` too (glossary arcs, resumable acquire and others); none fails only on this branch. This host has no system list, so local runs and the hook do not see them.
 - Production has no reference offset: the measured 11 s offset was on a separate subtitle file, which production does not read. A video whose own track is that far out would be missed by this rule, as it already gets the wrong reference today.
+- `merge_pass.sh` runs `repair.py` from the media root, so `mine_glossary.COMMON` loads its built-in fallback set there. It holds the same 209 words as `data/common_proper_noun_deny.txt` today.
+- If ffprobe cannot read a video, an episode with no ordinary targets now records repair `crashed` and is held, where it used to end `clean`: it now reads the reference. Episodes with targets already behaved this way (`repair.main` does not catch `SubtitleProbeError`).
 - The rule has no setting; it is on for every show. It adds about 6 repair calls per 22 minutes.
 - `tools/bakeoff.py` still picks targets with `is_target` alone, so its sample leaves out the new lines.
 - Open PR #458 (v0.5.5 docs) also edits `docs/AGENT-GUIDE.md` and `docs/wiki/Reference.md`; expect a docs conflict with whichever merges second.
