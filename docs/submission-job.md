@@ -1,0 +1,81 @@
+# The submission job
+
+`tools/submission_job.py` runs on the maintainer's own server. It takes queued submissions from the intake Worker, runs the contribution checks, and publishes what passes into the shared subtitle and glossary repositories by pull request. Nobody who only uses DubTitlerr needs it.
+
+**Do not turn on `--publish` yet.** Read [Before going live](#before-going-live) first.
+
+## What it needs
+
+- Python 3.11 or newer with `pysubs2` and `jellyfish`, and `git`.
+- A full word list, or glossary submissions stop the job: `/usr/share/dict/american-english` (package `wamerican`), or set `WORDLIST_PATH`.
+- A local clone of each shared repository, with an `https` `origin`. The job only fetches into them and uses temporary worktrees; their checkouts are not touched.
+- The intake Worker deployed, with its own setup done.
+
+## Configure
+
+Secrets are read from the environment, by these names. Put them in a file only the job's account can read; never on the command line.
+
+| Name                  | What it is                                                                                             | Needed       |
+| --------------------- | ------------------------------------------------------------------------------------------------------ | ------------ |
+| `SUBMIT_JOB_KEY`      | The same value as the Worker's secret of this name                                                     | always       |
+| `SUBMIT_GITHUB_TOKEN` | Fine-grained token with Contents and Pull requests write on the two shared repositories, nothing else  | `--publish`  |
+| `DISCORD_BOT_TOKEN`   | Token of the bot that sends the takedown alerts                                                        | `--publish`  |
+| `DISCORD_USER_ID`     | The numeric id of the person the bot sends a direct message to (they must share a server with the bot) | `--publish`  |
+| `WORDLIST_PATH`       | Another word list (not a secret)                                                                       | no           |
+
+On GitHub, both repositories must allow merge commits, and no rule may require a review on their publish branch.
+
+Options:
+
+| Option            | Default                                 |
+| ----------------- | --------------------------------------- |
+| `--intake-url`    | required; `https` only                  |
+| `--subs-repo`     | required: clone of the subtitle repository |
+| `--glossary-repo` | required: clone of the glossary repository |
+| `--state-dir`     | required: a folder outside both clones  |
+| `--subs-slug`     | `XenaRathon/DubTitlerr-subtitles`       |
+| `--glossary-slug` | `XenaRathon/DubTitlerr-glossaries`      |
+| `--subs-branch`   | `master`                                |
+| `--glossary-branch` | `master`                              |
+| `--pause-file`    | none; while this file exists, nothing runs |
+| `--publish`       | off: a dry run                          |
+
+## Run
+
+```sh
+python3 tools/submission_job.py --intake-url https://<your hostname> \
+  --subs-repo ~/DubTitlerr-subtitles --glossary-repo ~/DubTitlerr-glossaries --state-dir ~/submission-state
+```
+
+Without `--publish` it reports how many takedown requests are open and what it would do with the oldest queued item, and writes nothing. It can only look at that one item, because an item leaves the queue only when a result is posted.
+
+With `--publish` it handles every new takedown and every queued item, then exits. Run it every few minutes from a systemd timer or cron. Exit code 0 means everything was handled; 1 means something stopped it (the reason is printed, and the item stays queued for the next run); 2 means it is not configured. Only one run works at a time.
+
+If the same item stops every run, read the message: the repository or a service needs attention. To stop everything, create the pause file.
+
+## Takedowns
+
+A request never removes anything by itself. The job sends one direct message with the show, episode and reason (no contact details). Then:
+
+```sh
+python3 tools/submission_job.py takedowns <the same options>   # the requests, with contact details
+python3 tools/submission_job.py remove <the same options> --key "<show>/<season>/<episode>" --takedown-id <id> --publish
+```
+
+`remove` deletes the episode's files, record and manifest entry, adds the key to `blocklist.json` in the subtitle repository and closes the request. Without `--publish` it only prints what it would change. Git history keeps the old text.
+
+## What is accepted
+
+A body is `{"schema": 1, "kind", "app_version", "rights_text_version", "payload"}`.
+
+- `lines`: the payload of `contribution_checks.check_contribution`. When the episode is already published, the new version must have more checked or corrected lines, or the published one stays. A line counts as corrected when a contribution changed its text or timing; putting back a line an earlier contribution replaced does not count, and neither does deleting a line. The manifest entry gets `origin: "contributed"` and `corrections`.
+- `glossary`: `{"rights_confirmed": true, "show_file": "<Show> (Year) {tvdb-N}.json", "glossary": <share copy>}`. It only adds; ordinary words among the new names are left out. The repository's `check_glossaries.py` and `build_index.py` run, without the job's secrets.
+- `review` is refused (`unsupported_kind`) until it has its own checks.
+
+A network may add at most three new shows a day.
+
+## Before going live
+
+- The publisher (`tools/publish_subtitles.sh`) can replace contributed files: it does not know `origin: "contributed"`. A new contributed episode is replaced the next time your own copy of it is exported, and a correction the next time your copy is re-muxed.
+- The publisher does not read `blocklist.json`, so it can publish a removed episode again.
+- The publisher does not take the job's lock. A clash makes one of the two fail its merge or push and try again; do not schedule them at the same moment.
