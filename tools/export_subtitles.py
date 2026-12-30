@@ -417,29 +417,28 @@ def _cards_after_track_end(stem: str, subs: pysubs2.SSAFile, events: list) -> tu
 
 
 def _shorter_than_published(events: list, ass_xz_path: str, legacy_ass_path: str, srt_path: str) -> str | None:
-    """Why these dialogue events must not replace the published copy, or None. For a track conf.json cannot vouch for:
-    it may be cut short, so it replaces only a copy it is at least as long as."""
-    try:
-        path = next((p for p in (ass_xz_path, legacy_ass_path, srt_path) if os.path.lexists(p)), None)
-        if path is None:
-            return None
-        with open(path, "rb") as f:
-            data = f.read()
-        if path == ass_xz_path:
-            data = decompress_ass(data)
-        text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
-        published = _published_cards(None, text) if path == srt_path else _published_cards(text, None)
-    except Exception as exc:
-        return f"the published copy cannot be read to compare ({exc})"
-    if not published:
-        return None
-    published_end = max(card["end_ms"] for card in published)
+    """Why these dialogue events must not replace what is published, or None. For a track conf.json cannot vouch for:
+    it may be cut short, so it has to be at least as long as every published file. Each is read: an older export could
+    leave a cut-short .ass beside a complete .srt."""
     end = max(ev.end for ev in events)
-    if len(events) < len(published) or end < published_end - SAME_END_MS:
-        return (
-            f"the track has {len(events)} lines ending at {end / 1000:.1f}s, the published copy "
-            f"{len(published)} ending at {published_end / 1000:.1f}s"
-        )
+    for path in (ass_xz_path, legacy_ass_path, srt_path):
+        if not os.path.lexists(path):
+            continue
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+            if path == ass_xz_path:
+                data = decompress_ass(data)
+            text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+            published = _published_cards(None, text) if path == srt_path else _published_cards(text, None)
+        except Exception as exc:
+            return f"the published {os.path.basename(path)} cannot be read to compare ({exc})"
+        published_end = max((card["end_ms"] for card in published), default=0)
+        if len(events) < len(published) or end < published_end - SAME_END_MS:
+            return (
+                f"the track has {len(events)} lines ending at {end / 1000:.1f}s, the published "
+                f"{os.path.basename(path)} {len(published)} ending at {published_end / 1000:.1f}s"
+            )
     return None
 
 

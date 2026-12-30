@@ -254,3 +254,18 @@ def test_the_checked_lines_record_holds_the_same_lines_as_the_srt(tmp_path):
     record = json.loads(_published(tmp_path, es.REVIEW_SUFFIX).read_text())
     assert len(record["lines"]) == 2
     assert [c["text"] for c in es._published_cards(track, None)] == ["one", "two"]
+
+
+@pytest.mark.parametrize(
+    "published_ass",
+    [ass(*_lines(4)), ass(*[(s, e, "Signs", t) for s, e, _style, t in _lines(20)])],
+    ids=["short .ass", ".ass with no recognised dialogue"],
+)
+def test_a_complete_srt_is_kept_even_when_the_ass_beside_it_is_not(tmp_path, published_ass):
+    stem = _publish_then_damage_conf(tmp_path, None)
+    _published(tmp_path, ".ass.xz").write_bytes(es.compress_ass(published_ass.encode()))
+    before = _tree(tmp_path)
+
+    assert _export(tmp_path, stem, ass(*_lines(4))) is None
+
+    assert _tree(tmp_path) == before
