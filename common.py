@@ -935,11 +935,11 @@ def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | N
         "size": st.st_size,
         "mtime": st.st_mtime,
         "muxed": True,
-        # "version" is written for backward compatibility ONLY: an older build of this
-        # pipeline, and scripts/migrate_write_v1_stamps.py, read it. A stamp without it
-        # reads to them as pre-versioning (GRANDFATHER_VERSION) and therefore stale,
-        # which would re-transcribe the library. TEXT_VERSION is the right value: it is
-        # the version of the OUTPUT, which is what those readers are asking about.
+        # "version" is written for backward compatibility ONLY: older builds of this
+        # pipeline read it. A stamp without it reads to them as pre-versioning
+        # (GRANDFATHER_VERSION) and therefore stale, which would re-transcribe the
+        # library. TEXT_VERSION is the right value: it is the version of the OUTPUT,
+        # which is what those readers are asking about.
         "version": build_version,
         "transcribe_version": TRANSCRIBE_VERSION,
         "text_version": build_version,
