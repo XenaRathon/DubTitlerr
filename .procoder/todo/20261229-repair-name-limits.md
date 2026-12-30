@@ -122,10 +122,11 @@ R1 is fixed: "Maam" and the other contraction spellings are no longer replaced b
 `card_fit.py` now decides "ordinary word" by rule, not by listing cases:
 
 - The replaced word and every word-list entry are compared without apostrophes, so `ma'am` in the list covers "Maam". The list's apostrophe entries are read in `card_fit.py`; `glossary.py` is unchanged.
-- An ordinary word followed by `ve`, `of`, `nt`, `ll`, `re` or `d` is never replaced ("Mightve", "Wouldof", "Kindof", "Mightnt").
+- An ordinary word followed by one or more of `ve`, `of`, `nt`, `ll`, `re` or `d` is never replaced ("Mightve", "Wouldof", "Kindof", "Mightntve").
+- A `t` followed by an ordinary word is never replaced ("Twas" and "Twould", whose leading apostrophe is outside the word).
 - The informal list now holds only slang; the contraction spellings in it are covered by the two rules.
 
-The cost is that a mangled name that happens to read as an ordinary word plus one of those endings, or as a possessive without its apostrophe, stays refused on an over-limit card.
+The cost is that a mangled name that happens to read as an ordinary word plus one of those endings, as `t` plus an ordinary word, or as a possessive without its apostrophe, stays refused on an over-limit card.
 
 **Remaining risk:** contraction cover now depends on the installed word list having apostrophe entries (`wamerican` does). Slang that the list lacks is still a hand-written list.
 

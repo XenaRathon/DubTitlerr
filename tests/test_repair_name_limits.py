@@ -222,6 +222,11 @@ def test_a_contraction_without_its_apostrophe_is_never_replaced_on_a_shipped_glo
         ("Whatre", "Whatley"),
         ("Therell", "Thorell"),
         ("Needd", "Neddy"),
+        # two endings on one word, and a leading "'t" whose apostrophe is not part of the word
+        ("Mightntve", "Might"),
+        ("Mightntof", "Mahito"),
+        ("Twould", "Touden"),
+        ("Twere", "Twelve"),
     ],
 )
 def test_a_spoken_form_is_never_a_misheard_name(heard, name):

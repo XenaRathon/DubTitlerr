@@ -44,7 +44,7 @@ def _split(text):
 
 # An English contraction's ending, for a word still carrying its apostrophe that the word list does not hold ("Luffy'd").
 _CONTRACTION = re.compile(r"(?:n't|'(?:d|ll|ve|re|m|t|am|all|em))$", re.IGNORECASE)
-# The same words heard without it, and the spoken "mightve"/"kindof": an ordinary word followed by one of these.
+# The same words heard without it, and the spoken "mightve"/"kindof": an ordinary word followed by these.
 _SPOKEN_ENDINGS = ("ve", "of", "nt", "ll", "re", "d")
 # Informal speech that a word list does not hold.
 _INFORMAL = frozenset(
@@ -70,6 +70,14 @@ def _ordinary(word):
     return glossary.is_english(bare) or bare in _apostrophe_words(glossary.WORDLIST_PATH)
 
 
+def _spoken(word):
+    """True when the lowercased ``word`` is an ordinary word as speech runs it: under one or more contraction endings
+    ("mightntve", "kindof"), or behind the "t" of "'twas" and "'twould"."""
+    if _ordinary(word) or (word.startswith("t") and _ordinary(word[1:])):
+        return True
+    return any(word.endswith(end) and _spoken(word[: -len(end)]) for end in _SPOKEN_ENDINGS)
+
+
 def _may_be_mangled(word):
     """True when the replaced ``word`` can only be a misheard name: capitalised, long enough to judge, and neither an ordinary
     word, a contraction nor informal speech."""
@@ -80,8 +88,7 @@ def _may_be_mangled(word):
         and not _CONTRACTION.search(word)
         and low not in _INFORMAL
         and not (low.endswith("in") and _ordinary(low + "g"))  # a dropped g: "lookin'", "doin'"
-        and not _ordinary(low)
-        and not any(low.endswith(end) and _ordinary(low[: -len(end)]) for end in _SPOKEN_ENDINGS)
+        and not _spoken(low)
     )
 
 
