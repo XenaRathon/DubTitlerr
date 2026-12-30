@@ -565,3 +565,11 @@ def test_conf_cards_under_a_song_only_the_new_track_has_refuse_a_replacement(tmp
         json.dump(_cards(4) + _cards(20, start=100.0), f)
 
     _refused(tmp_path, stem, [*_lines(4), (100.0, 170.0, "ED1-English", "la la")])
+
+
+def test_a_track_with_a_backwards_line_covers_its_own_published_cue(tmp_path):
+    stem = _episode(tmp_path, None)
+    track = ass(*_lines(3), (9.0, 8.5, "Dubtitles", "Backwards"))
+    assert _export(tmp_path, stem, track) is not None
+
+    assert _export(tmp_path, stem, track) is not None

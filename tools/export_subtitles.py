@@ -391,7 +391,7 @@ def uncovered_cues(subs: pysubs2.SSAFile, cues) -> list:
     signs of `subs` excuse nothing: the track being judged cannot vouch for what it lacks. Any such cue means lines may
     be lost, so the caller keeps the files it was about to replace and reports the episode."""
     spoken: list = []
-    for start, end in sorted((ev.start, ev.end) for ev in _dialogue_events(subs)):
+    for start, end in sorted((ev.start, max(ev.start, ev.end)) for ev in _dialogue_events(subs)):
         if spoken and start <= spoken[-1][1]:
             spoken[-1][1] = max(spoken[-1][1], end)
         else:
