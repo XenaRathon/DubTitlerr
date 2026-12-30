@@ -23,7 +23,7 @@ First merge origin/main (it conflicts). Then rework: the input is a structured l
 
 ## Result
 
-`contribution_checks.py` now takes only spoken lines and their timings, and builds the subtitle itself. It is committed on `feat/contribution-checks-lines` and not pushed: `17c11d99` merges `origin/main`, `a3346549` is the rework `b75c57c5` closes a review-guard hole, and a later commit fixes the critic's five findings on `83cb8ab1` (below). Nothing calls it yet. Acceptance boxes are left for close.
+`contribution_checks.py` now takes only spoken lines and their timings, and builds the subtitle itself. It is committed on `feat/contribution-checks-lines` and not pushed: `17c11d99` merges `origin/main`, `a3346549` is the rework `b75c57c5` closes a review-guard hole, and `7aa7087e` fixes the critic's five findings on `83cb8ab1` (below). Nothing calls it yet. Acceptance boxes are left for close.
 
 ### What changed
 
@@ -45,7 +45,7 @@ First merge origin/main (it conflicts). Then rework: the input is a structured l
 
 ### Critic findings on `83cb8ab1`
 
-Each new test failed before its fix, except the parity and accented-dialogue guards.
+Run against the `83cb8ab1` module, 36 of the 46 new cases fail (4 of them the parity test, only because `_cards` did not exist). The other 10 already passed and are guards: the 8 `.ass` replacement cases, the accented dialogue, and `evil\u0301.com`.
 
 - **C1:** the module now reads cards itself with the format pinned (`_cards`), for the old and new files, and refuses with `render_failed` unless the cards are exactly the lines sent. A parity test holds it to the exporter's selection on ordinary files.
 - **C2:** times are limited to pysubs2's `MAX_REPRESENTABLE_TIME`.
@@ -61,9 +61,9 @@ Each new test failed before its fix, except the parity and accented-dialogue gua
 - **Tests:** written first and seen failing. Full suite with 8 workers (`uv run --extra dev pytest -n auto`): 8869 passed, 2 skipped. `ruff check` and `ruff format --check` on the two Python files: clean.
 - **Published corpus** (`XenaRathon/DubTitlerr-subtitles` at `3e916bd`, 1,811 episodes, lines taken from the published files):
 
-  | Run                             | Accepted | Refused by rule                                                                                                      |
-  | ------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------- |
-  | As a new contribution           | 1,794    | `low_coverage` 10, `too_few_cards` 5, `bad_episode_key` 4, `link_or_email` 2, `no_dialogue` 1                          |
+  | Run                             | Accepted | Refused by rule                                                                                                                       |
+  | ------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+  | As a new contribution           | 1,794    | `low_coverage` 10, `too_few_cards` 5, `bad_episode_key` 4, `link_or_email` 2, `no_dialogue` 1                                         |
   | One line reworded, against live | 1,793    | the same, and `published_unverifiable` 1 (One Pace S35E50 is `partially_reviewed` with no record). Every accepted one changed one row |
 
 ### Escalations
