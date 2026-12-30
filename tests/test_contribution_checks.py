@@ -520,6 +520,13 @@ def test_a_reviewed_status_with_no_declaration_still_refuses():
     assert codes(replace(published, REWORDED)) == {"reviewed"}
 
 
+def test_a_partially_reviewed_entry_that_does_not_say_which_lines_refuses():
+    """A record bootstrapped for a legacy entry has no checks, so it cannot protect what was read."""
+    published = reviewed_state()
+    published["entry"]["status"] = "partially_reviewed"
+    assert codes(replace(published, REWORDED)) == {"published_unverifiable"}
+
+
 @pytest.mark.parametrize("ass", [None, merged_ass()], ids=["srt", "ass"])
 def test_an_unchecked_line_of_a_partially_reviewed_episode_may_change(ass):
     verdict = replace(reviewed_state(0, ass=ass), REWORDED)

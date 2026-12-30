@@ -424,6 +424,8 @@ def _check(submission, published) -> Verdict:
         raise _refuse("stale_base", "it was not made from the version that is published now")
     if entry and (entry["status"] == "reviewed" or (prior and prior["declared_reviewed"])):
         raise _refuse("reviewed", "the published file has been reviewed; an unreviewed file never replaces it")
+    if entry and entry["status"] == "partially_reviewed" and not any(line["checked"] for line in prior["lines"]):
+        raise _refuse("published_unverifiable", "part of the published file was reviewed and its record does not say which lines")
 
     notes = []
     if entry:
