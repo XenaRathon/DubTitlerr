@@ -864,6 +864,82 @@ def changes_name_parts(orig, new, gloss):
     return broken(n, inserted, kept_new) or broken(o, deleted, kept_old)
 
 
+def _said_tokens(text):
+    """(core, lower-cased core) per word for the added-name guard: possessive endings dropped. Every run of letters and digits
+    is a word, so no punctuation (a dash, an ellipsis, a quote) can hide a name from the guard, and a curly apostrophe
+    reads as a straight one. glossary._TOKEN_RE is not used: a token it cannot match would drop out of the comparison."""
+    out = []
+    for word in re.findall(r"\w[\w']*", (text or "").replace("\u2019", "'")):
+        core = re.sub(r"(?:'s|')$", "", word, flags=re.IGNORECASE)
+        out.append((core, core.lower()))
+    return out
+
+
+def _sounds_like(old, new, j, listed):
+    """True when some run of the replaced words ``old`` sounds like the name ``new[j]``, alone or as the whole listed name
+    it sits in ('Nico Robin' for 'Nikorobin'). Other new words never join in: a shared one would make any name sound right.
+    Without jellyfish there is nothing to compare with, and a replacement is given the benefit of the doubt."""
+    if glossary.jellyfish is None:
+        return True
+    heard = {"".join(old[a:b]) for a in range(len(old)) for b in range(a + 1, len(old) + 1)}
+    said = {new[j]} | {"".join(new[a:b]) for a in range(j + 1) for b in range(j + 1, len(new) + 1) if new[a:b] in listed}
+    return any(glossary.jellyfish.jaro_winkler_similarity(h, s) >= PHONETIC_MIN for h in heard for s in said)
+
+
+def _completes_a_name(j, old, new, entries):
+    """True when ``new[j]`` sits in a whole multi-word glossary name beside a part the line already had. Whether a name said
+    alone may grow into the full one is ``changes_name_parts``'s question (and its off switch), not the added-name guard's."""
+    for entry in entries:
+        parts = [low for _core, low in _said_tokens(entry)]
+        for p in range(max(0, j - len(parts) + 1), j + 1):
+            if len(parts) > 1 and new[p : p + len(parts)] == parts and any(w in old for w in parts):
+                return True
+    return False
+
+
+def adds_unheard_name(orig, new, ref, gloss):
+    """True if ``new`` brings in a glossary name that ``orig``, the record of the audio, gives no evidence for (#174).
+
+    ``invents_name`` passes every name the glossary knows, so a model can put a real character into a line where nobody said
+    it: 'this crap again' -> 'this Garp again'. A gained name is supported only when it REPLACES words of the line and either
+    the fansub reference names it, or it sounds like what it replaced and that was not already a known name. An insertion
+    that replaces nothing is refused even when the reference has the name: the reference is a different translation, not the
+    audio."""
+    import difflib
+
+    entries = list(gloss["names"]) + list(gloss["token_fixes"].values())
+    phrases = list(gloss["phrases"]) + list(gloss["phrase_fixes"].values())
+    names = set()
+    for entry in entries + phrases:
+        parts = _said_tokens(entry)
+        # A listed name counts even when it is also an English word; in a mined phrase or a dotted name ('No.6') only its
+        # other words do. A single letter is a name only when it is the whole entry ('L', not the pieces of 'U.A.').
+        whole = entry in entries and not re.search(r"\w\.\w", entry)
+        names.update(low for _core, low in parts if (len(low) > 1 or len(parts) == 1) and (whole or not glossary.is_english(low)))
+
+    listed = [[low for _core, low in _said_tokens(entry)] for entry in entries + phrases]
+    before, after = _said_tokens(orig), _said_tokens(new)
+    old, fresh = [low for _core, low in before], [low for _core, low in after]
+    in_ref = {low for _core, low in _said_tokens(ref)}
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, fresh, autojunk=False).get_opcodes():
+        if tag not in ("insert", "replace"):
+            continue
+        for j in range(j1, j2):
+            core, name = after[j]
+            if name not in names or name in old or (glossary.is_english(name) and not core[:1].isupper()):
+                continue
+            replaced = old[i1:i2]
+            if not replaced:
+                if _completes_a_name(j, old, fresh, phrases + entries):
+                    continue  # nothing was swapped out: the line's own name grew, which is the name-part guard's question
+                return True
+            if name in in_ref:
+                continue
+            if any(w in names for w in replaced) or not _sounds_like(replaced, fresh[j1:j2], j - j1, listed):
+                return True
+    return False
+
+
 def accept_repair(orig, new, ref, dur, gloss, prev_text=None):
     """Whether to write ``new`` over ``orig`` on a card lasting ``dur`` seconds.
 
@@ -1063,7 +1139,7 @@ def rejecting_guard(orig, new, ref, dur, gloss, punct_case_ok=None, prev_text=No
     measurements, can tell why a proposal was refused:
 
         empty, unchanged, override_syntax, terminal_punct, invents_name, name_part, vouched_name,
-        length_ratio, fits_card, ref_borrow
+        added_name, length_ratio, fits_card, ref_borrow
 
     ``punct_case_ok`` (default: REPAIR_ACCEPT_PUNCT_CASE_ONLY=1) gives a proposal that changes only case and punctuation two
     allowances: it is not "unchanged" when the case differs (only for case changes that cannot change meaning: a sentence start,
@@ -1090,6 +1166,8 @@ def rejecting_guard(orig, new, ref, dur, gloss, punct_case_ok=None, prev_text=No
         return "name_part"  # a name said alone stays alone, a full name stays full
     if not ref and substitutes_a_vouched_name(orig, new, gloss):
         return "vouched_name"  # S-14: no reference, so no standing to overrule a vouched name
+    if adds_unheard_name(orig, new, ref, gloss):
+        return "added_name"  # a known name the line gives no audio evidence for
     ratio = len(new) / max(1, len(orig))
     if not (LEN_RATIO_MIN <= ratio <= LEN_RATIO_MAX):
         return "length_ratio"  # added or dropped a clause
