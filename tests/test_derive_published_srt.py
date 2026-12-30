@@ -124,7 +124,7 @@ def test_dry_run_is_the_default_and_writes_nothing(tmp_path, capsys):
 @pytest.mark.parametrize(
     "events, outcome",
     [
-        ([_dub(0, 1000, "Line 0"), _dub(2000, 3000, "Line 1")], "truncated"),
+        ([_dub(0, 1000, "Line 0"), _dub(2000, 3000, "Line 1")], "incomplete"),
         ([_dub(0, 1000, "A sign", style="Signs")], "empty"),
         ([], "empty"),
     ],
@@ -149,7 +149,7 @@ def test_an_ass_that_stops_even_one_cue_early_never_shortens_the_srt(tmp_path, c
     assert derive.main(["--repo", str(tmp_path), "--apply"]) == 0
 
     assert _tree(tmp_path) == before
-    assert f"truncated: {SHOW}/{SEASON}/{TITLE}" in capsys.readouterr().out
+    assert f"incomplete: {SHOW}/{SEASON}/{TITLE}" in capsys.readouterr().out
 
 
 def test_a_spoken_cue_after_a_song_still_counts_as_cut_short(tmp_path, capsys):
@@ -162,27 +162,39 @@ def test_a_spoken_cue_after_a_song_still_counts_as_cut_short(tmp_path, capsys):
     derive.main(["--repo", str(tmp_path), "--apply"])
 
     assert _tree(tmp_path) == before
-    assert "truncated=1" in capsys.readouterr().out
+    assert "incomplete=1" in capsys.readouterr().out
 
 
-def test_a_single_dropped_cue_before_the_last_dialogue_line_is_not_truncation(tmp_path, capsys):
+def _refusal(count, total, first):
+    return (
+        f"incomplete: {SHOW}/{SEASON}/{TITLE}: {count} of {total} .srt cues are not covered by the .ass dialogue, "
+        f"the first at {first:.1f}s"
+    )
+
+
+@pytest.mark.parametrize("dropped", [(10,), (10, 11)])
+def test_cues_dropped_from_the_middle_keep_both_files_and_are_listed(tmp_path, capsys, dropped):
     cues = _cues(20)
-    _publish(tmp_path, _ass([_dub(s, e, t) for i, (s, e, t) in enumerate(cues) if i != 10]), _srt(cues))
+    _publish(tmp_path, _ass([_dub(s, e, t) for i, (s, e, t) in enumerate(cues) if i not in dropped]), _srt(cues))
+    before = _tree(tmp_path)
 
-    derive.main(["--repo", str(tmp_path), "--apply"])
+    assert derive.main(["--repo", str(tmp_path), "--apply"]) == 0
 
-    assert "rebuilt=1" in capsys.readouterr().out
+    assert _tree(tmp_path) == before
+    assert _refusal(len(dropped), 20, 20) in capsys.readouterr().out
 
 
-def test_cues_inside_a_song_span_do_not_count_as_truncation(tmp_path):
+def test_sung_cues_the_ass_does_not_carry_keep_both_files_and_are_listed(tmp_path, capsys):
     cues = _cues(20)
-    events = [_dub(s, e, t) for s, e, t in cues[:10]]
-    events.append(_dub(cues[10][0], cues[-1][1], "sung", style="ED1-English"))
-    srt = _publish(tmp_path, _ass(events), _srt(cues))
+    events = [_dub(s, e, t) for s, e, t in cues[3:]]
+    events.append(_dub(cues[0][0], cues[2][1], "sung", style="ED1-English"))
+    _publish(tmp_path, _ass(events), _srt(cues))
+    before = _tree(tmp_path)
 
-    derive.main(["--repo", str(tmp_path), "--apply"])
+    assert derive.main(["--repo", str(tmp_path), "--apply"]) == 0
 
-    assert len(pysubs2.load(str(srt), format_="srt")) == 10
+    assert _tree(tmp_path) == before
+    assert _refusal(3, 20, 0) in capsys.readouterr().out
 
 
 def test_a_matching_srt_is_left_alone_despite_wrapping_and_centisecond_times(tmp_path, capsys):
@@ -296,17 +308,7 @@ def test_a_last_cue_abutting_the_previous_line_is_not_hidden_by_centisecond_roun
     derive.main(["--repo", str(tmp_path), "--apply"])
 
     assert _tree(tmp_path) == before
-    assert "truncated=1" in capsys.readouterr().out
-
-
-def test_cues_dropped_from_the_middle_are_named(tmp_path, capsys):
-    cues = _cues(20)
-    _publish(tmp_path, _ass([_dub(s, e, t) for i, (s, e, t) in enumerate(cues) if i not in (10, 11)]), _srt(cues))
-
-    derive.main(["--repo", str(tmp_path), "--apply"])
-
-    note = f"note: {SHOW}/{SEASON}/{TITLE}: 2 .srt cues have no dialogue or song in the .ass"
-    assert note in capsys.readouterr().out
+    assert "incomplete=1" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("srt_text", ["", "not a subtitle file"])
@@ -330,11 +332,6 @@ def test_the_rebuilt_srt_is_the_one_the_exporter_would_publish(tmp_path):
     assert srt.read_text() == ex._srt_from_events(ex._dialogue_events(subs))
 
 
-# The reviewer's F1 and F2 on 9a9d8b0f. The fix belongs in the exporter's shared keep-check, not in this tool.
-AWAITING_SHARED_RULE = "--apply drops published cues and reports success until the exporter's replacement keep-check lands"
-
-
-@pytest.mark.xfail(strict=True, reason=AWAITING_SHARED_RULE)
 def test_f1_a_tail_lying_under_a_song_is_not_dropped(tmp_path, capsys):
     cues = _cues(20)
     events = [_dub(s, e, t) for s, e, t in cues[:10]]
@@ -348,7 +345,6 @@ def test_f1_a_tail_lying_under_a_song_is_not_dropped(tmp_path, capsys):
     assert f": {SHOW}/{SEASON}/{TITLE}" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason=AWAITING_SHARED_RULE)
 def test_f2_a_last_cue_overlapping_the_only_line_is_not_dropped(tmp_path, capsys):
     _publish(tmp_path, _ass([_dub(0, 1000, "Line 0")]), _srt([(0, 1000, "Line 0"), (900, 2000, "Line 1")]))
     before = _tree(tmp_path)

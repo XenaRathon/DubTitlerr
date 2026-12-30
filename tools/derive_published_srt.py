@@ -11,12 +11,11 @@ Usage:  python3 tools/derive_published_srt.py --repo <checkout> [--apply]
 Without ``--apply`` nothing is written. Run it while the publisher is not running. Each episode is
 written as it is finished, so a killed run is completed by running it again.
 
-Left untouched and reported: an ``.ass`` that is cut short (any ``.srt`` cue after its last dialogue
-line that no song covers, the exporter's ``uncovered_cues`` rule), that has no dialogue or cannot be
-parsed; an ``.srt`` with no readable cues; files that do not match the manifest's hashes; and
-``reviewed`` entries or entries with a checked-lines record. A ``partially_reviewed`` entry without a
-record is rebuilt, keeps its status and is named. So is a rebuild that drops cues from before the
-last dialogue line that have no dialogue or song under them.
+Left untouched and listed with the reason: an episode with any ``.srt`` cue the ``.ass`` dialogue no longer holds
+(``incomplete``: the exporter's ``uncovered_cues`` rule, wherever the cue is, sung cues included; there is no override);
+an ``.ass`` that has no dialogue or cannot be parsed; an ``.srt`` with no readable cues; files that do not match the
+manifest's hashes; and ``reviewed`` entries or entries with a checked-lines record. A ``partially_reviewed`` entry
+without a record is rebuilt, keeps its status and is named.
 
 The exit status is 1 when something was wrong (mismatch, unparseable, error).
 """
@@ -34,7 +33,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pysubs2  # noqa: E402
 
-import dub_signs_merge  # noqa: E402
 from tools.export_subtitles import (  # noqa: E402
     ASS_SUFFIX,
     SRT_SUFFIX,
@@ -63,19 +61,6 @@ def read_ass(text: str):
         return None
 
 
-def cut_short(subs, cues) -> int:
-    """How many .srt cues the exporter's completeness rule (``uncovered_cues``) finds past the .ass."""
-    # Shifted by the tolerance: a line end rounded up to the centisecond must not hide the next cue.
-    return len(uncovered_cues(subs, [(c.start + TIME_TOLERANCE_MS, c.end) for c in cues]))
-
-
-def dropped_cues(cues, dialogue, subs) -> int:
-    """How many cues have neither dialogue under them nor a song over them, wherever they are."""
-    songs = dub_signs_merge._song_spans(e for e in subs if not e.is_comment)
-    covered = [(e.start, e.end) for e in dialogue] + [tuple(s) for s in songs]
-    return sum(not dub_signs_merge._overlaps_any(c.start + 50, c.end - 50, covered) for c in cues)
-
-
 def same_cues(old, new) -> bool:
     """Same words at the same times; line wrapping is not a difference."""
     return len(old) == len(new) and all(
@@ -92,7 +77,7 @@ def parse_srt(data: bytes):
 
 def plan_entry(repo: str, entry: dict) -> tuple:
     """(outcome, detail, write) for one manifest entry. ``write`` is None unless the outcome is
-    "rebuild", then (srt path, new bytes, updated entry, dropped cue count)."""
+    "rebuild", then (srt path, new bytes, updated entry)."""
     files = entry.get("files") or {}
     if not files.get("ass") or not files.get("srt"):
         return "no-pair", "it does not publish both an .ass and an .srt", None
@@ -119,9 +104,10 @@ def plan_entry(repo: str, entry: dict) -> tuple:
     old_cues = parse_srt(old)
     if not old_cues:
         return "unparseable", "the .srt has no readable cues, so the .ass cannot be checked against it", None
-    missing = cut_short(subs, old_cues)
-    if missing:
-        return "truncated", f"{missing} of {len(old_cues)} .srt cues follow the last dialogue in the .ass", None
+    lost = uncovered_cues(subs, [(c.start, c.end) for c in old_cues])
+    if lost:
+        detail = f"{len(lost)} of {len(old_cues)} .srt cues are not covered by the .ass dialogue"
+        return "incomplete", f"{detail}, the first at {lost[0][0] / 1000:.1f}s", None
 
     new = _srt_from_events(dialogue).encode("utf-8")
     srt_text = old.decode("utf-8", errors="replace")
@@ -139,7 +125,7 @@ def plan_entry(repo: str, entry: dict) -> tuple:
         sha256=content_hash(ass_text, new.decode("utf-8")),
         files=dict(files, srt=dict(files["srt"], sha256=_sha256_bytes(new))),
     )
-    return "rebuild", "", (srt_path, new, updated, dropped_cues(old_cues, dialogue, subs))
+    return "rebuild", "", (srt_path, new, updated)
 
 
 def apply_write(srt_path: str, data: bytes, manifest_path: str, entries: list) -> None:
@@ -191,7 +177,7 @@ def main(argv=None) -> int:
                 name = f"{entry['show']}/{entry['season']}/{entry['episode_title']}"
                 outcome, detail, write = plan_entry(args.repo, entry)
                 if write:
-                    srt_path, data, updated, dropped = write
+                    srt_path, data, updated = write
                     outcome = "would-rebuild"
                     if args.apply:
                         current = [*entries[:index], updated, *entries[index + 1 :]]
@@ -199,8 +185,6 @@ def main(argv=None) -> int:
                         entries, outcome = current, "rebuilt"
                     if entry.get("status") == "partially_reviewed":
                         print(f"note: {name} is partially_reviewed; {outcome}, status kept")
-                    if dropped:
-                        print(f"note: {name}: {dropped} .srt cues have no dialogue or song in the .ass; {outcome}")
             except Exception as exc:  # one bad episode must not stop the rest
                 outcome, detail = "error", str(exc)
             counts[outcome] += 1
