@@ -135,6 +135,7 @@ def _ep1_replies(model, prompt, settings, key_env):
 
 
 def test_one_command_reports_names_right_wrong_and_added_per_source_and_pooled(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(na.repair, "adds_unheard_name", lambda *a: False)  # the scorer needs an inserted name to count
     monkeypatch.setattr(na, "call_model", _ep1_replies)
     ep1 = _ep1_source(tmp_path)
     ep2 = _source(
@@ -681,6 +682,7 @@ def test_a_neighbouring_reference_lines_name_is_not_an_insertion(tmp_path, monke
         assert _asr_line(prompt) == "The ship is here."
         return "The Alder ship is here.", 0.2, None
 
+    monkeypatch.setattr(na.repair, "adds_unheard_name", lambda *a: False)  # the scorer needs an inserted name to count
     monkeypatch.setattr(na, "call_model", reply)
     src = _source(
         tmp_path,

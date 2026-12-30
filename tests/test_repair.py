@@ -3318,6 +3318,7 @@ def test_a_legacy_ruling_does_not_change_another_episodes_target_line(tmp_path, 
     monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
     monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
     monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 1.0, "the official sub")])
+    monkeypatch.setattr(repair, "adds_unheard_name", lambda *a: False)  # about ruling scope; spondum -> Spandine must ship
     monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
 
     assert repair.process(conf_a) == "repaired"
@@ -3432,6 +3433,7 @@ def test_a_legacy_ruling_matches_queue_source_start_within_one_episode(tmp_path,
     monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
     monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
     monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 7.0, "the official sub")])
+    monkeypatch.setattr(repair, "adds_unheard_name", lambda *a: False)  # about ruling scope; spondum -> Spandine must ship
     monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
 
     assert repair.process(conf_path) == "repaired"
@@ -3472,6 +3474,7 @@ def test_an_own_scoped_ruling_matches_its_line_start_not_the_twins(tmp_path, mon
     monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
     monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
     monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 7.0, "the official sub")])
+    monkeypatch.setattr(repair, "adds_unheard_name", lambda *a: False)  # about ruling scope; spondum -> Spandine must ship
     monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
 
     assert repair.process(conf_path) == "repaired"
