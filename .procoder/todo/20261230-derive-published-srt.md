@@ -45,10 +45,10 @@ Done: the tool now refuses an episode on the exporter's shared keep-rule (`uncov
 
 On a fresh clone of `DubTitlerr-subtitles` in the scratchpad: exit 0, the clone stayed clean.
 
-| Commit | Episodes | would-rebuild | matches | incomplete | empty |
-|---|---|---|---|---|---|
-| `3e916bd` (`origin/master`, 2026-12-28) | 1811 | 1343 | 427 | 40 | 1 |
-| `ab67fdc` (the local checkout's HEAD) | 1785 | 1317 | 427 | 40 | 1 |
+| Commit                                  | Episodes | would-rebuild | matches | incomplete | empty |
+| --------------------------------------- | -------- | ------------- | ------- | ---------- | ----- |
+| `3e916bd` (`origin/master`, 2026-12-28) | 1811     | 1343          | 427     | 40         | 1     |
+| `ab67fdc` (the local checkout's HEAD)   | 1785     | 1317          | 427     | 40         | 1     |
 
 The 41 skipped episodes are the same at both commits. The 40 and 1 are also the totals the exporter task measured at `ab67fdc`.
 
