@@ -27,7 +27,15 @@
     "Tharsis",
     "Judy",
     "Appledelhi",
-    "Chessmaster"
+    "Chessmaster",
+    "Piyoko",
+    "Outernet",
+    "Zipcraft",
+    "WcDonald's",
+    "Pyortle",
+    "Marvis",
+    "Pescaderia",
+    "Earthland"
   ],
   "hard_fixes": {},
   "_curated": true,
@@ -40,7 +48,8 @@
     "Swordfish II",
     "Mao Yenrai",
     "Elektra Ovirowa",
-    "Vincent Volaju"
+    "Vincent Volaju",
+    "Cafe Ifrane"
   ],
   "verified": [
     "Bebop",
@@ -85,6 +94,15 @@
     "Chessmaster",
     "Mao Yenrai",
     "Elektra Ovirowa",
-    "Vincent Volaju"
+    "Vincent Volaju",
+    "Piyoko",
+    "Outernet",
+    "Zipcraft",
+    "WcDonald's",
+    "Pyortle",
+    "Marvis",
+    "Pescaderia",
+    "Earthland",
+    "Cafe Ifrane"
   ]
 }

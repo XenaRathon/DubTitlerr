@@ -38,13 +38,20 @@
     "Falsch",
     "Edel",
     "Lehrer",
-    "Voll"
+    "Voll",
+    "Boshaft",
+    "Strahl",
+    "Weise",
+    "Vorig",
+    "Waal",
+    "Eiseberg"
   ],
   "hard_fixes": {},
   "_curated": true,
   "phrases": [
     "Graf Granat",
-    "Graf Dach"
+    "Graf Dach",
+    "Schmal Snowfield"
   ],
   "exact_only": [
     "Genau",
@@ -67,6 +74,13 @@
     "Lehrer",
     "Voll",
     "Graf Granat",
-    "Graf Dach"
+    "Graf Dach",
+    "Boshaft",
+    "Strahl",
+    "Weise",
+    "Vorig",
+    "Waal",
+    "Eiseberg",
+    "Schmal Snowfield"
   ]
 }

@@ -33,7 +33,17 @@
     "Westbrook",
     "Sandevistan",
     "braindance",
-    "Biotechnica"
+    "Biotechnica",
+    "Dogtown",
+    "Neuralware",
+    "Chipware",
+    "CitiNet",
+    "Japantown",
+    "Neuroport",
+    "Northside",
+    "Totentanz",
+    "Coastview",
+    "Jinguji"
   ],
   "hard_fixes": {},
   "_curated": true,
@@ -43,7 +53,11 @@
     "Adam Smasher",
     "Katsuo Tanaka",
     "Santo Domingo",
-    "Lucyna Kushinada"
+    "Lucyna Kushinada",
+    "Rayfield Caliburn",
+    "Zetatech Atlus",
+    "Chram Denya Jinja",
+    "Deravaja Dojo"
   ],
   "exact_only": [
     "Wakako",
@@ -65,6 +79,20 @@
     "Adam Smasher",
     "Katsuo Tanaka",
     "Santo Domingo",
-    "Lucyna Kushinada"
+    "Lucyna Kushinada",
+    "Dogtown",
+    "Neuralware",
+    "Chipware",
+    "CitiNet",
+    "Japantown",
+    "Neuroport",
+    "Northside",
+    "Totentanz",
+    "Coastview",
+    "Jinguji",
+    "Rayfield Caliburn",
+    "Zetatech Atlus",
+    "Chram Denya Jinja",
+    "Deravaja Dojo"
   ]
 }
