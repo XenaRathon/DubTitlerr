@@ -101,6 +101,8 @@ DIALOGUE_STYLE = "Dubtitles"
 # conf.json cards that may follow the track's last dialogue line before the track counts as cut short (#475). Repair and
 # review drop the odd closing card; the shortest known truncation loses ten.
 MAX_CARDS_AFTER_LAST_CUE = 5
+# How much earlier an unverifiable track may end than the published copy: .ass times are centiseconds, .srt milliseconds.
+SAME_END_MS = 1000
 # What ffmpeg prints, while still returning 0, when its input ends early or cannot be read.
 FFMPEG_CUT_INPUT = re.compile(
     r"ended prematurely|exceeds containing master element|error during demuxing|read error|input/output error", re.I
@@ -367,8 +369,9 @@ def completed_episodes(show: str, media_root: str, store: dict | None = None) ->
 
 def _dialogue_events(subs: pysubs2.SSAFile) -> list:
     """The spoken lines of a delivered track: its "Dubtitles" events, or every event when the whole track is "Default"
-    (an .srt muxed as it was, because the release had no signs). Signs and songs are never dialogue."""
-    events = [ev for ev in subs if not ev.is_comment and ev.plaintext.strip()]
+    (an .srt muxed as it was, because the release had no signs). Signs and songs are never dialogue. The published .srt
+    and the checked-lines record both select their lines here."""
+    events = [ev for ev in subs if not ev.is_comment and review_record.canonical_text(ev.text)]
     styled = [ev for ev in events if ev.style == DIALOGUE_STYLE]
     if styled:
         return styled
@@ -381,22 +384,63 @@ def _srt_from_events(events: list) -> str:
     )
 
 
-def _cards_after_track_end(stem: str, subs: pysubs2.SSAFile, events: list) -> int | None:
-    """How many conf.json cards start after the track's last dialogue line, not counting those a song covers (the merge
-    drops them on purpose). None when conf.json holds no cards to compare with."""
-    cards = _episode_cards(stem)
-    if not cards:
-        return None
+class _ConfUnreadable(Exception):
+    """conf.json is there but cannot be read as a card list."""
+
+
+def _cards_after_track_end(stem: str, subs: pysubs2.SSAFile, events: list) -> tuple:
+    """(count, verified). `count` is how many conf.json cards start after the track's last dialogue line, not counting
+    those a song covers (the merge drops them on purpose). `verified` is False when there is no conf.json, it holds no
+    cards, or one has no text or no usable time: the count then cannot vouch for the track."""
+    try:
+        with open(out_path(stem + CONF_SUFFIX), encoding="utf-8") as f:
+            cards = json.load(f)
+    except FileNotFoundError:
+        return 0, False
+    except (OSError, ValueError) as exc:
+        raise _ConfUnreadable(str(exc)) from exc
+    if not isinstance(cards, list):
+        raise _ConfUnreadable("it is not a list of cards")
     last = max(ev.end for ev in events)
     songs = dub_signs_merge._song_spans(ev for ev in subs if not ev.is_comment)
-    count = 0
+    count, verified = 0, bool(cards)
     for card in cards:
         start, end = _card_time_range(card)
-        if start is None or not str(card.get("text") or "").strip() or start * 1000 < last:
+        if start is None:
+            verified = False
             continue
-        if not dub_signs_merge._overlaps_any(start * 1000, end * 1000, songs):
+        if not str(card.get("text") or "").strip():
+            verified = False
+        if start * 1000 >= last and not dub_signs_merge._overlaps_any(start * 1000, end * 1000, songs):
             count += 1
-    return count
+    return count, verified
+
+
+def _shorter_than_published(events: list, ass_xz_path: str, legacy_ass_path: str, srt_path: str) -> str | None:
+    """Why these dialogue events must not replace the published copy, or None. For a track conf.json cannot vouch for:
+    it may be cut short, so it replaces only a copy it is at least as long as."""
+    try:
+        path = next((p for p in (ass_xz_path, legacy_ass_path, srt_path) if os.path.lexists(p)), None)
+        if path is None:
+            return None
+        with open(path, "rb") as f:
+            data = f.read()
+        if path == ass_xz_path:
+            data = decompress_ass(data)
+        text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+        published = _published_cards(None, text) if path == srt_path else _published_cards(text, None)
+    except Exception as exc:
+        return f"the published copy cannot be read to compare ({exc})"
+    if not published:
+        return None
+    published_end = max(card["end_ms"] for card in published)
+    end = max(ev.end for ev in events)
+    if len(events) < len(published) or end < published_end - SAME_END_MS:
+        return (
+            f"the track has {len(events)} lines ending at {end / 1000:.1f}s, the published copy "
+            f"{len(published)} ending at {published_end / 1000:.1f}s"
+        )
+    return None
 
 
 def probe_duration_seconds(video: str, run=subprocess.run) -> float | None:
@@ -750,11 +794,8 @@ def _published_cards(ass_text: str | None, srt_text: str | None) -> list:
     # A named format reads junk as zero events instead of raising; only an .ass may hold none.
     if not subs and (ass_text is None or "[Events]" not in source):
         raise ValueError("no subtitle events parsed")
-    merged = ass_text is not None and DIALOGUE_STYLE in subs.styles
     cards = []
-    for ev in subs:
-        if ev.is_comment or (merged and ev.style != DIALOGUE_STYLE) or not review_record.canonical_text(ev.text):
-            continue
+    for ev in _dialogue_events(subs):
         start = max(0, int(ev.start))
         cards.append({"start_ms": start, "end_ms": max(start, int(ev.end)), "text": ev.text})
     return cards
@@ -1054,16 +1095,24 @@ def export_episode(
         if not dialogue:
             print(f"export: {episode_title}: the .ass has no dialogue; keeping existing published files", file=sys.stderr)
             return None
-        missing = _cards_after_track_end(stem, subs, dialogue)
-        if missing is None:
-            print(f"export: {episode_title}: no conf.json cards; completeness not checked", file=sys.stderr)
-        elif missing > MAX_CARDS_AFTER_LAST_CUE:
+        try:
+            missing, verified = _cards_after_track_end(stem, subs, dialogue)
+        except _ConfUnreadable as exc:
+            print(f"export: {episode_title}: cannot read conf.json: {exc}; keeping existing published files", file=sys.stderr)
+            return None
+        if missing > MAX_CARDS_AFTER_LAST_CUE:
             print(
                 f"export: {episode_title}: the track looks cut short: {missing} conf.json cards after the track's last "
                 "dialogue; keeping existing published files",
                 file=sys.stderr,
             )
             return None
+        if not verified:
+            print(f"export: {episode_title}: no usable conf.json cards; completeness not checked", file=sys.stderr)
+            reason = _shorter_than_published(dialogue, ass_xz_path, legacy_ass_path, srt_path)
+            if reason:
+                print(f"export: {episode_title}: {reason}; keeping existing published files", file=sys.stderr)
+                return None
         srt_hash_text = _srt_from_events(dialogue)
         srt_bytes = srt_hash_text.encode("utf-8")
     if srt_bytes is not None and len(srt_bytes) > GITHUB_MAX_FILE_BYTES:

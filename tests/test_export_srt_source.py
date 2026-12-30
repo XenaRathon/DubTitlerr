@@ -172,3 +172,85 @@ def test_an_extraction_that_reports_a_cut_or_unreadable_input_has_failed(capsys,
 
     assert es.extract_ass("video.mkv", 0, "out.ass", run=lambda *a, **k: Result()) is False
     assert stderr.strip() in capsys.readouterr().err
+
+
+def _publish_then_damage_conf(tmp_path, conf_text):
+    """A complete 20-line export, then conf.json replaced by `conf_text` (removed when None)."""
+    stem = _episode(tmp_path, _cards(20))
+    assert _export(tmp_path, stem, ass(*_lines(20))) is not None
+    if conf_text is None:
+        os.remove(stem + es.CONF_SUFFIX)
+    else:
+        with open(stem + es.CONF_SUFFIX, "w", encoding="utf-8") as f:
+            f.write(conf_text)
+    return stem
+
+
+UNVERIFIABLE_CONF = {
+    "absent": None,
+    "truncated json": '{"cards": [{"start": 0',
+    "not a list": '{"cards": []}',
+    "empty list": "[]",
+    "blank text": json.dumps([dict(c, text="") for c in _cards(20)]),
+    "missing text": json.dumps([{"start": c["start"], "end": c["end"]} for c in _cards(20)]),
+    "end before start": json.dumps([dict(c, end=c["start"]) for c in _cards(20)]),
+}
+
+
+@pytest.mark.parametrize("conf_text", UNVERIFIABLE_CONF.values(), ids=UNVERIFIABLE_CONF)
+def test_a_shorter_track_never_replaces_a_complete_copy_when_conf_cannot_vouch(tmp_path, capsys, conf_text):
+    stem = _publish_then_damage_conf(tmp_path, conf_text)
+    before = _tree(tmp_path)
+
+    assert _export(tmp_path, stem, ass(*_lines(4))) is None
+
+    assert _tree(tmp_path) == before
+    assert "keeping existing published files" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("conf_text", ['{"cards": [{"start": 0', '{"cards": []}'], ids=["truncated json", "not a list"])
+def test_an_unreadable_conf_publishes_nothing(tmp_path, conf_text):
+    stem = _episode(tmp_path, None)
+    with open(stem + es.CONF_SUFFIX, "w", encoding="utf-8") as f:
+        f.write(conf_text)
+
+    assert _export(tmp_path, stem, ass(*_lines(20))) is None
+    assert _tree(tmp_path) == {}
+
+
+def test_a_track_that_ends_early_with_as_many_lines_is_also_shorter(tmp_path):
+    stem = _publish_then_damage_conf(tmp_path, None)
+    before = _tree(tmp_path)
+    squeezed = [(i * 1.0, i * 1.0 + 0.5, "Dubtitles", f"line {i}") for i in range(20)]
+
+    assert _export(tmp_path, stem, ass(*squeezed)) is None
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("count", [20, 22], ids=["as long", "longer"])
+def test_a_track_no_shorter_than_the_published_copy_still_replaces_it(tmp_path, count):
+    stem = _publish_then_damage_conf(tmp_path, None)
+    reworded = [(s, e, style, f"new {text}") for s, e, style, text in _lines(count)]
+
+    assert _export(tmp_path, stem, ass(*reworded)) is not None
+    assert f"new line {count - 1}" in _published(tmp_path).read_text()
+
+
+def test_a_published_copy_that_cannot_be_read_is_not_replaced_unverified(tmp_path):
+    stem = _publish_then_damage_conf(tmp_path, None)
+    _published(tmp_path, ".ass.xz").write_bytes(b"not xz")
+    before = _tree(tmp_path)
+
+    assert _export(tmp_path, stem, ass(*_lines(20))) is None
+    assert _tree(tmp_path) == before
+
+
+def test_the_checked_lines_record_holds_the_same_lines_as_the_srt(tmp_path):
+    stem = _episode(tmp_path, None)
+    track = ass((0.0, 1.0, "Default", "one"), (2.0, 3.0, "Default", "two"))
+
+    _export(tmp_path, stem, track)
+
+    record = json.loads(_published(tmp_path, es.REVIEW_SUFFIX).read_text())
+    assert len(record["lines"]) == 2
+    assert [c["text"] for c in es._published_cards(track, None)] == ["one", "two"]
