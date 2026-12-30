@@ -442,7 +442,14 @@ while :; do
 		drain_requests
 		# a request drained just above can hit 78 too: this show must not start either
 		[ "$_gpu_config_stop" -eq 0 ] || break
-		case "$show" in '' | \#*) continue ;; esac
+		case "$show" in
+			'') continue ;;
+			\#*)
+				# Comment lines in the order file start with #. A real show folder
+				# may also start with # (#332); only skip when no such directory exists.
+				[ -d "$ANIME/$show" ] || continue
+				;;
+		esac
 		[ -d "$ANIME/$show" ] || {
 			echo "skip-missing: $show"
 			continue

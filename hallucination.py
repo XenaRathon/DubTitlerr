@@ -152,6 +152,94 @@ def has_cjk(text: str) -> bool:
     return bool(CJK.search(text or ""))
 
 
+# Strict gates for recovered skipped-window slices only (#441). They are deliberately not
+# part of drop_reason / the normal card gate: the normal path's gates stay conservative.
+FOREIGN_SCRIPT = re.compile(
+    r"[\u0370-\u03ff\u0400-\u04ff\u0590-\u05ff\u0600-\u06ff\u0900-\u097f\u0e00-\u0e7f\uac00-\ud7af\u1100-\u11ff]"
+)
+
+
+def has_foreign_script(text: str) -> bool:
+    """Non-Latin script (outside CJK, which has_cjk covers) in a line meant to be English."""
+    return bool(FOREIGN_SCRIPT.search(text or ""))
+
+
+CREDIT_TEXT = re.compile(
+    r"\b(?:subtitle[sd]?|subtitled|subs?|captions?|transcri(?:bed|ption)|translated|translation|synced|encoded|ripped|corrected)\s+by\b"
+    r"|\btekst(?:ing|er|et)\s+(?:av|af)\b"
+    r"|\bundertekst(?:er)?\b|\bundertit(?:el|lar)\b|\buntertitel(?:n)?\b"
+    r"|\bsous-titres?\b|\bsubt[ií]tulos?\b|\bsottotitoli\b|\bondertiteling\b"
+    r"|\blegendas?\s+(?:por|de)\b|\bsubtitrare\b|\bnapisy\s+(?:polskie\s+)?(?:by|przez)\b",
+    re.I,
+)
+
+
+def is_credit_line(text: str) -> bool:
+    """Subtitle-credit boilerplate in English or another language."""
+    return bool(CREDIT_TEXT.search(text or ""))
+
+
+_REPEAT_FILLER_WORDS = frozenset(
+    {
+        "ah",
+        "eh",
+        "ha",
+        "huh",
+        "oh",
+        "uh",
+        "um",
+        "hm",
+        "hmm",
+        "ugh",
+        "yeah",
+        "yea",
+        "yes",
+        "no",
+        "hey",
+        "whoa",
+        "woah",
+        "yay",
+        "please",
+        "stop",
+        "wait",
+        "ok",
+        "okay",
+        "go",
+        "come",
+    }
+)
+
+
+def is_repeated_filler(text: str) -> bool:
+    """A line made only of one interjection repeated (for example yes, yes, yes)."""
+    toks = re.findall(r"[a-z0-9']+", (text or "").lower())
+    return len(toks) >= 2 and len(set(toks)) == 1 and toks[0] in _REPEAT_FILLER_WORDS
+
+
+def _show_title_forms(show_name: str) -> set[str]:
+    base = re.sub(r"\s*\{[^}]*\}", "", show_name or "")
+    base = re.sub(r"\s*\(\d{4}\)", "", base)
+    return {form for form in (_norm(show_name), _norm(base)) if len(form) >= 4}
+
+
+def is_show_title_line(text: str, show_name: str | None) -> bool:
+    """True when a recovered line is the current show's title (a theme-song title card)."""
+    if not show_name:
+        return False
+    forms = _show_title_forms(show_name)
+    if not forms:
+        return False
+    norm = _norm(text)
+    if not norm:
+        return False
+    candidates = {norm}
+    stripped = re.sub(r"^(?:this\s+is|it'?s|welcome\s+to)\s+", "", norm).strip()
+    stripped = re.sub(r"\s+(?:theme(?:\s+song)?|opening|intro|ending)\s*$", "", stripped).strip()
+    if stripped:
+        candidates.add(stripped)
+    return any(form in candidates or re.sub(r"^the\s+", "", form) in candidates for form in forms)
+
+
 def drop_reason(card: dict, rec=None) -> str | None:
     """'blocklist' | 'cjk_in_english_dub' | 'repetition' | None — near-certain garbage only.
     The nsp-gated 'music' rule was deleted 2026-08-24 -- see ADR 0002.

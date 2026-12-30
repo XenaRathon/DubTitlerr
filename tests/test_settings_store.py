@@ -357,3 +357,28 @@ def test_load_drops_connections_stages_and_keys_that_a_save_would_refuse(env, tm
     joined = " ".join(state.notes)
     assert "meta" in joined and "lan" in joined and "repair" in joined and "restore" in joined
     assert not any(v in joined for v in ("sk-good", "sk-lan", "169.254.169.254"))
+
+
+def test_retired_hardlink_roots_in_store_is_ignored_on_load_and_export(env, tmp_path):
+    import review_settings_write as exporter
+    import settings_registry as reg
+
+    assert "HARDLINK_ROOTS" not in reg.REGISTRY
+    settings = {
+        "version": 1,
+        "rev": 1,
+        "values": {"HARDLINK_ROOTS": "/downloads:/media", "WHISPER_BEAM_SIZE": 3},
+        "connections": [],
+        "stages": {},
+    }
+    (tmp_path / "settings.json").write_text(json.dumps(settings))
+    state = store.load(env)
+    assert not state.error
+    assert "HARDLINK_ROOTS" not in state.values
+    assert state.unknown == {"HARDLINK_ROOTS": "/downloads:/media"}
+    assert state.values["WHISPER_BEAM_SIZE"] == 3
+
+    assignments, stored = exporter.export_assignments(env, scope="container")
+    exported = dict(assignments)
+    assert "HARDLINK_ROOTS" not in exported
+    assert "HARDLINK_ROOTS" not in stored

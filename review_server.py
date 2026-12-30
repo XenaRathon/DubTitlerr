@@ -63,6 +63,7 @@ from urllib.parse import quote
 
 import common
 import decisions
+import feedback_prompt
 import review_apply
 import review_auth
 import review_glossary
@@ -77,6 +78,7 @@ from decisions import show_for
 
 review_auth.register_routes(settings_api.ROLE_ENTRIES)
 review_auth.register_routes({("GET", "/api/runs/current"): "user", ("POST", "/api/redeliver"): "user"})
+review_auth.register_routes({("GET", "/api/feedback"): "admin", ("POST", "/api/feedback"): "admin"})
 
 REVIEW_PORT = int(os.environ.get("REVIEW_PORT", "8842"))
 UI_DIST = Path(__file__).resolve().parent / "web" / "dist"
@@ -2162,6 +2164,8 @@ def _route(method: str, path: str, bare: str, body: dict, decision, client: str,
         return review_auth.handle_users(method, bare, body, decision.principal)
     if method == "PUT" and bare == "/api/me/password":
         return review_auth.handle_change_password(body, decision.principal, client, _THROTTLE, headers)
+    if bare == "/api/feedback" and method in ("GET", "POST"):
+        return feedback_prompt.handle(method, body)
     if method == "GET" and path == "/api/audio":
         return preview_audio(body)
     if method == "GET" and path == "/api/episodes":

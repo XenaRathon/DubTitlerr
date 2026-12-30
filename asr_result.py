@@ -45,6 +45,7 @@ class ASRSegment:
     avg_logprob: float | None = None
     no_speech_prob: float | None = None
     words: list[ASRWord] = field(default_factory=list)
+    compression_ratio: float | None = None
 
 
 @dataclass
@@ -157,6 +158,7 @@ def _adapt_segments(segments: Iterable, *, legacy_whisper_prob: bool = False) ->
                 avg_logprob=_get(seg, "avg_logprob", None),
                 no_speech_prob=_get(seg, "no_speech_prob", None),
                 words=words,
+                compression_ratio=_get(seg, "compression_ratio", None),
             )
         )
     return ASRResult(segments=adapted, confidence_source=detect_confidence_source(adapted))
