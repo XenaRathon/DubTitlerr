@@ -15,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -1124,6 +1125,40 @@ def test_stop_flag_during_first_root_does_not_start_the_next_root(tmp_path, monk
     assert entries == ["repair epA", "signs epA"], (entries, res.stdout, res.stderr)
     assert res.stdout.count("MERGE_PASS_DONE") == 1, res.stdout
     assert "MERGE PASS STOPPED" in res.stdout
+
+
+def test_colon_roots_work_when_bash_finds_the_script_on_path(tmp_path, monkeypatch):
+    """#422: `bash merge_pass.sh` from another cwd finds the 0644 script on PATH; the child re-exec must too."""
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    roots, calls, env = _two_colon_roots(tmp_path)
+    scriptdir = _script_on_path(tmp_path / "scriptdir", env)
+    env["MERGE_ROOTS"] = ":".join(roots)
+    res = subprocess.run(["bash", "merge_pass.sh"], env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=60)
+    assert not os.access(scriptdir / "merge_pass.sh", os.X_OK)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert calls.read_text().splitlines() == ["repair epA", "signs epA", "mux epA", "repair epB", "signs epB", "mux epB"], (
+        res.stdout,
+        res.stderr,
+    )
+
+
+def _script_on_path(scriptdir, env):
+    """A non-executable copy of merge_pass.sh in ``scriptdir``, put first on PATH."""
+    scriptdir.mkdir(exist_ok=True)
+    shutil.copyfile(MERGE_PASS, scriptdir / "merge_pass.sh")
+    env["PATH"] = str(scriptdir) + os.pathsep + env["PATH"]
+    return scriptdir
+
+
+def test_without_app_dir_a_script_found_on_path_finds_its_stages(tmp_path, monkeypatch):
+    """#422: APP comes from where the script was found, not from the cwd."""
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    roots, calls, env = _two_colon_roots(tmp_path)
+    app = _script_on_path(Path(env.pop("APP_DIR")), env)
+    env["MERGE_ROOTS"] = roots[0]
+    res = subprocess.run(["bash", "merge_pass.sh"], env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, res.stdout + res.stderr + str(app)
+    assert calls.read_text().splitlines() == ["repair epA", "signs epA", "mux epA"], (res.stdout, res.stderr)
 
 
 @pytest.mark.parametrize("roots", [":", "::"])
