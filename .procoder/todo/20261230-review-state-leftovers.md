@@ -1,6 +1,6 @@
 # fix: review store and state tool leftovers
 
-Status: open
+Status: closed 2026-12-30
 Created: 2026-12-30
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer)
@@ -14,10 +14,36 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-b432, branch fix/review-state-lef
 
 ## Acceptance criteria
 
-- [ ] Each fixed item has a test that fails without it.
-- [ ] `procoder check` has no blocking finding.
+- [x] Each fixed item has a test that fails without it.
+- [x] `procoder check` has no blocking finding.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=0f39da5fab13212588a8f02916d5ffbeca4f7c0ce521899ff356f4954ede03eb -->
+
+Head: 42988fa31a9dceb1e60be21bb7c3275126353cb2
+Criteria sha256: 4dde5cc959443ccd01184ce0defbd272b0a309c6002f2e1c56f21c11d2f4f158
+
+- reviewer: reviewer; review_sha 42988fa31a9dceb1e60be21bb7c3275126353cb2; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-review-state-leftovers/reviewer-42988fa.json; findings: 0 blocker, 0 should-fix, 0 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52797264920/job/163425496666 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52797264920/job/163425496777 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52797264920/job/163425496432 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163425836360                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52797267865/job/163425497778 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52797267865/job/163425497671 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52797267865/job/163425497681 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52797267865/job/163425497593 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52797267865/job/163425497261 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52797267865/job/163425497655 |
+
+<!-- close-gate:end -->
 
 ## Result
 
