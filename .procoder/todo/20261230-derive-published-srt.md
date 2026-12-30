@@ -22,50 +22,28 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-b478, branch feat/derive-publishe
 
 ## Result
 
-Done, after the REJECT on `607b59dd`. Any uncovered trailing cue now keeps both files and reports the episode. A dry run would still rebuild 1,373 of 1,811 episodes and skip the same 11. No published file was changed. Code commit `fff8550e` on `feat/derive-published-srt`, not pushed. The branch sits directly on `fix/export-srt-source` (`50e4905d`) with five commits of its own; it does not include #472, which arrives on merging with `main`.
+**Not finished: F1 and F2 are still open, and two older tests now fail.** Scope changed by the lead mid-task: coder5 is replacing the shared keep-check in `tools/export_subtitles.py`, so this task adds only the F1 and F2 regression tests. The tool will be finished on coder5's rule once it passes review. Do not run `--apply` before then. No published file was changed; nothing pushed.
 
 ### What changed
 
-- `tools/derive_published_srt.py`: the "more than 5" guard is gone. It uses `uncovered_cues` from `tools/export_subtitles.py`; one cue is enough to skip.
-- `tools/derive_published_srt.py`: selects and writes lines with the exporter's `_dialogue_events` and `_srt_from_events`, in place of the `tools/recover_dub_srt.py` pair the Description names, so the guard and the output share one dialogue rule. On the published set the output is cue for cue the same as the old writer's.
-- `tests/test_derive_published_srt.py`: 34 tests. `changelog.d/derive-published-srt.md` is unchanged. `tools/export_subtitles.py` is unchanged.
+- Merged the exporter branch head `8ac3208c` (merge commit `c26e7b76`).
+- `tests/test_derive_published_srt.py`: two tests marked `xfail(strict=True)`, commit `f5762f6f`. F1: a tail under a song event. F2: a last cue overlapping the only line. Strict means they fail the suite as soon as the new rule fixes them, so the marks get removed then.
+- `tools/derive_published_srt.py`, `tools/export_subtitles.py`: no edit of mine.
 
-### Review finding F1
+### Evidence
 
-- **1 to 5 missing tail cues:** fixed. `test_an_ass_that_stops_even_one_cue_early_never_shortens_the_srt` (1 to 6) failed on the old guard and passes.
-- **Spoken cue after a song:** fixed, `test_a_spoken_cue_after_a_song_still_counts_as_cut_short`.
-- **Cues lost under a song span:** not changed. The shared rule exempts song-covered cues, so dialogue lost under one cannot be detected.
-- **Also fixed:** an `.ass` end time rounded up to the centisecond hid an abutting last cue (test at 10003 to 10009 ms; the tool adds 10 ms to cue starts). An `.srt` with no readable cues is now `unparseable`, not rebuilt.
+- **F1, F2 reproduce (verified):** `pytest tests/test_derive_published_srt.py -n0 --runxfail -k "f1_ or f2_"` gave 2 failures; without `--runxfail`, 2 XFAIL.
+- **Suite:** `python -m pytest -q -n auto -rxf` exit 1. Two XFAIL (the new tests) and two FAILED:
+  - `test_a_single_dropped_cue_before_the_last_dialogue_line_is_not_truncation`
+  - `test_cues_dropped_from_the_middle_are_named`
+- **Cause of the two failures:** the tool calls the exporter's `uncovered_cues`, which since `8ac3208c` counts an uncovered cue anywhere, so both episodes now report `truncated` and are kept. The same file passes on `9a9d8b0f`, before the merge (34 tests, exit 0).
+- **Gate:** `procoder check tests/test_derive_published_srt.py` has 1 blocking finding, `python tests: FAILED` (the two above). Criterion 3 is therefore **not met**.
+- **Lint:** `ruff check .` passes.
 
-### Behaviour the reviewer should check
+### For whoever finishes it (does not block coder5)
 
-- **Gaps before the last dialogue line** do not block a rebuild under the shared rule. Each such episode is now named in the output.
-- **A missing last cue that overlaps the line before it in time** counts as covered and is not named.
-- Unchanged: cues are compared by words and times (10 ms); a reviewed or recorded entry, or a hash mismatch, is left alone and reported.
-
-### Evidence per criterion
-
-- **Pre-repair `.srt` + repaired `.ass`:** `test_rebuilds_the_srt_from_the_ass_dialogue_with_correct_hashes`, `test_the_rebuilt_srt_is_the_one_the_exporter_would_publish`.
-- **Truncated `.ass` untouched and reported:** the two tail tests above and `test_an_incomplete_ass_leaves_both_files_untouched_and_is_reported[truncated]`.
-- **Gate:** `procoder check` exit 0, 0 blocking. It needs the worktree's `.venv` on `PATH`; system Python has no `xdist` and reports the tests as failed.
-- **Suite:** `python -m pytest -q -n auto` (8 workers, `.venv`) exit 0, no `FAILED` lines.
-- **Lint:** `ruff check .` passes. `ruff format --check .` lists 8 files this change does not touch.
-
-### Dry run
-
-Temporary clone of the subtitles repository at `3e916bd`, the same revision as before.
-
-`dry run: empty=1 matches=427 truncated=10 would-rebuild=1373` (the tool's own exit code 0; `--apply` also 0)
-
-- No episode's outcome differs from the old tool's. The 11 skipped are the 11 in the #475 note.
-- `--apply` on a copy: 1,373 `.srt` changed, 0 bad hashes over 1,811 entries, 0 community-pack files changed. A second run: `matches=1800 truncated=10 empty=1`, nothing changed.
-- Cues: 707,631 before, 707,261 after, 370 fewer. This replaces my earlier "372 fewer, and 2 more".
-- Five rebuilt episodes drop one cue before the last line, each named: One Pace S27E01 and S30E05, JoJo (2012) S04E23, JUJUTSU KAISEN S03E05, Digimon (1999) S01E50.
-
-### Escalations (none blocks this task)
-
-- **Exporter has the same rounding gap (owner of `tools/export_subtitles.py`):** `uncovered_cues` tests `start >= last`. With an `.ass` written by pysubs2, a line ending at 10005 to 10009 ms is stored as 10010, and a missing cue starting there is not flagged (checked directly). Whether ffmpeg-written `.ass` files round the same way is unverified.
-- **Order of the real run:** use an up-to-date checkout with the publisher stopped, after the exporter fix is deployed.
-- **The 11 skipped episodes** need a forced re-export.
-- **pysubs2 format detection** fails on an `.ass` with a long Aegisub header; `dub_events` (`tools/recover_dub_srt.py`) still relies on it. This tool no longer does.
-- **Digimon (1999) S01E10** may be cut short in both published files; comparing them cannot show it.
+- **F1 and F2 need more than a song or overlap tweak (verified on the old code):** F1 is the song exemption; F2 is a 100 ms overlap counting as cover (`MIN_COVER_MS` = 50).
+- **Time tolerance:** in a trial one-to-one pairing on the published clone `ab67fdc`, many `.ass` times sat 7 to 16 ms from the `.srt` times (483 episodes held back at 10 ms, mostly for this). A rule that pairs cues by time needs about 20 ms.
+- **The two failing tests** assert behaviour the new rule may forbid; update them with it.
+- **A third silent loss (verified with pysubs2):** an `.srt` block with a malformed timing line is folded into the cue before it, so no check over parsed cues sees it. Comparing the number of `-->` lines with the number of parsed cues catches it.
+- **My unused tool-side check** is saved, uncommitted, at `/tmp/claude-1000/s/086187779272/scratchpad/b478-own-check.patch`; a reboot can clear it.
