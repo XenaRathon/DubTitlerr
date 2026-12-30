@@ -30,12 +30,19 @@ RECORD = os.path.join("tests", "fixtures", "glossary_additions_wiki_terms.json")
 
 _TOKEN_RE = re.compile(r"[a-z0-9']+")  # how the loop-removal exemption splits a listed term
 _QUALIFIER_RE = re.compile(r"\s*\([^)]*\)$")
+_TRANSCLUSION_RE = re.compile(r"^\{\{([^{}|\n]+)\}\}\s*$", re.M)  # a list template pulled into a page, without arguments
+_ROW_RE = re.compile(r"^\|\s*name\s*=(.*)$", re.M)
+_LINK_RE = re.compile(r"\[\[(?:[^\]|]*\|)?([^\]|]*)\]\]")
 
-# Which categories of each wiki hold which kind. A trailing "+" also reads the category's direct subcategories.
+# Read for every mined show, after its own categories: wikis file creatures under different names, and a missing one is empty.
+CREATURE_CATEGORIES = tuple(
+    "Animals+,Beasts+,Bestiary,Creatures+,Demons+,Ecology+,Fauna,Insects,Magical Creatures,Monsters+,Races+,Species+".split(",")
+)
+
+# Which categories of each wiki hold which kind, beyond CREATURE_CATEGORIES. A trailing "+" also reads direct subcategories.
 # One Pace has no entry: its name list is already over the repair prompt's cap, so anything added would push older terms out.
 SOURCES = {
     "Cowboy Bebop (1998) {tvdb-76885}.json": {
-        "creature": ["Animals"],
         "place": ["Locations", "Planets"],
         "item": ["Ships", "Vehicles+", "Technology+", "Food"],
     },
@@ -44,23 +51,19 @@ SOURCES = {
         "item": ["Cyberpunk Edgerunners cyberware", "Cyberpunk Edgerunners vehicles+", "Cyberpunk Edgerunners Technology+"],
     },
     "Darker Than Black (2007) {tvdb-80042}.json": {
-        "creature": ["Species+"],
         "place": ["Locations"],
         "item": ["Important item"],
     },
     "Delicious in Dungeon (2024) {tvdb-423257}.json": {
-        "creature": ["Monsters+", "Magical Creatures", "Races+"],
         "place": ["Locations"],
         "item": ["Dishes"],
     },
     "Fire Force (2019) {tvdb-355480}.json": {
-        "creature": ["Animals"],
         "place": ["Locations"],
         "item": ["Tools+"],
         "technique": ["Techniques", "Techniques by Character+"],
     },
     "Frieren Beyond Journey's End (2023) {tvdb-424536}.json": {
-        "creature": ["Species+", "Demons+"],
         "place": ["Locations+"],
         "item": ["Items"],
         "technique": ["Magic"],
@@ -78,14 +81,12 @@ SOURCES = {
         "technique": ["Vigilantes Original Quirks", "Vigilantes Original Ultimate Moves", "Koichi Haimawari's Ultimate Moves"],
     },
     "My Hero Academia {tvdb-305074}.json": {
-        "creature": ["Animals"],
         "place": ["Locations+"],
         "item": ["Equipment & Weapons+"],
         "technique": ["Quirks+", "Ultimate Moves+"],
     },
     "Reborn as a Vending Machine, I Now Wander the Dungeon (2023) {tvdb-423121}.json": {"place": ["Locations"]},
     "SPY x FAMILY (2022) {tvdb-405920}.json": {
-        "creature": ["Animals"],
         "place": ["Locations+", "Countries"],
         "item": ["Vehicles"],
     },
@@ -136,8 +137,10 @@ NOT_SPOKEN = {
     "TRIGUN STAMPEDE (2023) {tvdb-421378}.json": {"Felnarl", "Octovern", "Voldoor"},
     "Trigun (1998) {tvdb-77680}.json": {"Octovern"},
 }
+# A wiki covering a whole franchise: a page counts only with a category that names this show.
+OWN_CATEGORY = {"Cyberpunk Edgerunners (2022) {tvdb-384541}.json": "Cyberpunk Edgerunners"}
 # On a shared wiki, the only pages of these kinds that are read for the spin-off.
-ONLY = {"My Hero Academia Vigilantes (2025) {tvdb-458058}.json": (("place", "item"), VIGILANTES_PAGES)}
+ONLY = {"My Hero Academia Vigilantes (2025) {tvdb-458058}.json": (("creature", "place", "item"), VIGILANTES_PAGES)}
 
 
 def term_of(title: str) -> str:
@@ -159,6 +162,19 @@ def _usable(term: str) -> bool:
         and not any(c in term for c in '/:,"()')
         and not term.lower().startswith("list of ")
     )
+
+
+def in_show(show: str, pages: list) -> list:
+    """The pages of a show's wiki that belong to the show."""
+    if show in NOT_IN_SHOW:
+        out_of_show = re.compile(NOT_IN_SHOW[show], re.I)
+        pages = [p for p in pages if not any(out_of_show.search(c) for c in p["categories"])]
+    if show in OWN_CATEGORY:
+        pages = [p for p in pages if any(OWN_CATEGORY[show] in c for c in p["categories"])]
+    if show in ONLY:
+        kinds, titles = ONLY[show]
+        pages = [p for p in pages if p["kind"] not in kinds or p["title"] in titles]
+    return [p for p in pages if p["title"] not in NOT_SPOKEN.get(show, set())]
 
 
 def select(pages: list, gloss: dict, ordinary: set, skip: set, headroom: int = HEADROOM) -> tuple[dict, dict]:
@@ -214,17 +230,45 @@ def _members(api: str, category: str, member_type: str) -> list[str]:
     return [m["title"] for r in replies for m in r.get("categorymembers", []) if member_type == "subcat" or m["ns"] == 0]
 
 
+def _text(api: str, title: str) -> str:
+    """A page's wikitext, or "" when the wiki has no such page."""
+    replies = _query(api, prop="revisions", rvprop="content", rvslots="main", titles=title)
+    pages = [p for r in replies for p in r.get("pages", {}).values()]
+    return "".join(p["revisions"][0]["slots"]["main"]["*"] for p in pages if "revisions" in p)
+
+
+def list_rows(api: str, title: str) -> dict[str, int]:
+    """{name: row length} for the entries of the list templates on ``title``: things the wiki names without giving them a page.
+
+    A row's name loses its link markup, notes and any ": description" after it."""
+    rows: dict[str, int] = {}
+    for template in _TRANSCLUSION_RE.findall(_text(api, title)):
+        text = _text(api, "Template:" + template.strip())
+        found = list(_ROW_RE.finditer(text))
+        for row, after in zip(found, [*found[1:], None], strict=False):
+            name = _LINK_RE.sub(r"\1", row.group(1)).split("{{")[0].split(":")[0].strip()
+            if name and not any(c in name for c in "[]{}<|="):
+                rows[name] = (after.start() if after else len(text)) - row.start()
+    return rows
+
+
 def fetch_pages(api: str, sources: dict) -> list[dict]:
-    """Every main-namespace page under the listed categories, with its categories and length."""
+    """Every main-namespace page under the listed and the creature categories, with its categories and length.
+
+    A creature category holding a page of its own name has an overview page: its list rows are creatures too."""
     found: dict[str, tuple[str, str]] = {}
-    for kind, categories in sources.items():
+    overviews: list[str] = []
+    for kind, categories in [*sources.items(), ("creature", CREATURE_CATEGORIES)]:
         for entry in categories:
             category = entry.removesuffix("+")
             wanted = [category]
             if entry.endswith("+"):
                 wanted += [t.split(":", 1)[1] for t in _members(api, category, "subcat")]
             for name in wanted:
-                for title in _members(api, name, "page"):
+                members = _members(api, name, "page")
+                if kind == "creature" and name in members:
+                    overviews.append(name)
+                for title in members:
                     found.setdefault(title, (kind, name))
 
     pages = {t: {"title": t, "kind": k, "category": c, "categories": [], "length": 0} for t, (k, c) in found.items()}
@@ -237,6 +281,11 @@ def fetch_pages(api: str, sources: dict) -> list[dict]:
                 if page:
                     page["categories"] += [c["title"].split(":", 1)[-1] for c in info.get("categories", [])]
                     page["length"] = info.get("length", page["length"])
+
+    for overview in dict.fromkeys(overviews):
+        for title, length in list_rows(api, overview).items():
+            row = {"title": title, "kind": "creature", "category": overview, "categories": pages[overview]["categories"]}
+            pages.setdefault(title, {**row, "length": length})
     return list(pages.values())
 
 
@@ -280,14 +329,7 @@ def main() -> None:
         path = os.path.join("glossaries", show)
         with open(path, encoding="utf-8") as f:
             raw = json.load(f)
-        pages = _cached_pages(wiki, show, args.cache)
-        if show in NOT_IN_SHOW:
-            out_of_show = re.compile(NOT_IN_SHOW[show], re.I)
-            pages = [p for p in pages if not any(out_of_show.search(c) for c in p["categories"])]
-        if show in ONLY:
-            kinds, titles = ONLY[show]
-            pages = [p for p in pages if p["kind"] not in kinds or p["title"] in titles]
-        pages = [p for p in pages if p["title"] not in NOT_SPOKEN.get(show, set())]
+        pages = in_show(show, _cached_pages(wiki, show, args.cache))
         skip = set(raw.get("flagged", {})) | GENERIC_NOUNS
         names, phrases = select(pages, glossary.load(path), ordinary, skip)
         record[show].update(names=names, phrases=phrases)

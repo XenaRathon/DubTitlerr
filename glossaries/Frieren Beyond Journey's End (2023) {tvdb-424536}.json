@@ -44,7 +44,12 @@
     "Weise",
     "Vorig",
     "Waal",
-    "Eiseberg"
+    "Eiseberg",
+    "Geisel",
+    "Einsam",
+    "Stille",
+    "Spiegel",
+    "Fresser"
   ],
   "hard_fixes": {},
   "_curated": true,
@@ -81,6 +86,11 @@
     "Vorig",
     "Waal",
     "Eiseberg",
+    "Geisel",
+    "Einsam",
+    "Stille",
+    "Spiegel",
+    "Fresser",
     "Schmal Snowfield"
   ]
 }

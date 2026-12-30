@@ -21,7 +21,7 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-wikinames, branch feat/wiki-terms
 
 ## Result
 
-13 of the 15 shipped glossaries gained creature, place, item or technique terms from their wikis: 66 entries, all exact-only. One Pace and Reborn as a Vending Machine gained none. Commits `88efc0c9` and `ea8e26e9`, not pushed.
+13 of the 15 shipped glossaries gained creature, place, item or technique terms from their wikis: 71 entries, all exact-only. One Pace and Reborn as a Vending Machine gained none. Not pushed. A follow-up commit after `a9e1ef8a` fixes Frieren's missing creature terms (below), so a review of `a9e1ef8a` is out of date.
 
 ### What changed
 
@@ -43,7 +43,7 @@ Character pages are dropped, including pages that are also in a listed category.
 | Darker Than Black           | 1     | 0       | 1        | 0     | 0    | 0         | Species 1                                                      | 411  |
 | Delicious in Dungeon        | 2     | 1       | 1        | 1     | 1    | 0         | Dishes 1; Locations 1; Monsters 1                              | 404  |
 | Fire Force                  | 7     | 3       | 0        | 2     | 0    | 8         | Locations 2; Techniques 8                                      | 800  |
-| Frieren                     | 6     | 1       | 0        | 6     | 1    | 0         | Items 1; Locations 6                                           | 357  |
+| Frieren                     | 11    | 1       | 5        | 6     | 1    | 0         | Ecology 5; Items 1; Locations 6                                | 399  |
 | Jujutsu Kaisen              | 2     | 0       | 0        | 1     | 1    | 0         | Cursed Tools 1; Locations 1                                    | 900  |
 | My Hero Academia Vigilantes | 2     | 0       | 0        | 0     | 0    | 2         | Vigilantes Original Quirks 2                                   | 425  |
 | My Hero Academia            | 11    | 0       | 0        | 2     | 2    | 7         | Equipment & Weapons 2; Locations 2; Quirks 7                   | 900  |
@@ -54,12 +54,32 @@ Character pages are dropped, including pages that are also in a listed category.
 | Trigun Stampede             | 2     | 0       | 0        | 0     | 2    | 0         | Vehicles 1; Weapons 1                                          | 300  |
 | Trigun (1998)               | 3     | 0       | 0        | 1     | 2    | 0         | Locations 1; Vehicles 1; Weapons 1                             | 459  |
 
+### Follow-up: Frieren had no creature terms
+
+**Cause, two parts.** The Frieren wiki files monsters under `Ecology`, which was not a listed category. Its `Demons` and `Species` categories and subcategories were walked, but hold character pages (dropped) and ordinary words (`Demon`, `Elf`). Some creatures also have no page: they are only rows in the list templates on the `Ecology` page.
+
+**Rule, for every mined show** (`tools/wiki_terms.py`):
+
+- `CREATURE_CATEGORIES`, one shared list, is read after each show's own categories.
+- A creature category holding a page of its own name has an overview page; the rows of the list templates on it are creatures too. Link markup, notes and any ": description" are stripped.
+- Shared wikis stay scoped: a Cyberpunk page needs an Edgerunners category (its `Animals` has none), and Vigilantes takes only its own pages.
+
+| Glossary             | Added by this fix                                                      | Removed |
+| -------------------- | ---------------------------------------------------------------------- | ------- |
+| Frieren              | 5: Geisel, Einsam, Stille, Spiegel (own page), Fresser (list row only) | 0       |
+| Each of the other 14 | 0                                                                      | 0       |
+
+- All page caches were deleted and re-mined from `0a34cc45`; the record differs from `a9e1ef8a` only by those 5.
+- Still dropped from Frieren's `Ecology`: ordinary words (Mimic, Gargoyle, Chaos Flower, Seed Rats, Blue-Moon Weed, the named dragons and trees), the generic noun Kraken, and two names over four words or with a slash. None was dropped for being a capitalised proper noun in a word list.
+- I did not open `.team/notes/names-nochange.md`, so whether the missed name is among the 5 is **unverified**: please compare. These are exact-only, so they help only through the repair prompt's name list, never by fuzzy correction.
+- Fire Force's singular `Demon` category is not in the shared list: it holds characters and doppelgängers.
+
 ### Checks
 
 - **Criterion 2, rewrite test:** `tests/test_glossary_additions.py::test_additions_change_nothing_across_the_wordlist` covers the new terms. With their `exact_only` marks stripped, `pytest tests/test_glossary_additions.py -k change_nothing` gave `13 failed, 2 passed` (the 2 are the glossaries with no new term). Restored afterwards.
-- **Red first:** `tests/test_wiki_terms.py` failed on the missing module; the generic-noun and excluded-page tests each failed on an earlier record.
-- **Suite:** `PYTEST_XDIST_AUTO_NUM_WORKERS=8 pytest` with the main checkout's `.venv`: `8699 passed, 2 skipped`.
-- **Gate:** `procoder check --paths-from` over the files changed since `0a34cc45`: `17 clean, 0 unformatted, 1 unchecked, 0 out of scope, 26 hygiene finding(s) (0 blocking)`. It exits 1 only for the unchecked Frieren JSON, which a prettier ignore glob excludes.
+- **Red first:** `tests/test_wiki_terms.py` failed on the missing module; the generic-noun and excluded-page tests each failed on an earlier record; the 3 creature-category, list-row and shared-wiki tests failed before the follow-up.
+- **Suite:** `PYTEST_XDIST_AUTO_NUM_WORKERS=8 pytest` with the main checkout's `.venv`: `8702 passed, 2 skipped`.
+- **Gate:** `procoder check --paths-from` over the files changed since `0a34cc45`: `17 clean, 0 unformatted, 1 unchecked, 0 out of scope, 30 hygiene finding(s) (0 blocking)`. It exits 1 only for the unchecked Frieren JSON, which a prettier ignore glob excludes.
 - **Sources:** the 13 fandom wikis only. No test episode, caption, miss list or anything under `.team/notes` was opened. Ordinary words were filtered with the repo's word files plus Debian `wamerican` 2020.12.07, downloaded to the scratchpad.
 - **Page review:** I read the page text of the shipped terms and dropped film-only, live-action, sequel-manga and other-series ones (`NOT_SPOKEN` in the tool, with the reason).
 

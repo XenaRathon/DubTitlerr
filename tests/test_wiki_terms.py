@@ -5,6 +5,7 @@ with the #353 one, so the whole-wordlist, loop-removal and prompt-size tests the
 
 import json
 import re
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -81,3 +82,57 @@ def test_every_term_records_a_non_character_wiki_category(name):
         assert source["kind"] in wiki_terms.KINDS, term
         assert source["category"] and not re.search("character", source["category"], re.I), term
         assert term == wiki_terms.term_of(source["title"]), term
+
+
+def _stub_wiki(monkeypatch, members, texts=None):
+    """A wiki holding only the categories in ``members`` ({category: [titles]}) and the page texts in ``texts``."""
+
+    def reply(url):
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).items()}
+        if q.get("list") == "categorymembers":
+            titles = members.get(q["cmtitle"].removeprefix("Category:"), []) if q["cmtype"] == "page" else []
+            return {"query": {"categorymembers": [{"ns": 0, "title": t} for t in titles]}}
+        if q.get("prop") == "revisions":
+            text = (texts or {}).get(q["titles"])
+            page = {"revisions": [{"slots": {"main": {"*": text}}}]} if text else {"missing": ""}
+            return {"query": {"pages": {"1": page}}}
+        pages = {}
+        for title in q["titles"].split("|"):
+            categories = [{"title": "Category:" + c} for c, titles in members.items() if title in titles]
+            pages[title] = {"title": title, "length": 50, "categories": categories}
+        return {"query": {"pages": pages}}
+
+    monkeypatch.setattr(wiki_terms.glossary_verify, "_http_json", reply)
+
+
+def test_creature_categories_are_read_for_a_show_that_does_not_list_them(monkeypatch):
+    _stub_wiki(monkeypatch, {"Locations": ["Somewhere"], "Ecology": ["Vorpling"]})
+    pages = wiki_terms.fetch_pages("https://x.fandom.com/api.php", {"place": ["Locations"]})
+    assert {p["title"]: (p["kind"], p["category"]) for p in pages} == {
+        "Somewhere": ("place", "Locations"),
+        "Vorpling": ("creature", "Ecology"),
+    }
+
+
+def test_the_rows_of_a_creature_overview_page_are_creatures_without_their_own_page(monkeypatch):
+    texts = {
+        "Ecology": "== Named ==\n{{Beasties}}\n{{Ref|ch=1}}\n",
+        "Template:Beasties": (
+            "{{Ecology\n|name = Grubnash: Mud Hog\n|d = x\n}}\n{{Ecology\n|name = [[Quillet|Quillet: Bird]]{{Note|n}}\n}}\n"
+        ),
+    }
+    _stub_wiki(monkeypatch, {"Ecology": ["Ecology"]}, texts)
+    pages = wiki_terms.fetch_pages("https://x.fandom.com/api.php", {})
+    assert sorted((p["title"], p["kind"], p["category"]) for p in pages) == [
+        ("Ecology", "creature", "Ecology"),
+        ("Grubnash", "creature", "Ecology"),
+        ("Quillet", "creature", "Ecology"),
+    ]
+
+
+def test_a_shared_wiki_gives_a_show_only_its_own_creatures():
+    animal = _page("Vorpling", "creature", categories=("Animals",))
+    ours = _page("Quillet", "creature", categories=("Animals", "Cyberpunk Edgerunners fauna"))
+    assert wiki_terms.in_show("Cyberpunk Edgerunners (2022) {tvdb-384541}.json", [animal, ours]) == [ours]
+    assert wiki_terms.in_show("My Hero Academia Vigilantes (2025) {tvdb-458058}.json", [animal]) == []
+    assert wiki_terms.in_show("My Hero Academia {tvdb-305074}.json", [animal]) == [animal]

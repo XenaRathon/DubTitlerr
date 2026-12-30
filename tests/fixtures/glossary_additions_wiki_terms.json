@@ -234,6 +234,31 @@
         "title": "Eiseberg",
         "category": "Locations",
         "kind": "place"
+      },
+      "Geisel": {
+        "title": "Geisel",
+        "category": "Ecology",
+        "kind": "creature"
+      },
+      "Einsam": {
+        "title": "Einsam",
+        "category": "Ecology",
+        "kind": "creature"
+      },
+      "Stille": {
+        "title": "Stille",
+        "category": "Ecology",
+        "kind": "creature"
+      },
+      "Spiegel": {
+        "title": "Spiegel",
+        "category": "Ecology",
+        "kind": "creature"
+      },
+      "Fresser": {
+        "title": "Fresser",
+        "category": "Ecology",
+        "kind": "creature"
       }
     },
     "phrases": {
