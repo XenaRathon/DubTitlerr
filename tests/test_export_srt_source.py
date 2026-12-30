@@ -316,7 +316,7 @@ def _subs(*events):
     return pysubs2.SSAFile.from_string(ass(*events), format_="ass")
 
 
-def test_uncovered_cues_are_those_anywhere_that_no_dialogue_or_song_covers():
+def test_uncovered_cues_are_those_anywhere_that_no_dialogue_covers():
     subs = _subs(
         (0.0, 2.0, "Dubtitles", "a"),
         (10.0, 20.0, "ED1-English", "la"),
@@ -325,7 +325,7 @@ def test_uncovered_cues_are_those_anywhere_that_no_dialogue_or_song_covers():
     )
     cues = [(0, 2000), (1500, 2500), (2000, 3000), (12000, 13000), (30000, 31000), (40000, 41000)]
 
-    assert es.uncovered_cues(subs, cues) == [(2000, 3000), (30000, 31000)]
+    assert es.uncovered_cues(subs, cues) == [(2000, 3000), (12000, 13000), (30000, 31000)]
 
 
 def test_a_few_milliseconds_of_a_neighbour_do_not_cover_a_cue():
@@ -358,14 +358,15 @@ def test_one_published_srt_cue_after_the_last_line_keeps_the_files(tmp_path, cap
     assert "published .srt" in capsys.readouterr().err
 
 
-def test_published_srt_cues_under_a_song_do_not_keep_the_files(tmp_path):
+def test_published_srt_cues_that_only_a_song_of_the_new_track_covers_keep_the_files(tmp_path):
     stem = _episode(tmp_path, _cards(4))
     lyrics = [(100.0, 102.0, "Dubtitles", "la"), (103.0, 105.0, "Dubtitles", "la la")]
     assert _export(tmp_path, stem, ass(*_lines(4), *lyrics)) is not None
+    before = _tree(tmp_path)
 
-    assert _export(tmp_path, stem, ass(*_lines(4), (100.0, 110.0, "ED1-English", "la la"))) is not None
+    assert _export(tmp_path, stem, ass(*_lines(4), (100.0, 110.0, "ED1-English", "la la"))) is None
 
-    assert "la la" not in _published(tmp_path).read_text()
+    assert _tree(tmp_path) == before
 
 
 def test_a_published_srt_that_cannot_be_read_is_kept_even_when_conf_agrees(tmp_path):
@@ -423,17 +424,6 @@ def test_a_track_missing_published_lines_replaces_nothing_even_when_conf_agrees(
     assert _tree(tmp_path) == before
 
 
-def test_a_dropped_line_between_contiguous_neighbours_is_noticed(tmp_path):
-    lines = [(i * 2.0, i * 2.0 + 2.0, "Dubtitles", f"line {i}") for i in range(10)]
-    stem = _episode(tmp_path, None)
-    assert _export(tmp_path, stem, ass(*lines)) is not None
-    before = _tree(tmp_path)
-    merged = lines[:4] + [(8.0, 12.0, "Dubtitles", "four and five")] + lines[6:]
-
-    assert _export(tmp_path, stem, ass(*merged)) is None
-    assert _tree(tmp_path) == before
-
-
 @pytest.mark.parametrize("gone", [2, 9], ids=["middle", "last"])
 def test_a_line_a_human_removed_does_not_keep_the_old_files(tmp_path, gone):
     stem = _episode(tmp_path, _cards(10))
@@ -479,3 +469,107 @@ def test_the_srt_has_no_blank_line_in_a_cue_and_is_in_time_order(tmp_path):
         (5.0, 8.0, "Third line"),
         (9.0, 9.0, "Backwards"),
     ]
+
+
+# --- the one predicate: every published cue is still there in time -----------------------------
+
+_SONG = (10.0, 1400.0, "ED1-English", "la")
+
+
+def _publish_complete(tmp_path, lines=40):
+    stem = _episode(tmp_path, _cards(lines))
+    assert _export(tmp_path, stem, ass(*_lines(lines))) is not None
+    return stem
+
+
+def _refused(tmp_path, stem, track):
+    before = _tree(tmp_path)
+    assert _export(tmp_path, stem, ass(*track)) is None
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("conf", [True, False], ids=["conf", "no conf"])
+def test_an_over_long_song_in_the_new_track_does_not_mask_missing_lines(tmp_path, conf):
+    stem = _publish_complete(tmp_path)
+    if not conf:
+        os.remove(stem + es.CONF_SUFFIX)
+
+    _refused(tmp_path, stem, [*_lines(4), _SONG])
+
+
+def test_an_over_long_song_already_published_does_not_mask_the_next_cut_track(tmp_path):
+    stem = _publish_complete(tmp_path)
+    assert _export(tmp_path, stem, ass(*_lines(40), _SONG)) is not None
+
+    _refused(tmp_path, stem, [*_lines(4), _SONG])
+
+
+def test_a_lost_line_is_noticed_when_the_line_count_and_end_are_preserved(tmp_path):
+    stem = _publish_complete(tmp_path)
+    track = _lines(40)
+    track[10:12] = [(31.9, 34.0, "Dubtitles", "line 11")]
+    track[5:6] = [(15.0, 16.0, "Dubtitles", "line"), (16.0, 17.0, "Dubtitles", "5")]
+    assert len(track) == 40
+
+    _refused(tmp_path, stem, track)
+
+
+@pytest.mark.parametrize(
+    "events, covered",
+    [
+        ([(0.0, 1.0)], True),
+        ([(0.0, 0.99)], False),
+        ([(0.0, 0.5), (1.5, 2.0)], True),
+        ([(0.0, 0.5), (1.6, 2.0)], False),
+        ([(0.0, 0.6), (0.0, 0.6)], False),
+    ],
+    ids=["half", "just under half", "two halves", "two short parts", "overlapping events count once"],
+)
+def test_a_cue_needs_half_its_duration_under_the_union_of_the_dialogue(events, covered):
+    subs = _subs(*[(s, e, "Dubtitles", "x") for s, e in events])
+
+    assert (es.uncovered_cues(subs, [(0, 2000)]) == []) is covered
+
+
+@pytest.mark.parametrize("text", ["line", "corrected line"], ids=["unchanged", "text corrected"])
+def test_a_re_export_of_the_same_timing_is_accepted(tmp_path, text):
+    stem = _publish_complete(tmp_path)
+
+    assert _export(tmp_path, stem, ass(*[(s, e, st, t.replace("line", text)) for s, e, st, t in _lines(40)])) is not None
+
+    assert f"\n{text} 39\n" in _published(tmp_path).read_text()
+
+
+def test_a_published_ass_with_no_recognised_dialogue_is_not_replaced(tmp_path):
+    stem = _publish_complete(tmp_path, 4)
+    _only(tmp_path, ".ass.xz")
+    signs = ass(*[(s, e, "Signs", t) for s, e, _style, t in _lines(20)])
+    _published(tmp_path, ".ass.xz").write_bytes(es.compress_ass(signs.encode()))
+
+    _refused(tmp_path, stem, _lines(4))
+
+
+@pytest.mark.parametrize("published_song", [True, False], ids=["song published", "first publish"])
+def test_conf_cards_sung_over_a_song_do_not_refuse(tmp_path, published_song):
+    stem = _episode(tmp_path, _cards(4) + _cards(20, start=100.0))
+    track = ass(*_lines(4), (100.0, 170.0, "ED1-English", "la la"))
+    if published_song:
+        assert _export(tmp_path, stem, track) is not None
+
+    assert _export(tmp_path, stem, track) is not None
+
+
+def test_conf_cards_under_a_song_only_the_new_track_has_refuse_a_replacement(tmp_path):
+    stem = _publish_complete(tmp_path, 4)
+    with open(stem + es.CONF_SUFFIX, "w", encoding="utf-8") as f:
+        json.dump(_cards(4) + _cards(20, start=100.0), f)
+
+    _refused(tmp_path, stem, [*_lines(4), (100.0, 170.0, "ED1-English", "la la")])
+
+
+def test_a_track_with_a_backwards_line_covers_its_own_published_cue(tmp_path):
+    stem = _episode(tmp_path, None)
+    track = ass(*_lines(3), (9.0, 8.5, "Dubtitles", "Backwards"))
+    assert _export(tmp_path, stem, track) is not None
+
+    assert _export(tmp_path, stem, track) is not None

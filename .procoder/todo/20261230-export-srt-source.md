@@ -92,10 +92,38 @@ Effects for the lead:
 - A removal is excused only when it still matches its conf.json card; after a re-transcription it may not, and the episode is kept back.
 - `uncovered_cues` now returns missing cues from the whole timeline, not only after the last line. coder4's `tools/derive_published_srt.py` needs to expect this.
 
+### Fixes after the reviewer's 8ac3208 REJECT (R1, R2)
+
+Done: one coverage rule now decides whether a published file may be replaced (`d549d1d5` and the commit after it, not pushed). It supersedes the earlier statements above about song exemptions, the line-count and end-time checks, the 50 ms overlap and the "10 of 1785" count.
+
+- `uncovered_cues(subs, cues)` (same signature, for the repair tool): a published cue is held only when the union of the new track's dialogue covers at least half of the cue's own duration. It has no song or sign exemption.
+- Every published file (`.srt`, `.ass.xz`, `.ass`) is compared with it. A published file that cannot be read or has no dialogue refuses. Lines a reviewer removed are still excused.
+- Deleted: `_covers`, `MIN_COVER_MS`, `SAME_END_MS`, the line-count and end-time checks, and the candidate's song exemption in the published comparison.
+- `changelog.d/export-srt-from-track.md` and `tests/test_export_srt_source.py` follow.
+
+Evidence:
+
+- TDD (verified): 11 tests failed before `d549d1d5`, among them R1 with and without conf.json, R2, and the over-long song published first and then a cut track. Unchanged and text-corrected re-exports are accepted; one more test, for a track with a backwards line re-exported unchanged, failed before its fix.
+- Suite (verified): `python -m pytest -n auto` with 8 workers, using `../DubTitlerr-b475/.venv` (this checkout has none): 8809 passed, 2 skipped.
+- Gate (verified): `procoder check --paths-from` on the three changed files and this task file: 0 blocking.
+- Published set (verified, read-only, ab67fdc, real functions): 40 of 1785 pairs would be kept back on re-export of the same `.ass`, and 1 has no dialogue.
+
+Escalation (a user or lead decision):
+
+- 30 of those 40 are kept back only because the published `.srt` has cues under songs that its `.ass` does not carry as dialogue (measured in a side script: with published song spans excused, 10 remain). They are Sword Art Online S01E01-E14 and E25, One Pace S17E03-E06, S27E01-E06 and S36E29-E32, and JoJo S01E14. They stay frozen, later text corrections included: the exporter refuses them, and the repair tool skips them too. The decision: may those sung `.srt` cues be dropped? Excusing them inside the rule would let an over-long published song mask the next cut track.
+- The one episode whose published `.ass.xz` has no dialogue now refuses even a healthy replacement, so it needs a manual repair.
+
+Judgement calls for the lead:
+
+- The conf.json check still needs to know which cards are sung. It takes this from the published `.ass`; on a first publish, when nothing is published, it takes it from the new track. So a first publish with an over-long song event can still publish a cut track, but cannot overwrite anything.
+- Removed test `test_a_dropped_line_between_contiguous_neighbours_is_noticed`: under the half-coverage rule, a neighbouring line stretched over a lost line's time passes. Time coverage cannot tell it from a legitimate merge.
+- coder4's `tools/derive_published_srt.py` (outside `Owns:`) imports `uncovered_cues`, so it will now skip episodes whose `.srt` has sung cues.
+
 ## Review
 
 e1e2ea0 reviewer @ dubtitlerr-reviewer: REJECT, verdict file reviews/20261230-export-srt-source/reviewer-e1e2ea0.json
 criteria 2/3 met; not met: 2 (Refused on a readable, well-populated conf.json (test_a_track_ending_far_before_conf_leaves_the_published_files_untouched passes), but a cut-short track still overwrites complete published files when conf.json is unreadable or its cards have blank text (finding F1).)
+
 1. [F1] `tools/export_subtitles.py:1058` — blocker: A cut-short track overwrites complete published files whenever _cards_after_track_end returns None (lines 387-389, 1058-1059) or skips the trailing cards (line 395). Failure scenario, reproduced via export_episode in mux mode with plan fingerprint change: first publish a 20-line track; then replace conf.json with truncated JSON ('{"cards": [{"start": 0') or a valid 20-item JSON list whose cards have text: "" (or missing text / end <= start), and re-export a track with only the first 4 dialogue lines ending at 11s. Both calls return an entry and overwrite the published .srt (now 4 cues, ending at 00:00:11,000) and .ass.xz, printing only 'no conf.json cards; completeness not checked' (or nothing) for the blank-text case. Unreadable-but-present conf.json should fail closed rather than skip the check, and timed cards with blank text should still count toward trailing cards.
 2. [F2] `tools/export_subtitles.py:375` — should-fix: _dialogue_events and _published_cards (line 753) disagree on which .ass events are dialogue. When 'Dubtitles' is declared in [V4+ Styles] (as in tests/ass_fixtures.py) but every event has style 'Default', _dialogue_events returns the Default events while _published_cards sets merged=True from 'DIALOGUE_STYLE in subs.styles' and filters them all out. Reproduced with ass((0.0, 1.0, 'Default', 'one'), (2.0, 3.0, 'Default', 'two')) (the input of test_a_track_whose_every_style_is_default_contributes_every_event): export_episode publishes a 2-cue .srt together with a .review.json containing 0 lines and _published_cards(ass, srt) == 0, so the checked-lines record and contribution line IDs built from the .ass do not match the published .srt. Share one dialogue-selection rule between _dialogue_events and _published_cards.
 
