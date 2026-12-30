@@ -47,6 +47,7 @@ import fcntl
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 import time
@@ -146,6 +147,11 @@ def locked(stem: str):
     fd = None
     try:
         fd = os.open(path_for(stem) + ".lock", os.O_CREAT | os.O_RDWR, SIDECAR_MODE)
+        # The umask masks os.open's mode, and another UID in the group needs to open this file for writing. Only its owner may
+        # change the mode; anyone else still takes the lock.
+        with contextlib.suppress(OSError):
+            if stat.S_IMODE(os.fstat(fd).st_mode) != SIDECAR_MODE:
+                os.fchmod(fd, SIDECAR_MODE)
         fcntl.flock(fd, fcntl.LOCK_EX)
     except OSError as e:
         lock = path_for(stem) + ".lock"

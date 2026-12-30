@@ -994,6 +994,43 @@ def delivered_sidecar_paths(stem: str, stamp: dict | None) -> list[str]:
     return [path]
 
 
+def vouched_path(path: str, stem: str, stamp: dict | None) -> bool:
+    """True when the stamp owns this exact file (media or OUTPUT_ROOT spelling), including recorded bytes if hashed."""
+    recorded = recorded_sidecar_path(stem, stamp)
+    if recorded is None:
+        return False
+    accepted = {os.path.abspath(recorded), os.path.abspath(out_path(recorded))}
+    if os.path.abspath(path) not in accepted:
+        return False
+    sha = stamp.get("sidecar_sha256") if isinstance(stamp, dict) else None
+    if isinstance(sha, str) and sha:
+        digest = hashlib.sha256()
+        try:
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    digest.update(chunk)
+        except OSError:
+            return False
+        return digest.hexdigest() == sha
+    matches = delivered_sidecar_paths(stem, stamp)
+    if matches:
+        if any(os.path.abspath(candidate) == os.path.abspath(path) for candidate in matches):
+            return True
+        try:
+            with open(path, "rb") as f:
+                candidate_bytes = f.read()
+            with open(matches[0], "rb") as f:
+                delivered_bytes = f.read()
+        except OSError:
+            return False
+        return candidate_bytes == delivered_bytes
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return stamp.get("sidecar_size") == st.st_size and stamp.get("sidecar_mtime") == st.st_mtime
+
+
 def remove_own_delivered_sidecar(stem: str, stamp: dict | None) -> list[str]:
     """Remove the delivered sidecar a stamp proves we shipped, before dropping the stamp to reopen the episode.
 
