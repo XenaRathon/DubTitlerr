@@ -39,10 +39,10 @@ def guard(orig, new, ref="", dur=DUR):
     "orig, new",
     [
         ("We must reach Adora before dawn.", "We must reach Adolla before dawn."),
-        ("That is Hinowa's old room over there.", "That is Hinawa's old room over there."),
-        ("That is Hinowa\u2019s old room over there.", "That is Hinawa's old room over there."),
+        ("That is Hinoa's old room over there.", "That is Hinawa's old room over there."),
+        ("That is Hinoa\u2019s old room over there.", "That is Hinawa's old room over there."),
         ("Adora, we must go back to Adora now.", "Adolla, we must go back to Adolla now."),
-        ("We lost Niko Robbin in the crowd.", "We lost Nico Robin in the crowd."),
+        ("We lost Niko Robn in the crowd.", "We lost Nico Robin in the crowd."),
     ],
 )
 def test_a_name_only_correction_is_admitted_on_an_over_cps_card(orig, new):
@@ -85,6 +85,18 @@ def test_no_other_change_gets_through_the_name_exception(orig, new, ref):
 )
 def test_these_are_not_name_only_fixes(orig, new):
     assert not card_fit.name_only_fix(orig, new, gl())
+
+
+def test_a_phrase_word_the_word_list_knows_is_still_part_of_the_name(monkeypatch):
+    """The production word list holds 'robin': in the listed 'Nico Robin' it is still the name."""
+    monkeypatch.setattr(glossary, "_WORDS", {"robin", "we", "lost", "in", "the", "crowd"})
+    assert guard("We lost Nico Robn in the crowd.", "We lost Nico Robin in the crowd.") is None
+
+
+def test_a_phrase_of_ordinary_words_is_not_a_name(monkeypatch):
+    monkeypatch.setattr(glossary, "_WORDS", {"devil", "fruit", "he", "ate", "the"})
+    g = glossary.load_dict({"phrases": ["Devil Fruit"]})
+    assert repair.rejecting_guard("He ate the Devil Frut.", "He ate the Devil Fruit.", "", DUR, g) == "fits_card"
 
 
 def test_the_exception_needs_a_card_that_was_already_over_the_limit():

@@ -46,12 +46,13 @@ def name_only_fix(orig, new, gloss):
     names, covered = set(), set()
     for entry in entries + phrases:
         parts = _split(entry)[0]
-        # A listed name counts even when it is also an English word; in a mined phrase only its other words do.
-        mine = {p.lower() for p in parts if entry in entries or not glossary.is_english(p)}
-        names |= mine
+        # A listed name counts even when it is also an English word. A mined phrase is a name when one of its words is not
+        # English, and then all of it is ('Robin' in 'Nico Robin'); 'Devil Fruit' is not.
+        own = {p.lower() for p in parts if entry in entries or not glossary.is_english(p)}
+        names |= own
         for at in range(len(fresh) - len(parts) + 1):
-            if parts and fresh[at : at + len(parts)] == parts:
-                covered.update(at + k for k, p in enumerate(parts) if p.lower() in mine)
+            if own and fresh[at : at + len(parts)] == parts:
+                covered.update(range(at, at + len(parts)))
     similarity = glossary.jellyfish.jaro_winkler_similarity
     return all(
         i in covered

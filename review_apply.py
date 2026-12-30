@@ -48,6 +48,7 @@ import argparse
 import contextlib
 import datetime
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -588,10 +589,21 @@ def queued_card_indices(cards: list, queue: list, episode: str | None = None) ->
     return queued
 
 
-def _show_glossary(stem: str):
+@functools.lru_cache(maxsize=1)
+def _show_glossary(stem: str, gloss_dir: str, _stamp: float):
     """The episode's show glossary, or None: what lets an accepted name-only fix fit as it did in repair (#452)."""
+    show = decisions.show_for(stem, gloss_dir)
+    return glossary.load(os.path.join(gloss_dir, show + ".json")) if show else None
+
+
+def _accept_glossary(stem: str, verdict):
+    """``fits_card``'s ``name_gloss`` for a ruling: read only for an `accept`, the one verdict that needs it."""
+    if verdict != "accept":
+        return None
     show = decisions.show_for(stem, decisions.GLOSSARY_DIR)
-    return glossary.load(os.path.join(decisions.GLOSSARY_DIR, show + ".json")) if show else None
+    if not show:
+        return None
+    return _show_glossary(stem, decisions.GLOSSARY_DIR, os.path.getmtime(os.path.join(decisions.GLOSSARY_DIR, show + ".json")))
 
 
 def episode_store(store: dict, stem: str) -> dict:
@@ -677,7 +689,6 @@ def plan_lines(
     unmatched_rulings = _unmatched_card_rulings(store, stem, rows)
     words_doc = None
     queued = unresolved.items(stem) if queue is None else queue
-    gloss = _show_glossary(stem)
     cards, unfittable, disk_expect = [], [], []
     for index, c in enumerate(rows):
         if index in removed_cards:
@@ -730,7 +741,7 @@ def plan_lines(
         fits = True
         if desired != orig:
             allow_over_cps = verdict in ("correct", "force") or verdict is None
-            ok = fits_card(desired, end - start, orig, allow_over_cps=allow_over_cps, name_gloss=gloss)
+            ok = fits_card(desired, end - start, orig, allow_over_cps=allow_over_cps, name_gloss=_accept_glossary(stem, verdict))
             if not ok:
                 if words_doc is None:
                     words_doc = read_words(stem)
@@ -893,7 +904,6 @@ def _apply_episode(stem: str, store: dict, apply: bool, root: str | None) -> dic
     # card_split's word-alignment path only; None on any episode with no usable sidecar,
     # which degrades every card to the proportional fallback, same as it always has.
     words_doc = read_words(stem)
-    gloss = _show_glossary(stem)
     queued = unresolved.items(stem)
     removals = decisions.removals_for(store, stem)
     removed_cards, unmatched_removals = decisions.match_removals_to_cards(removals, rows)
@@ -942,7 +952,9 @@ def _apply_episode(stem: str, store: dict, apply: bool, root: str | None) -> dic
             # the refusal. Here the ASR text simply stands and repair.py re-records the
             # refusal on its next pass -- UNLESS a legal split exists, in which case both
             # writers must agree it does.
-            if human and fits_card(human, end - start, orig, allow_over_cps=allow_over_cps, name_gloss=gloss):
+            if human and fits_card(
+                human, end - start, orig, allow_over_cps=allow_over_cps, name_gloss=_accept_glossary(stem, verdict)
+            ):
                 want = human
             elif human:
                 split = card_split.find_legal_split(
