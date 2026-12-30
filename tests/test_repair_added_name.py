@@ -88,3 +88,9 @@ def test_rewritten_neighbours_do_not_make_an_unlike_name_sound_right(orig, new):
 
 def test_a_full_name_heard_as_one_word_is_supported():
     assert not repair.adds_unheard_name("I met Nikorobin at the gate.", "I met Nico Robin at the gate.", "", gl())
+
+
+def test_a_shared_surname_does_not_let_one_full_name_become_another():
+    g = glossary.load_dict({"names": ["Luffy"], "phrases": ["Monkey D. Luffy", "Monkey D. Garp"]})
+    orig, new = "Monkey D. Luffy is waiting at the gate.", "Monkey D. Garp is waiting at the gate."
+    assert repair.rejecting_guard(orig, new, "He is waiting at the gate.", 8.0, g) == "added_name"

@@ -875,14 +875,14 @@ def _said_tokens(text):
     return out
 
 
-def _sounds_like(old, new, j, names):
-    """True when some run of the replaced words ``old`` sounds like the name ``new[j]``, alone or with the name words beside
-    it ('Nico Robin' for 'Nikorobin'). Other new words never join in: a shared one would make any name sound right. Without
-    jellyfish there is nothing to compare with, and a replacement is given the benefit of the doubt."""
+def _sounds_like(old, new, j, listed):
+    """True when some run of the replaced words ``old`` sounds like the name ``new[j]``, alone or as the whole listed name
+    it sits in ('Nico Robin' for 'Nikorobin'). Other new words never join in: a shared one would make any name sound right.
+    Without jellyfish there is nothing to compare with, and a replacement is given the benefit of the doubt."""
     if glossary.jellyfish is None:
         return True
     heard = {"".join(old[a:b]) for a in range(len(old)) for b in range(a + 1, len(old) + 1)}
-    said = {"".join(new[a:b]) for a in range(j + 1) for b in range(j + 1, len(new) + 1) if all(w in names for w in new[a:b])}
+    said = {new[j]} | {"".join(new[a:b]) for a in range(j + 1) for b in range(j + 1, len(new) + 1) if new[a:b] in listed}
     return any(glossary.jellyfish.jaro_winkler_similarity(h, s) >= PHONETIC_MIN for h in heard for s in said)
 
 
@@ -915,6 +915,7 @@ def adds_unheard_name(orig, new, ref, gloss):
         # A listed name counts even when it is also an English word; in a mined phrase only its other words do.
         names.update(low for _core, low in parts if entry in entries or not glossary.is_english(low))
 
+    listed = [[low for _core, low in _said_tokens(entry)] for entry in entries + phrases]
     before, after = _said_tokens(orig), _said_tokens(new)
     old, fresh = [low for _core, low in before], [low for _core, low in after]
     in_ref = {low for _core, low in _said_tokens(ref)}
@@ -925,14 +926,14 @@ def adds_unheard_name(orig, new, ref, gloss):
             core, name = after[j]
             if name not in names or name in old or (glossary.is_english(name) and not core[:1].isupper()):
                 continue
-            if _completes_a_name(j, old, fresh, phrases + entries):
-                continue
             replaced = old[i1:i2]
             if not replaced:
+                if _completes_a_name(j, old, fresh, phrases + entries):
+                    continue  # nothing was swapped out: the line's own name grew, which is the name-part guard's question
                 return True
             if name in in_ref:
                 continue
-            if any(w in names for w in replaced) or not _sounds_like(replaced, fresh[j1:j2], j - j1, names):
+            if any(w in names for w in replaced) or not _sounds_like(replaced, fresh[j1:j2], j - j1, listed):
                 return True
     return False
 
