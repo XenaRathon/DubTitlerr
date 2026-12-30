@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import lzma
 import os
+import re
 import subprocess
 import sys
 import unicodedata
@@ -34,6 +35,7 @@ MAX_BODY_BYTES = 1024 * 1024  # the intake's own cap
 MAX_PART_BYTES = 200  # a file name holds 255: this leaves room for the suffixes and the temporary names
 MAX_REASONS, MAX_REASON_CHARS = 50, 300
 BLOCKLIST = "blocklist.json"
+_GIT_SHORT_NAME = re.compile(r"git~\d", re.IGNORECASE)
 _SUFFIXES = (".ass.xz", ".ass", ".srt", review_record.REVIEW_SUFFIX)
 _ENVELOPE = {"schema", "kind", "app_version", "rights_text_version", "payload"}
 _GLOSSARY_FIELDS = {"rights_confirmed", "show_file", "glossary"}
@@ -100,7 +102,8 @@ def parse(body: bytes) -> tuple:
 
 
 def _part_is_safe(part: str) -> bool:
-    return not part.startswith(".") and len(part.encode("utf-8")) <= MAX_PART_BYTES
+    # git refuses the short Windows name of .git as a path, which would stop every run on this item.
+    return not part.startswith(".") and not _GIT_SHORT_NAME.match(part) and len(part.encode("utf-8")) <= MAX_PART_BYTES
 
 
 def episode_parts(key) -> list:
@@ -111,7 +114,7 @@ def episode_parts(key) -> list:
         raise Refused("bad_episode_key: not a safe show/season/episode key") from None
     parts = key.split("/")
     if not all(_part_is_safe(part) for part in parts):
-        raise Refused("bad_episode_key: a name starts with a dot or is too long")
+        raise Refused("bad_episode_key: a name starts with a dot, is reserved by git or is too long")
     return parts
 
 

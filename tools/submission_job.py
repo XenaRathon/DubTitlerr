@@ -1,0 +1,434 @@
+#!/usr/bin/env python3
+"""Check queued submissions and publish the ones that pass (#223, #224). Setup: docs/submission-job.md.
+
+Runs on the maintainer's own server, on a schedule. Without --publish it is a dry run: it reads the queue, says what
+it would do with the oldest item, and writes nothing to the intake, the repositories or its own state.
+
+Publishing one item: fetch, apply it to a temporary worktree of the fetched head, push a `contrib/<id>` branch, open
+a pull request, merge it, report to the intake, remove the text. The branch name is written down before anything is
+pushed, and every run first asks GitHub what became of it, so a run that dies anywhere neither loses an item nor
+publishes it twice. Anything that is not the sender's fault stops the run and leaves the item queued.
+
+Secrets are read from the environment by name and are never put in an argument, a log or a commit.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from common import write_json_atomic
+from tools import submission_content as content
+from tools import submission_remote as remote
+
+# Names, not values. Read through these so the settings scan does not list them: they belong to this job on the
+# maintainer's server, not to the app's settings page.
+JOB_KEY_ENV = "SUBMIT_JOB_KEY"
+GITHUB_TOKEN_ENV = "SUBMIT_GITHUB_TOKEN"
+DISCORD_TOKEN_ENV = "DISCORD_BOT_TOKEN"
+DISCORD_USER_ENV = "DISCORD_USER_ID"
+
+MAX_NEW_SHOWS = 3  # per network per day
+MAX_ATTEMPTS = 3
+DAY = 86400
+_GIT_TIMEOUT = 600
+
+
+class GitError(Exception):
+    """git failed; the message names the command, never its output."""
+
+
+class Busy(Exception):
+    """Another run holds the lock."""
+
+
+STOPS = (content.RepoError, remote.RemoteError, GitError, Busy, OSError)
+
+
+@dataclass(frozen=True)
+class Repo:
+    path: Path  # the maintainer's local clone; only its object store and refs are touched
+    slug: str  # owner/name on GitHub
+    branch: str
+
+
+@dataclass
+class Config:
+    intake: remote.Intake
+    forge: remote.GitHub | None
+    alert: remote.Discord | None
+    subs: Repo
+    glossaries: Repo
+    state_dir: Path
+    publish: bool = False
+    pause_file: Path | None = None
+
+
+def log(message: str) -> None:
+    print(f"submissions: {message}", flush=True)
+
+
+# --- git -----------------------------------------------------------------------------------
+
+
+def _git(cwd, *args) -> str:
+    # The helper reads the token from the environment when git asks, so it is in no argument and no config file.
+    helper = f'!f() {{ echo username=x-access-token; echo "password=${GITHUB_TOKEN_ENV}"; }}; f'
+    command = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false"]
+    command += ["-c", "user.name=dubtitlerr", "-c", "user.email=dubtitlerr@localhost"]
+    command += ["-c", "credential.helper=", "-c", f"credential.helper={helper}", *args]
+    try:
+        result = subprocess.run(
+            command,
+            cwd=cwd,
+            env=os.environ | {"GIT_TERMINAL_PROMPT": "0"},
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=_GIT_TIMEOUT,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GitError(f"git {args[0]}: {type(exc).__name__}") from exc
+    if result.returncode != 0:
+        raise GitError(f"git {args[0]} failed in {cwd}")
+    return result.stdout.strip()
+
+
+@contextlib.contextmanager
+def _worktree(repo: Repo):
+    """A temporary worktree of what the remote has now. The clone's own checkout is never touched."""
+    _git(repo.path, "fetch", "-q", "origin", f"refs/heads/{repo.branch}")
+    with tempfile.TemporaryDirectory(prefix="dubtitlerr-submit-") as tmp:
+        tree = Path(tmp) / "tree"
+        _git(repo.path, "worktree", "add", "-q", "--detach", str(tree), "FETCH_HEAD")
+        try:
+            yield tree
+        finally:
+            _git(repo.path, "worktree", "remove", "--force", str(tree))
+
+
+@contextlib.contextmanager
+def _throwaway_clone(repo: Repo):
+    """For a dry run: a copy outside the clone, so not even a ref in it changes."""
+    url = _git(repo.path, "remote", "get-url", "origin")
+    with tempfile.TemporaryDirectory(prefix="dubtitlerr-dry-run-") as tmp:
+        tree = Path(tmp) / "tree"
+        _git(tmp, "clone", "-q", "--depth=1", "--branch", repo.branch, url, str(tree))
+        yield tree
+
+
+def _remote_branches(repo: Repo, name: str) -> set:
+    listed = _git(repo.path, "ls-remote", "origin", f"refs/heads/{name}", f"refs/heads/{name}-*")
+    return {line.split("\trefs/heads/", 1)[1] for line in listed.splitlines() if "\trefs/heads/" in line}
+
+
+# --- state ---------------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def lock(path: Path):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Busy(f"another run holds {path}") from exc
+        yield
+
+
+class State:
+    """What a later run needs after this one dies: results not yet delivered, branch names, alerts already sent and
+    the new shows counted per network. Read and written only under the lock."""
+
+    def __init__(self, directory: Path):
+        self.path = Path(directory) / "state.json"
+        self.outbox, self.branches, self.alerted, self.new_shows = {}, {}, [], []
+        if not self.path.exists():
+            return
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            self.outbox, self.branches = dict(data["outbox"]), dict(data["branches"])
+            self.alerted, self.new_shows = list(data["alerted"]), list(data["new_shows"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise content.RepoError(f"{self.path} is damaged; look at it before running again: {exc}") from exc
+
+    def save(self) -> None:
+        data = {"outbox": self.outbox, "branches": self.branches, "alerted": self.alerted, "new_shows": self.new_shows}
+        write_json_atomic(str(self.path), data, mode=0o600)
+
+    def count_new_show(self, item_id: str, network: str, now: float) -> None:
+        """Refuse a network's fourth new show within a day. Counted once per item, however often it is retried."""
+        self.new_shows = [row for row in self.new_shows if row[2] > now - DAY]
+        if any(row[0] == item_id for row in self.new_shows):
+            return
+        if sum(row[1] == network for row in self.new_shows) >= MAX_NEW_SHOWS:
+            raise content.Refused(f"too_many_new_shows: at most {MAX_NEW_SHOWS} new shows a day from one network")
+        self.new_shows.append([item_id, network, now])
+        self.save()
+
+
+# --- publishing ----------------------------------------------------------------------------
+
+
+def _settle(cfg: Config, repo: Repo, state: State, name: str) -> str | None:
+    """What became of earlier attempts under `name`: the merged pull request's address, or None. An attempt that is
+    still open is closed, so that it is checked again against what is published now."""
+    for branch in sorted(set(state.branches.get(name, [])) | _remote_branches(repo, name)):
+        pr = cfg.forge.find_pr(repo.slug, branch)
+        if pr and not pr["merged"] and pr["open"]:
+            cfg.forge.close_pr(repo.slug, pr["number"])
+            pr = cfg.forge.find_pr(repo.slug, branch)
+            if pr is None or (pr["open"] and not pr["merged"]):
+                raise remote.RemoteError("an earlier pull request could not be closed")
+        if pr and pr["merged"]:
+            return pr["url"]
+    return None
+
+
+def _publish(cfg: Config, repo: Repo, state: State, name: str, apply) -> str | None:
+    """Apply a change to the remote's head and merge it; None when there was nothing to change."""
+    for _attempt in range(MAX_ATTEMPTS):
+        with _worktree(repo) as tree:
+            if not apply(tree).changed:
+                return None
+            taken = set(state.branches.get(name, [])) | _remote_branches(repo, name)
+            branch, number = name, 1
+            while branch in taken:
+                number += 1
+                branch = f"{name}-{number}"
+            state.branches.setdefault(name, []).append(branch)
+            state.save()
+            _git(tree, "add", "-A", "-f")
+            _git(tree, "commit", "-q", "-m", name)
+            sha = _git(tree, "rev-parse", "HEAD")
+            _git(tree, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+        pr = cfg.forge.create_pr(repo.slug, branch, repo.branch, name, "Checked and published by the submission job.")
+        try:
+            merged = cfg.forge.merge_pr(repo.slug, pr["number"], sha)
+        except remote.RemoteError:
+            after = cfg.forge.find_pr(repo.slug, branch)  # the merge may have worked and only its answer been lost
+            if not (after and after["merged"]):
+                raise
+            merged = True
+        if merged:
+            return pr["url"]
+        cfg.forge.close_pr(repo.slug, pr["number"])
+    raise remote.RemoteError(f"{name} could not be merged in {MAX_ATTEMPTS} attempts")
+
+
+def _deliver(cfg: Config, state: State, item_id: str) -> None:
+    """Send a stored result. Both calls can be repeated."""
+    result = state.outbox[item_id]
+    if not cfg.intake.result(item_id, result):
+        log(f"{item_id}: the intake already has another answer or no longer has the item")
+    if result["state"] == "published":
+        cfg.intake.delete_body(item_id)
+    del state.outbox[item_id]
+    state.branches.pop(f"contrib/{item_id}", None)
+    state.save()
+
+
+def _decide(cfg: Config, state: State, item: dict) -> dict:
+    """The intake result for one queued item, publishing it on the way when it passes."""
+    item_id, name = item["id"], f"contrib/{item['id']}"
+    kind = None
+    try:
+        kind, payload = content.parse(cfg.intake.body(item_id, content.MAX_BODY_BYTES + 1))
+        repo, apply_item = (cfg.subs, content.apply_lines) if kind == "lines" else (cfg.glossaries, content.apply_glossary)
+
+        def apply(tree):
+            change = apply_item(tree, payload)
+            if change.new_show:
+                state.count_new_show(item_id, item["ip_hash"], time.time())
+            for note in change.notes:
+                log(f"{item_id}: {note.split(':')[0]}")
+            return change
+
+        # Before any check: once merged, checking again would call a published item stale.
+        url = _settle(cfg, repo, state, name) or _publish(cfg, repo, state, name, apply)
+    except content.Refused as exc:
+        return {"state": "refused", "reasons": exc.reasons} | ({"kind": kind} if kind else {})
+    return {"state": "published", "pr_url": url, "kind": kind}
+
+
+def _process(cfg: Config, state: State) -> None:
+    done = set()
+    while item := cfg.intake.next():
+        item_id = item["id"]
+        if item_id in done:
+            raise remote.RemoteError("the intake handed out an item that already has its result")
+        done.add(item_id)
+        result = _decide(cfg, state, item)
+        codes = ", ".join(reason.split(":")[0] for reason in result.get("reasons", []))
+        log(f"{item_id}: {result['state']}{f' ({codes})' if codes else ''}")
+        state.outbox[item_id] = result
+        state.save()
+        _deliver(cfg, state, item_id)
+
+
+# --- takedowns -----------------------------------------------------------------------------
+
+
+def _alert_takedowns(cfg: Config, state: State) -> bool:
+    """Tell the maintainer about every new takedown request. Nothing is removed by itself. False when one failed."""
+    try:
+        for takedown in cfg.intake.takedowns("open"):
+            item_id = takedown["id"]
+            if item_id not in state.alerted:
+                what = json.dumps({name: str(takedown.get(name, ""))[:300] for name in ("show", "episode", "reason")})
+                cfg.alert.send(f"DubTitlerr takedown request {item_id}\n{what}", item_id)
+                state.alerted.append(item_id)
+                state.save()
+            cfg.intake.mark_takedown(item_id, "notified")
+            state.alerted.remove(item_id)
+            state.save()
+    except remote.RemoteError as exc:
+        log(f"takedown alerts failed: {exc}")
+        return False
+    return True
+
+
+def remove(cfg: Config, key: str, takedown_id: str | None = None) -> int:
+    """The maintainer's takedown of one episode."""
+    try:
+        if not cfg.publish:
+            with _throwaway_clone(cfg.subs) as tree:
+                content.apply_takedown(tree, key)
+                _git(tree, "add", "-A", "-f")
+                log(f"DRY RUN: would commit\n{_git(tree, 'status', '--short') or 'nothing'}")
+            return 0
+        with lock(cfg.state_dir / "job.lock"):
+            state = State(cfg.state_dir)
+            name = f"contrib/takedown-{hashlib.sha256(key.encode('utf-8')).hexdigest()[:24]}"
+            url = _publish(cfg, cfg.subs, state, name, lambda tree: content.apply_takedown(tree, key))
+            state.branches.pop(name, None)
+            state.save()
+            log(f"removed by {url}" if url else "it is already removed and blocked")
+            if takedown_id:
+                cfg.intake.mark_takedown(takedown_id, "closed")
+    except (content.Refused, *STOPS) as exc:
+        log(f"not removed: {exc}")
+        return 1
+    return 0
+
+
+def list_takedowns(cfg: Config) -> int:
+    """Open and notified requests with their contact details, on the maintainer's screen only."""
+    try:
+        for state in ("open", "notified"):
+            for takedown in cfg.intake.takedowns(state):
+                print(json.dumps(takedown))  # JSON keeps a sender's control characters out of the terminal
+    except remote.RemoteError as exc:
+        log(str(exc))
+        return 1
+    return 0
+
+
+# --- the run -------------------------------------------------------------------------------
+
+
+def _dry_run(cfg: Config) -> None:
+    log(f"DRY RUN: {len(cfg.intake.takedowns('open'))} takedown request(s) would be alerted")
+    item = cfg.intake.next()
+    if item is None:
+        log("DRY RUN: the queue is empty")
+        return
+    try:
+        kind, payload = content.parse(cfg.intake.body(item["id"], content.MAX_BODY_BYTES + 1))
+        repo, apply_item = (cfg.subs, content.apply_lines) if kind == "lines" else (cfg.glossaries, content.apply_glossary)
+        with _throwaway_clone(repo) as tree:
+            apply_item(tree, payload)
+    except content.Refused as exc:
+        log(f"DRY RUN: {item['id']} would be refused ({', '.join(r.split(':')[0] for r in exc.reasons)})")
+        return
+    log(f"DRY RUN: {item['id']} would be published to {repo.slug}")
+
+
+def run(cfg: Config) -> int:
+    """One pass over the takedowns and the queue. 0 when everything was handled, 1 when something stopped it."""
+    if cfg.pause_file and os.path.lexists(cfg.pause_file):
+        log(f"paused: {cfg.pause_file} exists")
+        return 0
+    try:
+        if not cfg.publish:
+            _dry_run(cfg)
+            return 0
+        with lock(cfg.state_dir / "job.lock"):
+            state = State(cfg.state_dir)
+            for item_id in list(state.outbox):
+                _deliver(cfg, state, item_id)
+            alerted = _alert_takedowns(cfg, state)
+            _process(cfg, state)
+    except STOPS as exc:
+        log(f"stopped: {exc}")
+        return 1
+    return 0 if alerted else 1
+
+
+def _arguments(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("command", nargs="?", choices=("run", "takedowns", "remove"), default="run")
+    parser.add_argument("--intake-url", required=True)
+    parser.add_argument("--subs-repo", required=True, type=Path, help="local clone of the shared subtitle repository")
+    parser.add_argument("--glossary-repo", required=True, type=Path, help="local clone of the shared glossary repository")
+    parser.add_argument("--subs-slug", default="XenaRathon/DubTitlerr-subtitles")
+    parser.add_argument("--glossary-slug", default="XenaRathon/DubTitlerr-glossaries")
+    parser.add_argument("--subs-branch", default="master")
+    parser.add_argument("--glossary-branch", default="master")
+    parser.add_argument("--state-dir", required=True, type=Path)
+    parser.add_argument("--pause-file", type=Path, help="nothing runs while this file exists")
+    parser.add_argument("--publish", action="store_true", help="really publish; without it nothing is written")
+    parser.add_argument("--key", help="remove: show/season/episode")
+    parser.add_argument("--takedown-id", help="remove: the request to close")
+    args = parser.parse_args(argv)
+    if args.command == "remove" and not args.key:
+        parser.error("remove needs --key")
+    return args
+
+
+def main(argv=None) -> int:
+    args = _arguments(argv)
+    publishing = args.publish and args.command != "takedowns"
+    needed = [JOB_KEY_ENV] + ([GITHUB_TOKEN_ENV, DISCORD_TOKEN_ENV, DISCORD_USER_ENV] if publishing else [])
+    missing = [name for name in needed if not os.environ.get(name)]
+    if missing:
+        print(f"submissions: not set in the environment: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    try:
+        intake = remote.Intake(args.intake_url, os.environ.get(JOB_KEY_ENV))
+    except ValueError as exc:
+        print(f"submissions: --intake-url: {exc}", file=sys.stderr)
+        return 2
+    cfg = Config(
+        intake=intake,
+        forge=remote.GitHub(os.environ.get(GITHUB_TOKEN_ENV)) if publishing else None,
+        alert=remote.Discord(os.environ.get(DISCORD_TOKEN_ENV), os.environ.get(DISCORD_USER_ENV)) if publishing else None,
+        subs=Repo(args.subs_repo.resolve(), args.subs_slug, args.subs_branch),
+        glossaries=Repo(args.glossary_repo.resolve(), args.glossary_slug, args.glossary_branch),
+        state_dir=args.state_dir,
+        publish=args.publish,
+        pause_file=args.pause_file,
+    )
+    if args.command == "takedowns":
+        return list_takedowns(cfg)
+    if args.command == "remove":
+        return remove(cfg, args.key, args.takedown_id)
+    return run(cfg)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

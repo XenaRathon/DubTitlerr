@@ -156,6 +156,8 @@ def test_refused_by_a_check_writes_nothing(repo):
         "show/Season 01/..",
         "show\\Season 01\\x",
         ".git/hooks/post-checkout",
+        "git~1/Season 01/x",
+        "show/GIT~1/x",
         "show/.git/x",
         "show/Season 01/.hidden",
         f"show/Season 01/{'é' * 150}",
