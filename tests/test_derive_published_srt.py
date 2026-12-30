@@ -140,14 +140,38 @@ def test_an_incomplete_ass_leaves_both_files_untouched_and_is_reported(tmp_path,
     assert f"{outcome}: {SHOW}/{SEASON}/{TITLE}" in out
 
 
-@pytest.mark.parametrize("missing, outcome", [(5, "rebuilt"), (6, "truncated")])
-def test_more_than_a_handful_of_cues_without_dialogue_means_truncated(tmp_path, capsys, missing, outcome):
+@pytest.mark.parametrize("missing", [1, 2, 3, 4, 5, 6])
+def test_an_ass_that_stops_even_one_cue_early_never_shortens_the_srt(tmp_path, capsys, missing):
     cues = _cues(20)
     _publish(tmp_path, _ass([_dub(s, e, t) for s, e, t in cues[:-missing]]), _srt(cues))
+    before = _tree(tmp_path)
+
+    assert derive.main(["--repo", str(tmp_path), "--apply"]) == 0
+
+    assert _tree(tmp_path) == before
+    assert f"truncated: {SHOW}/{SEASON}/{TITLE}" in capsys.readouterr().out
+
+
+def test_a_spoken_cue_after_a_song_still_counts_as_cut_short(tmp_path, capsys):
+    cues = _cues(20)
+    events = [_dub(s, e, t) for s, e, t in cues[:10]]
+    events.append(_dub(cues[10][0], cues[-2][1], "sung", style="ED1-English"))
+    _publish(tmp_path, _ass(events), _srt(cues))
+    before = _tree(tmp_path)
 
     derive.main(["--repo", str(tmp_path), "--apply"])
 
-    assert f"{outcome}=1" in capsys.readouterr().out
+    assert _tree(tmp_path) == before
+    assert "truncated=1" in capsys.readouterr().out
+
+
+def test_a_single_dropped_cue_before_the_last_dialogue_line_is_not_truncation(tmp_path, capsys):
+    cues = _cues(20)
+    _publish(tmp_path, _ass([_dub(s, e, t) for i, (s, e, t) in enumerate(cues) if i != 10]), _srt(cues))
+
+    derive.main(["--repo", str(tmp_path), "--apply"])
+
+    assert "rebuilt=1" in capsys.readouterr().out
 
 
 def test_cues_inside_a_song_span_do_not_count_as_truncation(tmp_path):
@@ -261,3 +285,46 @@ def test_reads_an_ass_whose_long_header_defeats_format_detection(tmp_path):
 
 def test_a_directory_without_manifests_is_an_error(tmp_path):
     assert derive.main(["--repo", str(tmp_path)]) == 1
+
+
+@pytest.mark.parametrize("boundary", [10003, 10005, 10006, 10009])
+def test_a_last_cue_abutting_the_previous_line_is_not_hidden_by_centisecond_rounding(tmp_path, capsys, boundary):
+    cues = [(0, boundary, "Line 0"), (boundary, 12000, "Line 1")]
+    _publish(tmp_path, _ass([_dub(0, boundary, "Line 0")]), _srt(cues))
+    before = _tree(tmp_path)
+
+    derive.main(["--repo", str(tmp_path), "--apply"])
+
+    assert _tree(tmp_path) == before
+    assert "truncated=1" in capsys.readouterr().out
+
+
+def test_cues_dropped_from_the_middle_are_named(tmp_path, capsys):
+    cues = _cues(20)
+    _publish(tmp_path, _ass([_dub(s, e, t) for i, (s, e, t) in enumerate(cues) if i not in (10, 11)]), _srt(cues))
+
+    derive.main(["--repo", str(tmp_path), "--apply"])
+
+    note = f"note: {SHOW}/{SEASON}/{TITLE}: 2 .srt cues have no dialogue or song in the .ass"
+    assert note in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("srt_text", ["", "not a subtitle file"])
+def test_an_srt_with_no_readable_cues_cannot_vouch_for_the_ass(tmp_path, capsys, srt_text):
+    _publish(tmp_path, _ass(REPAIRED), srt_text)
+    before = _tree(tmp_path)
+
+    assert derive.main(["--repo", str(tmp_path), "--apply"]) == 1
+
+    assert _tree(tmp_path) == before
+    assert "unparseable=1" in capsys.readouterr().out
+
+
+def test_the_rebuilt_srt_is_the_one_the_exporter_would_publish(tmp_path):
+    ass = _ass(REPAIRED)
+    srt = _publish(tmp_path, ass, PRE_REPAIR)
+
+    derive.main(["--repo", str(tmp_path), "--apply"])
+
+    subs = pysubs2.SSAFile.from_string(ass, format_="ass")
+    assert srt.read_text() == ex._srt_from_events(ex._dialogue_events(subs))
