@@ -80,13 +80,14 @@ This replaces the phrase list, the after-the-last-line rule for published files 
 
 Evidence:
 
-- TDD (verified): 27 new cases failed before the change, among them real MKVs damaged the three ways the critic used (junk tail, zero hole, 0xff overwrite).
+- TDD (verified): 25 new cases failed before the change, among them real MKVs with the critic's three kinds of damage (junk tail, zero hole of 1024 bytes where the critic used 4096, 0xff overwrite).
 - Suite (verified): `pytest` exit 0, 8794 passed, 2 skipped. `procoder check` on the changed files: 0 blocking.
-- Published set (verified, read-only, `DubTitlerr-subtitles` at ab67fdc): the new rule run on each `.ass.xz` against its `.srt` holds back 10 of 1785 episodes (all with 10 or more cues missing) and finds 1 more with no dialogue; these are the known truncated ones.
+- Published set (verified, read-only, `DubTitlerr-subtitles` at ab67fdc): the new rule run on each `.ass.xz` against its `.srt` holds back 10 of 1785 episodes (all with 10 or more cues missing) and finds 1 more with no dialogue; these are the known truncated ones. These are pairs that were published together, so this shows the rule finds truncation without flagging healthy pairs. How often it would hold back a legitimate rebuild is not measured.
 - Healthy videos (verified): `extract_ass` returned True with no error output on the Dubtitles track of 19 library videos from 19 folders.
 
 Effects for the lead:
 
+- A published `.ass.xz` or `.ass` that cannot be read now blocks replacement even when conf.json is good; before, it was overwritten. Three older tests used junk bytes as published files, and their fixtures now hold real `.ass` content.
 - A rebuild that merges or re-splits lines, or re-transcribes into fewer lines, is now kept back and reported, and stays so until the published files are dealt with by hand.
 - A removal is excused only when it still matches its conf.json card; after a re-transcription it may not, and the episode is kept back.
 - `uncovered_cues` now returns missing cues from the whole timeline, not only after the last line. coder4's `tools/derive_published_srt.py` needs to expect this.
