@@ -1218,6 +1218,8 @@ def _write_json(path: str, obj) -> None:
     Japanese names, can raise mid-write under a locale-derived encoding -- either way the
     curated glossary is gone. The tmp+replace dance means a failed write leaves the
     original untouched; explicit encoding='utf-8' removes the locale dependency."""
+    if isinstance(obj, dict):
+        glossary.clean_exact_only(obj)
     tmp = path + ".tmp"
     try:
         mode = os.stat(path).st_mode & 0o777

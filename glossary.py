@@ -12,6 +12,9 @@ mis-capitalized ordinary words like pirates->Pirate, along->Arlong):
 Recall for far mishears (spondum->Spandam) comes from curated hard_fixes; the rest is
 left to the C3 LLM repair stage. ``name_suspect`` flags lines the LLM should look at.
 
+A name listed in a glossary's ``exact_only`` is known and protected, but is never a fuzzy
+or phonetic target: a bulk-added name list otherwise rewrites ordinary dialogue (#353).
+
 Pure stdlib + a wordlist file — unit-testable without CUDA/LLM. See
 specs/c1-glossary-precision/spec.md.  Built with help of Claude (Anthropic).
 """
@@ -144,8 +147,25 @@ def is_english(token: str) -> bool:
     return token.lower() in _load_words()
 
 
+def exact_only_names(value, show: str = "") -> list[str]:
+    """The string entries of an ``exact_only`` value. Absent or null is empty; anything else that is not a list of
+    strings is reported, because a mark that is silently dropped turns fuzzy rewriting back on."""
+    if value is None:
+        return []
+    kept = [n for n in value if isinstance(n, str)] if isinstance(value, list) else []
+    if not isinstance(value, list) or len(kept) != len(value):
+        print(f"glossary {show!r}: exact_only must be a list of strings, ignoring the rest of {value!r:.200}", flush=True)
+    return kept
+
+
+def clean_exact_only(doc: dict) -> None:
+    """Call before writing a glossary: leaves ``exact_only`` a list of strings, and an absent one absent."""
+    if doc.get("exact_only") is not None:
+        doc["exact_only"] = exact_only_names(doc["exact_only"], doc.get("show", ""))
+
+
 def load_dict(cfg: dict) -> dict:
-    """Normalize a raw glossary dict into {names, phrases, token_fixes, phrase_fixes,
+    """Normalize a raw glossary dict into {names, phrases, exact_only, token_fixes, phrase_fixes,
     initial_prompt, show}: split hard_fixes into phrase (has space) vs token maps."""
     token_fixes, phrase_fixes = {}, {}
     for k, v in (cfg.get("hard_fixes") or {}).items():
@@ -155,6 +175,7 @@ def load_dict(cfg: dict) -> dict:
         "show": cfg.get("show", ""),
         "names": list(cfg.get("names") or []),
         "phrases": list(cfg.get("phrases") or []),
+        "exact_only": exact_only_names(cfg.get("exact_only"), cfg.get("show", "")),
         "token_fixes": token_fixes,
         "phrase_fixes": phrase_fixes,
         "initial_prompt": cfg.get("initial_prompt") or "",
@@ -396,7 +417,13 @@ def _phonetic_match(token: str, names: list[str]) -> str | None:
     return None
 
 
-def _fix_token(tok: str, names: list[str], token_fixes: dict) -> tuple[str, int]:
+def _near_targets(names: list[str], gloss: dict) -> list[str]:
+    """The names the fuzzy and phonetic tiers may correct towards: all but the ``exact_only`` ones."""
+    exact = {n.lower() for n in gloss.get("exact_only") or ()}
+    return [n for n in names if n.lower() not in exact]
+
+
+def _fix_token(tok: str, names: list[str], near: list[str], token_fixes: dict) -> tuple[str, int]:
     m = _TOKEN_RE.match(tok)
     if m:
         pre, core, post = m.groups()
@@ -416,10 +443,10 @@ def _fix_token(tok: str, names: list[str], token_fixes: dict) -> tuple[str, int]
         return tok, 0
     if len(core) < MIN_FUZZY_LEN or "'" in core or is_english(low):
         return tok, 0
-    cand = difflib.get_close_matches(core.title(), names, n=1, cutoff=fuzzy_cutoff(len(core)))
+    cand = difflib.get_close_matches(core.title(), near, n=1, cutoff=fuzzy_cutoff(len(core)))
     if cand and cand[0].lower() != low and not _one_indel(low, cand[0].lower()):
         return pre + cand[0] + post, 1
-    phon = _phonetic_match(low, names)
+    phon = _phonetic_match(low, near)
     if phon and phon.lower() != low and not _one_indel(low, phon.lower()):
         # Same one-char-indel exclusion as the fuzzy tier just above: a one-char
         # insert/delete mishear (e.g. "spandm"/"Spandam") also Metaphones identically,
@@ -456,8 +483,9 @@ def correct(text: str, gloss: dict) -> tuple[str, int]:
         text, c = re.compile(r"\b" + re.escape(key) + r"\b", re.I).subn(lambda _m, v=phrase_fixes[key]: v, text)
         n += c
     out = []
+    near = _near_targets(names, gloss)
     for tok in text.split():
-        new, ch = _fix_token(tok, names, token_fixes)
+        new, ch = _fix_token(tok, names, near, token_fixes)
         out.append(new)
         n += ch
     return " ".join(out), n
@@ -483,6 +511,7 @@ def name_suspect(text: str, gloss: dict) -> bool:
     exact) or an unknown capitalized proper-noun-like token — a candidate for LLM repair."""
     names = gloss["names"]
     names_lower = {n.lower() for n in names}
+    near = _near_targets(names, gloss)
     for tok in text.split():
         m = _TOKEN_RE.match(tok)
         if not m:
@@ -495,6 +524,6 @@ def name_suspect(text: str, gloss: dict) -> bool:
             continue
         if core[0].isupper():  # unknown proper noun
             return True
-        if names and difflib.get_close_matches(core.title(), names, n=1, cutoff=0.78):
+        if near and difflib.get_close_matches(core.title(), near, n=1, cutoff=0.78):
             return True  # lowercase near-name mishear
     return False
