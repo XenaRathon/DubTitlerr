@@ -27,6 +27,7 @@ import fcntl
 import hashlib
 import json
 import os
+import stat
 import sys
 import tempfile
 import time
@@ -1233,7 +1234,13 @@ def locked(show: str, dir: str = DECISIONS_DIR):
     fd = None
     try:
         os.makedirs(dir, exist_ok=True)
-        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o644)
+        # A second UID in the group opens this file for writing: as wide as SIDECAR_MODE, never wider than the directory.
+        mode = (SIDECAR_MODE & stat.S_IMODE(os.stat(dir).st_mode)) | 0o600
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR, mode)
+        with contextlib.suppress(OSError):  # only the owner may chmod; anyone else still takes the lock
+            have = stat.S_IMODE(os.fstat(fd).st_mode)
+            if have & mode != mode:
+                os.fchmod(fd, have | mode)  # the umask masks os.open's mode, and older locks are 0644
         fcntl.flock(fd, fcntl.LOCK_EX)
     except OSError as e:
         if fd is not None:

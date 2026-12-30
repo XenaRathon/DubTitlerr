@@ -8,6 +8,7 @@ that makes them software.
 
 import os
 import random
+import stat
 import threading
 import time
 
@@ -1265,3 +1266,44 @@ def test_save_keeps_the_store_and_its_previous_copy_readable_by_other_users(tmp_
 
     for name in ("Alpha Show.json", "Alpha Show.json.prev"):
         assert os.stat(tmp_path / name).st_mode & 0o777 == 0o664, name
+
+
+# --- #473: a second UID in the group can take the lock, never wider than the directory -------------------------------------
+
+
+def _lock_mode(tmp_path, dir_mode, stale_mode=None):
+    ddir = tmp_path / "shared"
+    ddir.mkdir()
+    lock = ddir / "Show.json.lock"
+    if stale_mode is not None:
+        lock.touch()
+        lock.chmod(stale_mode)
+    ddir.chmod(dir_mode)  # mkdir's own mode is masked by the umask
+    old = os.umask(0o077)
+    try:
+        with decisions.locked("Show", str(ddir)):
+            pass
+    finally:
+        os.umask(old)
+    return stat.S_IMODE(lock.stat().st_mode)
+
+
+@pytest.mark.parametrize("dir_mode, expected", [(0o775, 0o664), (0o770, 0o660), (0o755, 0o644), (0o700, 0o600)])
+def test_the_lock_file_follows_the_directory_permissions_whatever_the_umask(tmp_path, dir_mode, expected):
+    assert _lock_mode(tmp_path, dir_mode) == expected
+
+
+def test_an_existing_0644_lock_file_is_opened_up_when_its_owner_takes_it(tmp_path):
+    assert _lock_mode(tmp_path, 0o775, stale_mode=0o644) == 0o664
+
+
+def test_a_lock_file_mode_that_cannot_be_changed_is_still_locked(tmp_path, monkeypatch):
+    def _refuse(*_a):
+        raise PermissionError("not the owner")
+
+    tmp_path.chmod(0o770)
+    (tmp_path / "Show.json.lock").touch(mode=0o600)
+    monkeypatch.setattr(os, "fchmod", _refuse)
+
+    with decisions.locked("Show", str(tmp_path)):
+        pass
