@@ -32,6 +32,12 @@ Done, with decisions for the maintainer below. On the saved replies for the issu
 - `tests/test_repair.py` (3 tests), `tests/test_name_accuracy.py` (2 tests): stub the new guard. They test verdict scoping and scoring and need an unheard name to ship. In the scoping tests, `spondum` -> `Spandine` (similarity 0.69, reference does not name it) is now refused.
 - `docs/wiki/Reference.md`: `added_name` added to the guard list. `changelog.d/repair-added-name.md`: fragment.
 
+### Review fixes (reviewer REJECT of 14e4a08b)
+
+- F1 (curly apostrophes): the guard no longer tokenises with `glossary._TOKEN_RE`. Every run of letters and digits is a word, and U+2019 reads as `'`. The same cause also let an added name through next to an em-dash or an ellipsis, or inside single quotes; all are fixed. New tests: 5 of their cases failed before the fix; the rest pin behaviour that already held.
+- N1 (table padding): `docs/wiki/Reference.md` re-formatted with `procoder format`; only table padding changed.
+- After the fix: full suite (8 workers) passed; `ruff check .` and `ruff format --check` on the changed Python files clean; with the Debian word list the three touched test files have one failure, `test_name_list_draft_coverage_and_mismatch_flag`, which also fails on `origin/main` (d8dfa3a3). The saved-reply scorings below were re-run and are identical under the old and new tokeniser.
+
 ### Evidence
 
 - Criterion 1 (a failing test reproduces an invented name): the new tests were run before the code and failed with the guard returning `None`.
@@ -60,6 +66,8 @@ The raw column matches the table in the issue. The drop in fixes from 15 to 8 co
 
 - **Missing word list corrupts text and may depress name scores.** Without `/usr/share/dict/american-english`, `glossary.correct` rewrites ordinary words to glossary names (`She brought grapes.` -> `She brought Corps.`; with the list the line is unchanged, verified on three lines). The saved 7-episode run contains many such rewrites, and this scoring machine has no list. Re-running that score with the list set is advisable before judging it against the 80% target. That the earlier run lacked the list is inferred from its output, not verified. Outside this task's files.
 - The coder seat has no GitHub token grant (403), so the issue was read from the public API.
+
+- The older `name_part` guard has the same curly-apostrophe gap (verified: `changes_name_parts` returns False for `Zoro\u2019s here.` -> `Roronoa Zoro\u2019s here.`, True with a straight apostrophe). It predates this change and is left as is.
 
 ### Overlap
 

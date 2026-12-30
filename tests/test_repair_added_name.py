@@ -94,3 +94,30 @@ def test_a_shared_surname_does_not_let_one_full_name_become_another():
     g = glossary.load_dict({"names": ["Luffy"], "phrases": ["Monkey D. Luffy", "Monkey D. Garp"]})
     orig, new = "Monkey D. Luffy is waiting at the gate.", "Monkey D. Garp is waiting at the gate."
     assert repair.rejecting_guard(orig, new, "He is waiting at the gate.", 8.0, g) == "added_name"
+
+
+@pytest.mark.parametrize(
+    "orig, new",
+    [
+        ("Sheenra\u2019s room is over there.", "Shinra's room is over there."),
+        ("Sheenra's room is over there.", "Shinra\u2019s room is over there."),
+        ("Sheenra\u2019s room is over there.", "Shinra\u2019s room is over there."),
+    ],
+)
+def test_a_curly_apostrophe_does_not_hide_the_word_the_name_replaces(orig, new):
+    assert guard(orig, new) is None
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        "Shinra\u2019s here for a minute.",
+        "Come here for a minute, Shinra.\u2019",
+        "Come here for a minute\u2014Shinra.",
+        "Come here for a minute...Shinra.",
+        "Come here for a minute, 'Shinra'.",
+        "Come here for a minute, \u2018Shinra.\u2019",
+    ],
+)
+def test_punctuation_does_not_hide_an_added_name(new):
+    assert repair.adds_unheard_name("Come here for a minute.", new, "", gl())

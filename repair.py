@@ -865,13 +865,13 @@ def changes_name_parts(orig, new, gloss):
 
 
 def _said_tokens(text):
-    """(core, lower-cased core) per word for the added-name guard: hyphenated parts apart, possessive endings dropped."""
+    """(core, lower-cased core) per word for the added-name guard: possessive endings dropped. Every run of letters and digits
+    is a word, so no punctuation (a dash, an ellipsis, a quote) can hide a name from the guard, and a curly apostrophe
+    reads as a straight one. glossary._TOKEN_RE is not used: a token it cannot match would drop out of the comparison."""
     out = []
-    for tok in (text or "").replace("-", " ").split():
-        m = glossary._TOKEN_RE.match(tok)
-        if m:
-            core = re.sub(r"(?:['\u2019]s|['\u2019])$", "", m.group(2), flags=re.IGNORECASE)
-            out.append((core, core.lower()))
+    for word in re.findall(r"\w[\w']*", (text or "").replace("\u2019", "'")):
+        core = re.sub(r"(?:'s|')$", "", word, flags=re.IGNORECASE)
+        out.append((core, core.lower()))
     return out
 
 
