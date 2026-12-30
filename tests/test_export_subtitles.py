@@ -5205,3 +5205,35 @@ def test_disagreeing_undated_corrections_decide_nothing(tmp_path, wordings):
 
     old = _old_text_episode(tmp_path / "old", sidecar=_delivered_sidecar(".ass", [(0.0, 2.0, "Human wording")]))
     assert es.episode_text_changed_by_review(old, store) is False
+
+
+@pytest.mark.parametrize("header", ["[V4+ Styles]", "V4+ Styles", "V4 Styles"])
+def test_a_published_srt_quoting_a_style_header_parses_as_srt(header):
+    import tools.export_subtitles as es
+
+    srt = f"1\n00:00:01,000 --> 00:00:02,500\n{header}\n"
+
+    assert es._published_cards(None, srt) == [{"start_ms": 1000, "end_ms": 2500, "text": header}]
+
+
+def test_a_published_ass_that_also_looks_like_another_format_parses_as_ass():
+    import tools.export_subtitles as es
+
+    line = "see http://www.w3.org/ns/ttml"
+    ass = (
+        "[Script Info]\nScriptType: v4.00+\n\n"
+        "[V4+ Styles]\nFormat: Name, Fontname\nStyle: Dubtitles,Arial\nStyle: Sign,Arial\n\n"
+        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        f"Dialogue: 0,0:00:01.00,0:00:02.50,Dubtitles,,0,0,0,,{line}\n"
+        "Dialogue: 0,0:00:03.00,0:00:04.00,Sign,,0,0,0,,EXIT\n"
+    )
+
+    assert es._published_cards(ass, None) == [{"start_ms": 1000, "end_ms": 2500, "text": line}]
+
+
+@pytest.mark.parametrize("ass_text, srt_text", [(None, ""), (None, "garbage"), ("garbage", None)])
+def test_published_text_holding_no_subtitles_is_refused_not_read_as_empty(ass_text, srt_text):
+    import tools.export_subtitles as es
+
+    with pytest.raises(ValueError):
+        es._published_cards(ass_text, srt_text)

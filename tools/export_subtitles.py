@@ -717,7 +717,10 @@ def _published_cards(ass_text: str | None, srt_text: str | None) -> list:
     source = ass_text if ass_text is not None else srt_text
     if source is None:
         return []
-    subs = pysubs2.SSAFile.from_string(source)
+    subs = pysubs2.SSAFile.from_string(source, format_="ass" if ass_text is not None else "srt")
+    # A named format reads junk as zero events instead of raising; only an .ass may hold none.
+    if not subs and (ass_text is None or "[Events]" not in source):
+        raise ValueError("no subtitle events parsed")
     merged = ass_text is not None and DIALOGUE_STYLE in subs.styles
     cards = []
     for ev in subs:
