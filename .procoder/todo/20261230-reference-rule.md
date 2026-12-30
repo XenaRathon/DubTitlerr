@@ -1,6 +1,6 @@
 # feat: send a line to repair when a glossary name is in its reference but not in the line
 
-Status: open
+Status: closed 2026-12-30
 Created: 2026-12-30
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,13 +14,40 @@ GitHub issue #459. Checkout /home/xena/work/dubtitlerr/DubTitlerr-refrule, branc
 
 ## Acceptance criteria
 
-- [ ] A line with high confidence whose reference has a glossary name, spelled similarly in the line, is sent to repair; a test fails without the change.
-- [ ] Not selected: ratio under 0.5, name already or partly present, name made only of ordinary words, name only in a caption label, high no_speech_prob, bad source window, word list missing (logged).
-- [ ] The name measurement tool selects with the production function, applies the reference offset to it, and stops when the word list is missing unless told otherwise.
-- [ ] A replay of the five measured sources selects the same extra lines as the measurement, with no new model call.
-- [ ] Docs and a changelog fragment describe the rule.
+- [x] A line with high confidence whose reference has a glossary name, spelled similarly in the line, is sent to repair; a test fails without the change.
+- [x] Not selected: ratio under 0.5, name already or partly present, name made only of ordinary words, name only in a caption label, high no_speech_prob, bad source window, word list missing (logged).
+- [x] The name measurement tool selects with the production function, applies the reference offset to it, and stops when the word list is missing unless told otherwise.
+- [x] A replay of the five measured sources selects the same extra lines as the measurement, with no new model call.
+- [x] Docs and a changelog fragment describe the rule.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=ebfc81cd7557c0444844d36fe2425c16c57c0c57747a8e2feaeb378f23d6684d -->
+
+Head: 6149342efcf74f90a92fdc6cfaf4c641a221465c
+Criteria sha256: 3cc507ca46dd9eb5762ece0221e26ca25c4b5568cc05e11a8ebf478be97f61b2
+
+- reviewer: dubtitlerr-reviewer; review_sha 6149342efcf74f90a92fdc6cfaf4c641a221465c; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-reference-rule/reviewer-6149342.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha 6149342efcf74f90a92fdc6cfaf4c641a221465c; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-reference-rule/critic-6149342.json; findings: 0 blocker, 0 should-fix, 3 nit, 4 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52698312634/job/163091322726 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52698312634/job/163091322456 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52698312634/job/163091322798 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163091553325                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52698310592/job/163091311556 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52698310592/job/163091311667 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52698310592/job/163091311270 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52698310592/job/163091311509 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52698310592/job/163091311631 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52698310592/job/163091311837 |
+
+<!-- close-gate:end -->
 
 ## Result
 
