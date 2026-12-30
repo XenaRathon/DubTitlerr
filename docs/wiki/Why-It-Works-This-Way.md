@@ -223,14 +223,14 @@ episode and line number.
 Position is fragile. It does not survive a re-transcription, and it means nothing in
 somebody else's library where the same show is a different encode. The text survives both.
 
-It also pays for itself: `Roger's treasure belongs to me` occurs in three consecutive
-episodes with an identical mis-transcription. One verdict settles all three. In a season
-with heavy catchphrase repetition this is the difference between a reviewable workload and
-an unreviewable one.
+It also matters for repeated lines: `Roger's treasure belongs to me` occurs in three consecutive
+episodes with an identical mis-transcription. One verdict on the **Shared lines** list settles all
+three, because it covers every episode the list shows for that line. In a season with heavy
+catchphrase repetition this is the difference between a reviewable workload and an unreviewable one.
 
-The trade is that a verdict is show-wide. Judging a line in one episode judges it
-everywhere in that show. That is intended — it is the same line — but it means the review
-page shows you which other episodes a verdict will touch before you make it.
+A verdict given on one episode's page stays in that episode, so judging a line there never changes
+a card somewhere you were not looking. Verdicts saved with no episode still apply across the show. One
+known exception: restoring a deleted subtitle for an episode with no repair summary can still pick up another episode's correction.
 
 ### Why punctuation is part of a line's identity
 

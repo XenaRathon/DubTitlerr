@@ -20,12 +20,30 @@ PHRASES = ["Nico Robin"]
 DUR = 1.0  # every line below is far over 17 cps on it
 
 
+# Debian wamerican's apostrophe entries other than the possessives.
+APOSTROPHE_ENTRIES = """
+Baha'i Baha'ullah Ch'in Hallowe'en I'd I'll I'm I've L'Amour L'Oreal L'Ouverture O'Brien O'Casey O'Connell O'Connor
+O'Donnell O'Hara O'Higgins O'Keeffe O'Neil O'Neill O'Rourke O'Toole Qur'an Shari'a Shi'ite T'ang Xi'an ain't aren't
+bo's'n bo's'ns bo'sun bo'suns bos'n bos'ns can't could've couldn't d'Arezzo d'Estaing didn't doesn't don't e'er
+fo'c's'le fo'c's'les fo'c'sle fo'c'sles h'm hadn't hasn't haven't he'd he'll isn't it'd it'll ma'am mustn't ne'er
+needn't o'clock o'er shan't she'd she'll should've shouldn't sou'wester they'd they'll they're they've wasn't we'd we'll
+we're we've weren't who'd who'll who're who've won't would've wouldn't y'all you'd you'll you're you've
+""".split()
+INSTALLED_LIST = glossary.WORDLIST_PATH  # read before the fixture below points it at its own list
+
+
 @pytest.fixture(autouse=True)
-def _word_list(monkeypatch):
+def _word_list(monkeypatch, tmp_path):
     """A readable word list whatever the machine has installed: these are its words."""
     words = {"shin", "that", "friend", "we", "lost", "in", "the", "crowd", "robin", "devil", "fruit", "guinea", "pigs"}
     words |= {"captain", "company", "pirate", "hunter", "arrived", "at", "dock", "demon"}
     words |= {"coming", "doing", "getting", "going", "looking", "nothing", "something", "talking"}
+    words |= {"could", "would", "should", "might", "must", "may", "will", "shall", "ought", "need", "what", "there"}
+    words |= {"kind", "sort", "out"}
+    possessive_shaped = ["that's", "there's", "what's", "who's", "here's"]  # contractions spelled like possessives
+    listed = tmp_path / "american-english"
+    listed.write_text("\n".join([*sorted(words), *possessive_shaped, *APOSTROPHE_ENTRIES]), encoding="utf-8")
+    monkeypatch.setattr(glossary, "WORDLIST_PATH", str(listed))
     monkeypatch.setattr(glossary, "_WORDS", words)
     monkeypatch.setattr(glossary, "_ORDINARY", words)
     monkeypatch.setattr(glossary, "_ORDINARY_STATUS", "ok")
@@ -174,17 +192,81 @@ CONTRACTIONS = (
 ).split()
 
 
+@pytest.mark.parametrize(
+    "show, orig, new",
+    [
+        ("Serial Experiments Lain", "Maam, we are going there right now.", "Masami, we are going there right now."),
+        ("JUJUTSU KAISEN", "Maam, we are going there right now.", "Nanami, we are going there right now."),
+    ],
+)
+def test_a_contraction_without_its_apostrophe_is_never_replaced_on_a_shipped_glossary(show, orig, new):
+    g = shipped(show)
+    assert not card_fit.name_only_fix(orig, new, g)
+    assert not card_fit.fits_card(new, DUR, orig, name_gloss=g)
+    assert repair.rejecting_guard(orig, new, "", DUR, g) == "fits_card"
+
+
+@pytest.mark.parametrize(
+    "heard, name",
+    [
+        ("Maam", "Masami"),
+        ("Mightve", "Might"),
+        ("Shouldve", "Shui"),
+        ("Wouldof", "Wolfwood"),
+        # the other spoken run-togethers: a word plus "ve"/"of", or a contraction ending the list has no entry for
+        ("Couldntve", "Coulson"),
+        ("Mustof", "Mustang"),
+        ("Kindof", "Kindaichi"),
+        ("Outof", "Otto"),
+        ("Mightnt", "Might"),
+        ("Whatre", "Whatley"),
+        ("Therell", "Thorell"),
+        ("Needd", "Neddy"),
+        # two endings on one word, and a leading "'t" whose apostrophe is not part of the word
+        ("Mightntve", "Might"),
+        ("Mightntof", "Mahito"),
+        ("Twould", "Touden"),
+        ("Twere", "Twelve"),
+    ],
+)
+def test_a_spoken_form_is_never_a_misheard_name(heard, name):
+    g = glossary.load_dict({"names": [name]})
+    assert not card_fit.name_only_fix(f"Yes, {heard} go there.", f"Yes, {name} go there.", g)
+
+
+def _replaceable(entries):
+    """The spellings of the word-list ``entries``, with and without apostrophes, that the exception would replace."""
+    forms = (f for e in entries for f in (e, e.replace("'", "")))
+    return [f for f in forms if card_fit._may_be_mangled(f[0].upper() + f[1:])]
+
+
+def test_no_apostrophe_entry_is_ever_replaced():
+    assert _replaceable(APOSTROPHE_ENTRIES) == []
+
+
+def test_no_apostrophe_entry_of_the_installed_word_list_is_ever_replaced(monkeypatch):
+    try:
+        with open(INSTALLED_LIST, encoding="utf-8", errors="ignore") as f:
+            listed = [line.strip() for line in f if line.strip()]
+    except OSError:
+        pytest.skip(f"no word list at {INSTALLED_LIST}")
+    monkeypatch.setattr(glossary, "WORDLIST_PATH", INSTALLED_LIST)
+    monkeypatch.setattr(glossary, "_WORDS", None)  # the whole installed list, not the fixture's
+    assert _replaceable([e for e in listed if "'" in e]) == []
+
+
 def test_no_contraction_is_ever_replaced_by_any_shipped_name():
+    spoken = [*CONTRACTIONS, *(c.replace("'", "") for c in CONTRACTIONS)]
+    forms = {f for c in spoken for f in (c, c[0].upper() + c[1:], c.replace("'", "\u2019"))}
     admitted = []
     for path in glob.glob(os.path.join(SHIPPED, "*.json")):
         g = glossary.load(path)
         names = {w for term in repair._glossary_terms(g).split(", ") for w in term.split()}
         names |= {w for n in g["names"] for w in n.split()}
         for name in names:
-            for c in CONTRACTIONS:
-                for form in (c, c[0].upper() + c[1:], c.replace("'", "\u2019")):
-                    if card_fit.name_only_fix(f"Yes, {form} go there.", f"Yes, {name} go there.", g):
-                        admitted.append((os.path.basename(path), form, name))
+            for form in forms:
+                if card_fit.name_only_fix(f"Yes, {form} go there.", f"Yes, {name} go there.", g):
+                    admitted.append((os.path.basename(path), form, name))
     assert admitted == []
 
 

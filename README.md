@@ -36,7 +36,7 @@ flowchart LR
     E -. changed lines .-> R[Review queue<br/>in the web UI]
 ```
 
-- Transcribe the English dub audio with Whisper (large-v3-turbo by default), then reflow words into clean cards (at most 2 lines, 42 chars, about 17 cps, never shown before spoken).
+- Transcribe the English dub audio with Whisper (large-v3-turbo by default), then reflow words into clean cards (at most 2 lines, 42 chars, about 17 cps, never shown before spoken). Long stretches with no words are checked again, so speech the model skipped is recovered.
 - Correct names against a per-show glossary (curated hard_fixes plus a guarded fuzzy match, mined from your files and wiki-verified).
 - Repair low-confidence and name-suspect lines with an LLM over any OpenAI-compatible endpoint (your own llama.cpp or Ollama with qwen3-4b-instruct by default, or a hosted API), anchored on the embedded fansub dialogue when present.
 - Drop hallucinated music, silence, and blocklist lines, collapse runaway repeats, and flag the uncertain for review.
@@ -62,13 +62,13 @@ flowchart LR
 ```sh
 curl -LO https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/compose.yaml
 curl -L -o .env https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/.env.example
-# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.5.4
+# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.5.5
 docker compose up -d
 ```
 
 Then open `http://<host>:8842/review/setup` to create the admin account. Finished subtitles appear beside each video as `<video name>.eng.dubtitles.ass` (or `.srt` when there are no signs); your video files are not rewritten unless you set `OUTPUT_MODE=mux`. Repair also needs a model endpoint, either one you run or a hosted API; the full setup, from model server to your first subtitled show, is in [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show).
 
-`:latest` follows the project's releases, which land about nightly, so a restart can pull a newer version. To stay on one version, set `DUBTITLERR_TAG=v0.5.4` in `.env` (the variable `compose.yaml` reads; it defaults to `latest`). Moving up from 0.3.0? Read [Upgrading from 0.3.0](#upgrading-from-030) first.
+`:latest` follows the project's releases, which land about nightly, so a restart can pull a newer version. To stay on one version, set `DUBTITLERR_TAG=v0.5.5` in `.env` (the variable `compose.yaml` reads; it defaults to `latest`). Moving up from 0.3.0? Read [Upgrading from 0.3.0](#upgrading-from-030) first.
 
 ## Requirements
 
@@ -105,19 +105,19 @@ If your media lives on an sshfs mount and decoding through the mount is slow, se
 
 0.4.0 saves subtitles beside the video by default instead of muxing them in. **If your library relies on muxed subtitles, set `OUTPUT_MODE=mux` before you upgrade:** add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (in the 0.4.0 `compose.yaml`, uncomment the `OUTPUT_MODE` line and change its value to `mux`), or pass `-e OUTPUT_MODE=mux` to `docker run`, then pull and restart. A muxed library also re-muxes every video once, keeps a backup of each original for 14 days (about twice the disk for those files), and no longer keeps Dutch tracks by default. That re-mux strips Dutch from every muxed video, so if you want those tracks, add `KEEP_LANGS: eng,en,dut,nld,nl,und,` to the same block first (in the 0.4.0 `compose.yaml`, uncomment the `KEEP_LANGS` line and set its value). Read the [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-15) first.
 
-## What's new in 0.5.4
+## What's new in 0.5.5
 
-0.5.4 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. If you run your own compose file, add `stop_grace_period: 15m` to the `dubtitlerr` service first. The [0.5.4 changelog](CHANGELOG.md#054---2026-12-29) has the full list; coming from an older version, read the [0.5.3](CHANGELOG.md#053---2026-12-28) notes and earlier too.
+0.5.5 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first. The [0.5.5 changelog](CHANGELOG.md#055---2026-12-30) has the full list.
 
-- **Check a whole episode.** **Show all lines** on the review page lists every spoken line, and you can accept, correct or remove any of them. Saved changes whose line no longer exists are listed for you to discard. When you are done, **Declare fully reviewed** records that the episode has been checked. The record stays on your install ([#270](https://github.com/XenaRathon/DubTitlerr/issues/270)).
-- **Take back a queued request.** Administrators can remove a request from the Runs page before it starts ([#45](https://github.com/XenaRathon/DubTitlerr/issues/45)).
-- **Your working subtitle survives a failed redo.** A transcription that fails, or a video replaced while it is being transcribed, no longer costs you the subtitle you had ([#369](https://github.com/XenaRathon/DubTitlerr/issues/369), [#368](https://github.com/XenaRathon/DubTitlerr/issues/368)).
-- **Stops wait for the current episode.** The supplied `compose.yaml` now allows 15 minutes ([#375](https://github.com/XenaRathon/DubTitlerr/issues/375)).
-- **One bad card no longer loses an episode.** A card that cannot be retimed is shortened, and the rest of the subtitle is still written ([#344](https://github.com/XenaRathon/DubTitlerr/issues/344)).
+- **Less missing dialogue.** With the default local speech model, speech skipped during transcription, such as just after a song, is now recovered in new episodes. To recover it in a finished one, [redo the episode](https://github.com/XenaRathon/DubTitlerr/wiki/How-To-Guides#redo-an-episode-from-scratch) ([#441](https://github.com/XenaRathon/DubTitlerr/issues/441)).
+- **Cleaner text.** Dialogue is normalized before it is written, and repair no longer adds a name the line gives no evidence for ([#174](https://github.com/XenaRathon/DubTitlerr/issues/174)).
+- **More names in the shipped glossaries** ([#353](https://github.com/XenaRathon/DubTitlerr/issues/353)).
+- **Verdicts stay in their episode.** Applying or repairing no longer carries a verdict from one episode into another. **Shared lines** verdicts still cover every episode listed ([#361](https://github.com/XenaRathon/DubTitlerr/issues/361)).
+- **Publish older corrections.** Corrected episodes from an earlier text version can be published, and a one-time backfill, off unless you run it, lists and publishes older unstamped episodes.
 
 ## Status
 
-Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.5.4`) instead of `:latest`.
+Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.5.5`) instead of `:latest`.
 
 ## Roadmap
 

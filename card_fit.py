@@ -1,5 +1,6 @@
 """The single card-fit check shared by repair.py and the read-only review path."""
 
+import functools
 import math
 import os
 import re
@@ -41,19 +42,44 @@ def _split(text):
     return cores, rest
 
 
-# An English contraction's ending: the word list holds no apostrophes, so it cannot vouch for these as ordinary words.
+# An English contraction's ending, for a word still carrying its apostrophe that the word list does not hold ("Luffy'd").
 _CONTRACTION = re.compile(r"(?:n't|'(?:d|ll|ve|re|m|t|am|all|em))$", re.IGNORECASE)
-# Informal speech, and contractions heard without their apostrophe, that a word list does not hold.
+# The same words heard without it, and the spoken "mightve"/"kindof": an ordinary word followed by these.
+_SPOKEN_ENDINGS = ("ve", "of", "nt", "ll", "re", "d")
+# Informal speech that a word list does not hold.
 _INFORMAL = frozenset(
-    "aight aint arent argh betcha cant cmon couldnt coulda dang didnt doesnt dont dunno finna gimme gonna gotcha gotta hadnt "
-    "hafta haha hasnt havent heres imma isnt itd itll kinda lemme lotta musta mustnt nuthin oughta outta shouldnt shoulda sorta "
-    "thats theres theyd theyll theyre theyve tryna wanna wasnt werent whaddya whatcha whats whos wont woulda wouldnt yall youd "
-    "youll youre youve".split()
+    "aight argh betcha cmon coulda dang dunno finna gimme gonna gotcha gotta hafta haha imma kinda lemme lotta musta nuthin "
+    "oughta outta shoulda sorta tryna wanna whaddya whatcha woulda".split()
 )
 
 
+@functools.lru_cache(maxsize=4)
+def _apostrophe_words(path):
+    """The word list's entries that have an apostrophe, lowercased and without it ("ma'am" -> "maam"). ``glossary`` leaves
+    these entries out of its own sets. Empty when the list cannot be read: the exception is off then anyway."""
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            return frozenset(line.strip().lower().replace("'", "") for line in f if "'" in line)
+    except OSError:
+        return frozenset()
+
+
+def _ordinary(word):
+    """True when ``word`` is in the word list, comparing both sides without apostrophes."""
+    bare = word.lower().replace("'", "")
+    return glossary.is_english(bare) or bare in _apostrophe_words(glossary.WORDLIST_PATH)
+
+
+def _spoken(word):
+    """True when the lowercased ``word`` is an ordinary word as speech runs it: under one or more contraction endings
+    ("mightntve", "kindof"), or behind the "t" of "'twas" and "'twould"."""
+    if _ordinary(word) or (word.startswith("t") and _ordinary(word[1:])):
+        return True
+    return any(word.endswith(end) and _spoken(word[: -len(end)]) for end in _SPOKEN_ENDINGS)
+
+
 def _may_be_mangled(word):
-    """True when the replaced ``word`` can only be a misheard name: capitalised, long enough to judge, and neither an English
+    """True when the replaced ``word`` can only be a misheard name: capitalised, long enough to judge, and neither an ordinary
     word, a contraction nor informal speech."""
     low = word.lower()
     return (
@@ -61,8 +87,8 @@ def _may_be_mangled(word):
         and len(word) >= glossary.MIN_FUZZY_LEN
         and not _CONTRACTION.search(word)
         and low not in _INFORMAL
-        and not (low.endswith("in") and glossary.is_english(low + "g"))  # a dropped g: "lookin'", "doin'"
-        and not glossary.is_english(low)
+        and not (low.endswith("in") and _ordinary(low + "g"))  # a dropped g: "lookin'", "doin'"
+        and not _spoken(low)
     )
 
 
