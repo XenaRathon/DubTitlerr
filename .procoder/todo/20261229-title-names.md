@@ -38,12 +38,13 @@ Done, with decisions for the maintainer below. On the saved replies for the issu
 - Criterion 2 (no added name absent from the line and its audio evidence, on the test set): name-level scoring of the saved replies for Frieren S01E19 and Fire Force S02E01 (verified, scorer `tools/repair_name_score.py`):
 
 | arm (fixed / broken / inserted) | raw replies | current gate | with `added_name` |
-|---|---|---|---|
-| local qwen3-4b | 15 / 0 / 12 | 8 / 0 / 6 | 8 / 0 / 0 |
-| DeepSeek flash | 17 / 0 / 1 | 13 / 0 / 0 | 13 / 0 / 0 |
-| LongCat 2.5 | 18 / 0 / 5 | 11 / 0 / 3 | 11 / 0 / 0 |
+| ------------------------------- | ----------- | ------------ | ----------------- |
+| local qwen3-4b                  | 15 / 0 / 12 | 8 / 0 / 6    | 8 / 0 / 0         |
+| DeepSeek flash                  | 17 / 0 / 1  | 13 / 0 / 0   | 13 / 0 / 0        |
+| LongCat 2.5                     | 18 / 0 / 5  | 11 / 0 / 3   | 11 / 0 / 0        |
 
-  The raw column matches the table in the issue. The drop in fixes from 15 to 8 comes from the existing gate, not from this change.
+The raw column matches the table in the issue. The drop in fixes from 15 to 8 comes from the existing gate, not from this change.
+
 - A wider saved LongCat 2.6 run (7 episodes, 242 admitted rewrites): 41 to 42 now refused, depending on the word list. Broken names 1 -> 0, inserted 4 -> 2, fixed 46 -> 43. The 2 remaining "inserted" are spelling fixes the scorer counts as added. The 3 lost fixes are on two lines that also carried a junk name (`Harada Danny`, `Shanks, you Vent me`).
 - `pytest -q` (8 workers): exit 0. `ruff check .`: clean. `ruff format --check` on the changed Python files: clean. `procoder check` with the venv on PATH: 0 blocking. Without the venv on PATH it reports the Python tests as failed.
 - The new tests and the measurements were also run with the Debian `wamerican` list. The full suite with that list has 32 failures, the same set as on `origin/main`.
