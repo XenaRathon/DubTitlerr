@@ -67,6 +67,51 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.13" }
       - run: pip install pysubs2 jellyfish
+      # #267: apt frequently times out installing ffmpeg. Cache a pinned static build from
+      # FFmpeg-Builds (last autobuild of the month, kept two years by its retention policy),
+      # verify its sha256 before extracting, and fall through to the apt step below whenever
+      # the download, checksum or cache fails.
+      - name: Cache static ffmpeg
+        id: ffmpeg-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        continue-on-error: true
+        with:
+          path: ~/.local/ffmpeg
+          key: ffmpeg-static-N-129410-g7deb6639f9-linux64-gpl-d6f0959892078e58b7e1c7f90c00a8385c69bbcbfbce7a26f53892523ab972d7
+      - name: Download pinned static ffmpeg (sha256-checked)
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          version=N-129410-g7deb6639f9
+          url=https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-${version}-linux64-gpl.tar.xz
+          sha256=d6f0959892078e58b7e1c7f90c00a8385c69bbcbfbce7a26f53892523ab972d7
+          dir="$HOME/.local/ffmpeg"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 "$url" -o "$tmp/ffmpeg.tar.xz"
+          printf '%s  %s\n' "$sha256" "$tmp/ffmpeg.tar.xz" | sha256sum -c -
+          tar -xJf "$tmp/ffmpeg.tar.xz" -C "$tmp" \
+            "ffmpeg-${version}-linux64-gpl/bin/ffmpeg" \
+            "ffmpeg-${version}-linux64-gpl/bin/ffprobe"
+          mkdir -p "$tmp/out"
+          install -m 0755 "$tmp/ffmpeg-${version}-linux64-gpl/bin/ffmpeg" "$tmp/out/ffmpeg"
+          install -m 0755 "$tmp/ffmpeg-${version}-linux64-gpl/bin/ffprobe" "$tmp/out/ffprobe"
+          mkdir -p "$(dirname "$dir")"
+          rm -rf "$dir"
+          mv "$tmp/out" "$dir"
+      - name: Put static ffmpeg on PATH when usable
+        run: |
+          dir="$HOME/.local/ffmpeg"
+          if [ -x "$dir/ffmpeg" ] && [ -x "$dir/ffprobe" ] \
+            && "$dir/ffmpeg" -version >/dev/null 2>&1 \
+            && "$dir/ffprobe" -version >/dev/null 2>&1; then
+            echo "$dir" >> "$GITHUB_PATH"
+            "$dir/ffmpeg" -version | sed -n '1p'
+          else
+            echo "static ffmpeg unavailable or unusable; leaving PATH untouched so the apt fallback runs"
+          fi
       - name: Install ffmpeg (bounded, with retry)
         timeout-minutes: 8
         run: |
