@@ -27,42 +27,52 @@ Build the checks as a standalone module with no network and no service, for the 
 
 ## Result
 
-The checks are built as `contribution_checks.py` and committed on `feat/contribution-checks` (not pushed): commits `24c9bd51`, `5b9b87b8`, `2ce091d2` and `56e07e40`, with `origin/main` merged in (`186504fa`, which brings #448's waiting-proposal changes to `review_record.py`) before the last of them. Nothing calls it yet. Acceptance boxes are left for close.
+The checks are built as `contribution_checks.py` and committed on `feat/contribution-checks` (not pushed): commits `24c9bd51`, `5b9b87b8`, `2ce091d2` and `56e07e40`, with `origin/main` merged in (`186504fa`, which brings #448's waiting-proposal changes to `review_record.py`) before the last of them. The fixes for the reviewer's REJECT on `cf957955` are `0309b07b` and `c7438b7d` (not pushed). Nothing calls it yet. Acceptance boxes are left for close.
 
 ### What changed
 
 - `contribution_checks.py` (new): `check_contribution(submission, published) -> Verdict`. No network, service or writes.
-- `tests/test_contribution_checks.py` (new): 132 cases, invented text only.
+- `tests/test_contribution_checks.py` (new): 191 cases, invented text only.
 - `Dockerfile.builder`: module added to `COPY`.
 - `docs/AGENT-GUIDE.md`: file map row.
+
+### Reviewer findings on `cf957955`
+
+The cause: the checks read the file with their own patterns while publishing what `pysubs2` reads. A file is now accepted only where what is written and what `pysubs2` reads are the same. Each fix has tests seen failing first.
+
+- **F1:** every `.srt` timing line must be the one `pysubs2` writes for the times it read, and every cue body must be its text once `<i> <b> <u> <s>` are removed. An old `.srt` that fails this cannot be compared, so a replacement over a checked line refuses. Tests: `..._srt_timing_line_in_another_form...`, `..._through_its_timing_line`, `..._cannot_hide_a_change`.
+- **F2:** section headings are found with `pysubs2`'s own pattern and must be exact known ones. Tests: `..._only_the_parser_sees...`.
+- **F3:** bare domains and shortened links are matched after invisible characters are dropped and full-width forms folded; spaced tags refuse as `markup`. Tests: `..._disguised_or_bare_link...`.
+- **F4:** past-end and end-before-start are checked on every shown event, signs included. Overlap, coverage and lines per minute stay on dialogue only. **The reviewer's full-screen-drawing probe is still accepted** (see Escalations).
+- **Also found while fixing:** `pysubs2` silently dropped text before the first `.srt` cue; nested braces hid a link in a sign; hostile `.srt` took 179 s at 16 MiB and 94 s at 2 MiB of blank lines. All refused now; the `.srt` probes at 1 MiB finish within 1.5 s.
 
 ### What it checks
 
 - **Envelope:** known fields only (a contributor cannot claim review state), `rights_confirmed` is `True`, safe episode key, positive duration, and `base_sha256` equal to what is published.
-- **Format:** strict UTF-8, readable `.ass`/`.srt` with no cue silently dropped, only the known `.ass` section headers with one standard `Format:` line each, only `<i> <b> <u> <s>` markup in `.srt`, bounded line lengths and file sizes, no embedded fonts or graphics.
-- **Safety:** no control or text-direction characters in spoken lines, no link or email address in anything visible or in the episode key, no local path in spoken lines or `.ass` headers. Aegisub editor sections are removed and the verdict says so.
-- **Timing, per file:** positive durations, order, no overlap, nothing past the duration (+0.5 s), and the existing `publish_gate` minimums (last line at 90% of the episode, 6 lines a minute).
+- **Format:** strict UTF-8; `.srt` timing lines exactly `HH:MM:SS,mmm --> HH:MM:SS,mmm`, `.ass` times exactly `H:MM:SS.cc`; `.srt` text reads as written (so no `{...}` tags or other markup); only known `.ass` section headers with one standard `Format:` line each, and no unread line in the styles or events sections; bounded sizes (`.srt` 1 MiB, `.ass` 128 MiB), line lengths and `.srt` whitespace runs; no embedded fonts or graphics.
+- **Safety:** no control or text-direction characters in spoken lines, no link, domain or email address in anything visible or in the episode key, no local path in spoken lines or `.ass` headers. Aegisub editor sections are removed and the verdict says so.
+- **Timing, per file:** no reversed or past-duration (+0.5 s) time in any shown event; dialogue has positive durations, order and no overlap, and meets the `publish_gate` minimums (last line at 90% of the episode, 6 lines a minute).
 - **Human review:** a reviewed file is never replaced; nothing shown during a checked line may change in either format; a published format cannot be dropped; published state that does not verify refuses.
 
 ### Evidence, per criterion
 
 1. **Passing new contribution:** `test_a_passing_new_contribution_is_unreviewed_and_ready_to_publish`.
-2. **Refusals with reasons, never raises:** the envelope, format/safety, timing and hostile-text tests. Review of the first version found two ways to hang it (quadratic regexes: 23 s on 100k characters) and two ways to change a checked line unseen (`pysubs2` ignores `Format:` and drops `.srt` tags); each has a test. A last review found that a near-miss header such as `[V4+ Styles] x` skipped the `Format:` check; fixed in `56e07e40`, with its tests.
+2. **Refusals with reasons, never raises:** the envelope, format/safety, timing, parser-agreement and hostile-text tests, including a seeded run of 1,500 mutated `.srt` files that checks each accepted one against what `pysubs2` would write back.
 3. **Human review kept:** the `replacing a published episode` tests.
 4. **Rollback:** `test_replacing_an_unreviewed_file_names_what_it_replaces` and the stale-base test. The revert itself is the publisher's.
-5. **Published corpus** (`XenaRathon/DubTitlerr-subtitles` at `3e916bd`, code at `56e07e40`), each episode submitted as new: 1,794 of 1,811 accepted, 17 refused (0.94%). 515 had editor sections removed. An episode can hit more than one rule.
+5. **Published corpus** (`XenaRathon/DubTitlerr-subtitles` at `3e916bd`, code at `c7438b7d`), each episode submitted as new: 1,792 of 1,811 accepted, 19 refused (1.05%). An episode can hit more than one rule.
 
-   | Rule                                 | Episodes |
-   | ------------------------------------ | -------- |
-   | `low_coverage` (`.ass` 10, `.srt` 1) | 10       |
-   | `too_few_cards` (`.ass`)             | 5        |
-   | `bad_episode_key`                    | 4        |
-   | `link_or_email` (`.ass` signs)       | 2        |
-   | `no_dialogue` (`.ass`)               | 1        |
+   | Rule                                      | Episodes |
+   | ----------------------------------------- | -------- |
+   | `low_coverage`                            | 10       |
+   | `too_few_cards`                           | 5        |
+   | `link_or_email` (domains shown on screen) | 4        |
+   | `bad_episode_key`                         | 4        |
+   | `no_dialogue`                             | 1        |
 
-   As a correction (every line checked but one, that line edited): 192 of 192 accepted; the `.ass` edit applied in all, the `.srt` edit in 144. The slowest of the 16 runs on the largest files took 10 s.
+   As a correction (every ninth episode, every line checked but one, that line edited): 200 of 200 accepted; the `.ass` edit applied in all, the `.srt` edit in 199. The new parsing rules refused no published file.
 
-6. **Tests and gate:** tests written first and seen failing. Full suite with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: 8404 passed, 1 skipped. `procoder check --paths-from` over the changed files: 0 blocking. Both need `../DubTitlerr/.venv/bin` on `PATH`; without it three `publish_backfill` tests in `tests/test_export_subtitles.py` fail here.
+6. **Tests and gate:** `pytest tests/test_contribution_checks.py`: 191 passed. Full suite with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: 8463 passed, 1 skipped. `procoder check --paths-from` over the module and its tests: 0 blocking. Both need `../DubTitlerr/.venv/bin` on `PATH`.
 
 ### Escalations
 
@@ -70,7 +80,9 @@ The checks are built as `contribution_checks.py` and committed on `feat/contribu
 
 - **Glossaries:** only subtitles are covered. The 2026-12-27 decision names subtitle contributions; the sharing design keeps glossary pull requests maintainer-reviewed.
 - **Sync with the audio** is not checked, and for a new episode the duration is the contributor's claim. A small made-up episode can pass.
-- **Links in signs** are refused (2 published episodes). The alternative is spoken lines only, which lets an advert in a sign publish with no review.
+- **Links and domains on screen** are refused (4 published episodes: fansub credit and watermark sites, and a spoken `Digitama.com` in Digimon S01E14). The alternative for signs is spoken lines only, which lets an advert in a sign publish with no review.
+- **A sign or drawing can cover the dialogue** in a new file: overlap is judged on dialogue only, because signs overlap it normally. Detecting covering needs rendering rules that nobody has decided on.
+- **Strict form:** a hand-made `.srt` with `{\an8}`, one-digit hours or `.` before the milliseconds is refused. Loosening any of these needs a check that the parser and players still agree.
 - **No maximum cue duration:** about 8% of published files have a cue over 7.5 s.
 - **A correction to a partially reviewed file** publishes as `partially_reviewed`, following the format design; the issue says "unreviewed".
 - **Thresholds:** 0.5 s past the end, 90% coverage, 6 lines a minute.
