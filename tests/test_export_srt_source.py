@@ -1,0 +1,174 @@
+"""#475: the published .srt comes from the delivered track, and a cut-short track is refused."""
+
+import json
+import lzma
+import os
+
+import pytest
+from ass_fixtures import ass
+
+import common
+import tools.export_subtitles as es
+
+TITLE = "One Pace - S31E01"
+
+
+def _episode(tmp_path, conf_cards):
+    season = tmp_path / "One Pace" / "Season 31"
+    season.mkdir(parents=True, exist_ok=True)
+    stem = str(season / TITLE)
+    with open(stem + ".mkv", "wb") as f:
+        f.write(b"x")
+    common.write_stamp(stem + common.STAMP_SUFFIX, stem + ".mkv")
+    if conf_cards is not None:
+        with open(stem + es.CONF_SUFFIX, "w", encoding="utf-8") as f:
+            json.dump(conf_cards, f)
+    return stem
+
+
+def _cards(count, start=0.0):
+    return [{"start": start + i * 3.0, "end": start + i * 3.0 + 2.0, "text": f"line {i}"} for i in range(count)]
+
+
+def _lines(count, start=0.0):
+    return [(start + i * 3.0, start + i * 3.0 + 2.0, "Dubtitles", f"line {i}") for i in range(count)]
+
+
+def _kwargs(ass_text):
+    def extractor(video, index, path):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(ass_text)
+        return True
+
+    return {"probe": lambda video: 700.0, "stream_finder": lambda video: 3, "extractor": extractor}
+
+
+def _export(tmp_path, stem, ass_text):
+    return es.export_episode(stem, str(tmp_path / "out"), **_kwargs(ass_text))
+
+
+def _published(tmp_path, suffix=".srt"):
+    return tmp_path / "out" / "One Pace" / "Season 31" / (TITLE + suffix)
+
+
+def _tree(tmp_path):
+    out = tmp_path / "out"
+    return {str(p.relative_to(out)): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+
+
+def test_the_srt_is_the_track_dialogue_not_the_conf_text(tmp_path):
+    stem = _episode(tmp_path, [{"start": 1.0, "end": 3.0, "text": "Gorgeous love My life is"}])
+    track = ass(
+        (0.5, 1.5, "Signs", r"{\pos(10,10)}SHOP"),
+        (1.0, 3.0, "Dubtitles", r"{\i1}Gorgeous love.{\i0}\NMy life is"),
+    )
+
+    entry = _export(tmp_path, stem, track)
+
+    assert entry is not None
+    assert _published(tmp_path).read_text() == "1\n00:00:01,000 --> 00:00:03,000\nGorgeous love.\nMy life is\n"
+
+
+def test_a_track_whose_every_style_is_default_contributes_every_event(tmp_path):
+    stem = _episode(tmp_path, None)
+
+    _export(tmp_path, stem, ass((0.0, 1.0, "Default", "one"), (2.0, 3.0, "Default", "two")))
+
+    assert _published(tmp_path).read_text() == (
+        "1\n00:00:00,000 --> 00:00:01,000\none\n\n2\n00:00:02,000 --> 00:00:03,000\ntwo\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "track",
+    [ass(), ass((0.0, 1.0, "Signs", "SHOP"), (2.0, 3.0, "Default", "two"))],
+    ids=["no events", "styled, no Dubtitles"],
+)
+def test_a_track_with_no_dialogue_publishes_nothing(tmp_path, capsys, track):
+    stem = _episode(tmp_path, _cards(2))
+
+    assert _export(tmp_path, stem, track) is None
+
+    assert _tree(tmp_path) == {}
+    assert "no dialogue" in capsys.readouterr().err
+
+
+def test_a_track_ending_far_before_conf_leaves_the_published_files_untouched(tmp_path, capsys):
+    stem = _episode(tmp_path, _cards(20))
+    entries, _ = es.plan_export([stem], str(tmp_path / "out"), {}, **_kwargs(ass(*_lines(20))))
+    published = {es.entry_key("One Pace", "Season 31", TITLE): dict(entries[0], source="0:0")}
+    before = _tree(tmp_path)
+    capsys.readouterr()
+
+    after, stats = es.plan_export([stem], str(tmp_path / "out"), published, **_kwargs(ass(*_lines(4))))
+
+    assert _tree(tmp_path) == before
+    assert after == list(published.values()), "the old fingerprint stays, so the next run retries"
+    assert stats["skipped"] == 1
+    assert "16 conf.json cards after the track's last dialogue" in capsys.readouterr().err
+
+
+def test_a_late_sign_does_not_hide_cut_short_dialogue(tmp_path):
+    stem = _episode(tmp_path, _cards(20))
+
+    assert _export(tmp_path, stem, ass(*_lines(4), (100.0, 101.0, "Signs", "THE END"))) is None
+
+    assert _tree(tmp_path) == {}
+
+
+@pytest.mark.parametrize("missing, exported", [(5, True), (6, False)])
+def test_only_more_than_a_handful_of_trailing_cards_refuses(tmp_path, missing, exported):
+    stem = _episode(tmp_path, _cards(10 + missing))
+
+    assert (_export(tmp_path, stem, ass(*_lines(10))) is not None) is exported
+
+
+def test_cards_over_a_trailing_ending_song_do_not_count(tmp_path):
+    stem = _episode(tmp_path, _cards(4) + _cards(20, start=100.0))
+
+    entry = _export(tmp_path, stem, ass(*_lines(4), (100.0, 170.0, "ED1-English", "la la")))
+
+    assert entry is not None
+    assert lzma.decompress(_published(tmp_path, ".ass.xz").read_bytes())
+
+
+def test_a_delivered_ass_sidecar_is_checked_and_yields_the_srt(tmp_path):
+    stem = _episode(tmp_path, _cards(20))
+    sidecar = stem + ".eng.dubtitles.ass"
+
+    def deliver(text):
+        with open(sidecar, "w", encoding="utf-8") as f:
+            f.write(text)
+        common.write_stamp(stem + common.STAMP_SUFFIX, stem + ".mkv", mode="sidecar", sidecar=os.path.basename(sidecar))
+        return es.export_episode(stem, str(tmp_path / "out"), probe=lambda video: 700.0)
+
+    assert deliver(ass(*_lines(4))) is None
+    assert deliver(ass(*_lines(20))) is not None
+    assert _published(tmp_path).read_text().endswith("line 19\n")
+
+
+def test_an_episode_with_no_conf_reports_that_completeness_was_not_checked(tmp_path, capsys):
+    stem = _episode(tmp_path, None)
+
+    assert _export(tmp_path, stem, ass(*_lines(2))) is not None
+
+    assert "completeness not checked" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "[in#0/matroska,webm @ 0x55] File ended prematurely\n",
+        "[in#0/matroska,webm @ 0x55] Element at 0x18f5e3 ending at 0x191876 exceeds containing master element\n",
+        "[in#0/matroska,webm @ 0x55] Error during demuxing: Input/output error\n",
+        "[matroska,webm @ 0x55] Read error\n",
+    ],
+)
+def test_an_extraction_that_reports_a_cut_or_unreadable_input_has_failed(capsys, stderr):
+    class Result:
+        returncode = 0
+
+    Result.stderr = stderr
+
+    assert es.extract_ass("video.mkv", 0, "out.ass", run=lambda *a, **k: Result()) is False
+    assert stderr.strip() in capsys.readouterr().err

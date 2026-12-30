@@ -18,13 +18,14 @@ Nothing here marks an episode `"reviewed"`, because unflagged lines may still ne
 The repository README says so up front. Decision 11 is untouched; export_reviewed.py's
 stricter manifest remains the tool for a future reviewed release.
 
-Per episode: the dialogue-only `.srt` and the merged `.ass` (stored compressed as
-`.ass.xz`, stdlib lzma, deterministic, so the repository stays under GitHub's size
+Per episode: the merged `.ass` and the dialogue-only `.srt` derived from it, never from
+`.dubtitles.conf.json`, which holds the pre-repair text (#475). The `.ass` is stored compressed as
+`.ass.xz` ( stdlib lzma, deterministic, so the repository stays under GitHub's size
 limits; the `.srt` stays readable plain text). The stamp's recorded delivery mode picks the
 source, never the publisher's own `OUTPUT_MODE`: a `mux` stamp is read from the muxed
 video's own "Dubtitles"-titled subtitle stream (the track mux.py wrote INTO the file); a
 `sidecar` stamp is read from the delivered sidecar the stamp owns by name, size and mtime
-(a delivered `.ass` also gets the dialogue `.srt` from `.dubtitles.conf.json`; a delivered
+(a delivered `.ass` also yields the dialogue `.srt`; a delivered
 `.srt` is published as the `.srt` alone). The sidecar is opened without following symlinks
 and the open file must still match the stamp's recorded size and mtime. A stamp that is
 missing or unreadable at export time, or a sidecar stamp whose file is missing, symlinked or
@@ -63,7 +64,7 @@ import pysubs2
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import decisions
-import reflow
+import dub_signs_merge
 import review_record
 import unresolved
 from common import (
@@ -97,6 +98,13 @@ REVIEW_SUFFIX = review_record.REVIEW_SUFFIX
 STATUS_RANK = {status: rank for rank, status in enumerate(("unreviewed", "partially_reviewed", "reviewed"))}
 # The dialogue style dub_signs_merge gives our own lines in a merged .ass; every other event there is a sign or a song.
 DIALOGUE_STYLE = "Dubtitles"
+# conf.json cards that may follow the track's last dialogue line before the track counts as cut short (#475). Repair and
+# review drop the odd closing card; the shortest known truncation loses ten.
+MAX_CARDS_AFTER_LAST_CUE = 5
+# What ffmpeg prints, while still returning 0, when its input ends early or cannot be read.
+FFMPEG_CUT_INPUT = re.compile(
+    r"ended prematurely|exceeds containing master element|error during demuxing|read error|input/output error", re.I
+)
 
 
 class PublishedFilesRestoreError(RuntimeError):
@@ -357,23 +365,38 @@ def completed_episodes(show: str, media_root: str, store: dict | None = None) ->
     return stems
 
 
-def dialogue_srt(stem: str) -> str | None:
-    """The dialogue-only SRT rebuilt from `.dubtitles.conf.json`. None (never raises) when
-    the file is missing or unparseable -- this runs inside a loop over hundreds of real
-    episodes and one bad conf.json must not abort the batch."""
-    try:
-        with open(out_path(stem + CONF_SUFFIX), encoding="utf-8") as f:  # generate.py wrote it through out_for()
-            cards = json.load(f)
-    except (OSError, ValueError):
+def _dialogue_events(subs: pysubs2.SSAFile) -> list:
+    """The spoken lines of a delivered track: its "Dubtitles" events, or every event when the whole track is "Default"
+    (an .srt muxed as it was, because the release had no signs). Signs and songs are never dialogue."""
+    events = [ev for ev in subs if not ev.is_comment and ev.plaintext.strip()]
+    styled = [ev for ev in events if ev.style == DIALOGUE_STYLE]
+    if styled:
+        return styled
+    return events if all(ev.style == "Default" for ev in events) else []
+
+
+def _srt_from_events(events: list) -> str:
+    return "\n".join(
+        f"{i}\n{ts_srt(ev.start / 1000)} --> {ts_srt(ev.end / 1000)}\n{ev.plaintext.strip()}\n" for i, ev in enumerate(events, 1)
+    )
+
+
+def _cards_after_track_end(stem: str, subs: pysubs2.SSAFile, events: list) -> int | None:
+    """How many conf.json cards start after the track's last dialogue line, not counting those a song covers (the merge
+    drops them on purpose). None when conf.json holds no cards to compare with."""
+    cards = _episode_cards(stem)
+    if not cards:
         return None
-    try:
-        blocks = [
-            f"{i}\n{ts_srt(c['start'])} --> {ts_srt(c['end'])}\n{reflow.wrap_balance(c['text'])}\n"
-            for i, c in enumerate(cards, 1)
-        ]
-    except (KeyError, TypeError):
-        return None
-    return "\n".join(blocks)
+    last = max(ev.end for ev in events)
+    songs = dub_signs_merge._song_spans(ev for ev in subs if not ev.is_comment)
+    count = 0
+    for card in cards:
+        start, end = _card_time_range(card)
+        if start is None or not str(card.get("text") or "").strip() or start * 1000 < last:
+            continue
+        if not dub_signs_merge._overlaps_any(start * 1000, end * 1000, songs):
+            count += 1
+    return count
 
 
 def probe_duration_seconds(video: str, run=subprocess.run) -> float | None:
@@ -453,7 +476,13 @@ def extract_ass(video: str, stream_index: int, out_path: str, run=subprocess.run
             timeout=60,
             stdin=subprocess.DEVNULL,
         )
-        return result.returncode == 0
+        if result.returncode != 0:
+            return False
+        cut = [line for line in (result.stderr or "").splitlines() if FFMPEG_CUT_INPUT.search(line)]
+        if cut:
+            print(f"export: {video}: ffmpeg could not read the whole input: {cut[0].strip()}", file=sys.stderr)
+            return False
+        return True
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -865,6 +894,9 @@ def export_episode(
     episode: it accepts only our own suffix-named sidecar or a TRACK_NAME-titled track, and
     always computes a partially_reviewed/unreviewed status (never reviewed).
 
+    An `.ass` with no dialogue, or one whose dialogue ends far short of conf.json's cards (a cut-short track), publishes
+    nothing and leaves the published files as they are.
+
     Writes the compressed `.ass.xz` and readable `.srt` (or `.srt` alone for a delivered
     `.srt` sidecar) with the episode's checked-lines record, and returns the manifest entry
     carrying their content hash and file records. ``prior`` is the published manifest entry:
@@ -1013,8 +1045,27 @@ def export_episode(
             )
             return None
 
-        srt_hash_text = dialogue_srt(stem)
-        srt_bytes = srt_hash_text.encode("utf-8") if srt_hash_text is not None else None
+        try:
+            subs = pysubs2.SSAFile.from_string(ass_text, format_="ass")
+            dialogue = _dialogue_events(subs)
+        except Exception as exc:
+            print(f"export: {episode_title}: cannot parse the .ass: {exc}; keeping existing published files", file=sys.stderr)
+            return None
+        if not dialogue:
+            print(f"export: {episode_title}: the .ass has no dialogue; keeping existing published files", file=sys.stderr)
+            return None
+        missing = _cards_after_track_end(stem, subs, dialogue)
+        if missing is None:
+            print(f"export: {episode_title}: no conf.json cards; completeness not checked", file=sys.stderr)
+        elif missing > MAX_CARDS_AFTER_LAST_CUE:
+            print(
+                f"export: {episode_title}: the track looks cut short: {missing} conf.json cards after the track's last "
+                "dialogue; keeping existing published files",
+                file=sys.stderr,
+            )
+            return None
+        srt_hash_text = _srt_from_events(dialogue)
+        srt_bytes = srt_hash_text.encode("utf-8")
     if srt_bytes is not None and len(srt_bytes) > GITHUB_MAX_FILE_BYTES:
         print(
             f"export: {episode_title}: .srt ({len(srt_bytes)} bytes) exceeds GitHub's "
