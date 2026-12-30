@@ -19,3 +19,31 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-b482, branch fix/repair-name-form
 - [ ] `procoder check` has no blocking finding and the suite passes.
 
 ## Evidence
+
+## Result
+
+Done: repair now refuses the reported kind of wrong name form. Verified locally, not pushed.
+
+**Root cause (verified):** `invents_name` already refuses unlisted spellings. The added-name guard (`adds_unheard_name`, `repair.py`) let through a listed but wrong form: it asked only whether the chosen name sounded close enough to the replaced words, never whether another listed name fit better. It also never looked at one name landing twice on two different words.
+
+**Changed**
+
+- `repair.py`: a gained name is refused (`added_name`) when another one-word listed name, unused in the proposal, is spelled closer to the replaced words and sounds the same (equal metaphone) where the chosen one does not.
+- `repair.py`: two different words that become one name, said twice with only space between, are refused, unless a whole listed name holds the pair.
+- Both rules stand aside when the reference has the name. The first needs jellyfish, as the sound check already did.
+- `tests/test_repair_name_form.py`: refusal and admitted cases, invented names.
+- `changelog.d/repair-name-form.md`: fragment.
+
+**Criteria**
+
+1. The four refusal cases failed with the old `repair.py` and pass now. "Never" keeps one existing limit: `invents_name` does not judge words under `glossary.MIN_FUZZY_LEN`.
+2. `test_correct_name_repair_still_applies` passes: correct sibling forms, a reference-backed form, a name called twice, a listed name with a repeated word.
+3. `uv run --extra dev pytest -n auto`: 9098 passed, 2 skipped. `uv run --extra dev procoder check`: 0 blocking.
+
+**Replay (local, no model calls):** old against new guard on 409 changed lines from earlier runs: 0 flips. The three reported wrong repairs are now refused and the correct neighbouring one is still admitted. These are the cases the rules were built on, so this is not held-out evidence.
+
+**Escalations**
+
+- Plain `procoder check`, under system Python 3.14.10, blocks on six test failures in `test_community_glossary.py`, `test_export_subtitles.py` and `test_review_webhooks.py`. The same six fail on the untouched commit 9c8941e6. A close step run outside the project environment would hit this.
+- Not fixed, seen in the notes: a name suffix dropped by a repair, and correct repairs refused by `name_part` and `fits_card`.
+- `procoder check` lists docs that mention `repair.py` (info only); I did not review them.

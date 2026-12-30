@@ -974,10 +974,10 @@ def _sounds_like(old, new, j, listed, rivals):
     return not any(similarity(run, r) > score and sound(r) == sound(run) for r in rivals.difference(new))
 
 
-def _doubles_a_name(old, new, text, names):
+def _doubles_a_name(old, new, text, names, listed):
     """True when two different words of the line both became one of ``names``, said twice with nothing but space between
     (#482). ``old`` and ``new`` are the lower-cased words of the line and of the proposal ``text``. A comma keeps a name
-    called twice."""
+    called twice, and so does a whole ``listed`` name that holds the pair."""
     import difflib
 
     was = {}  # position in the proposal -> the word of the line it stands for
@@ -988,7 +988,10 @@ def _doubles_a_name(old, new, text, names):
     spans = [m.span() for m in re.finditer(r"\w[\w']*", text)]
     for j in range(len(new) - 1):
         if new[j] == new[j + 1] and new[j] in names and j in was and j + 1 in was and was[j] != was[j + 1]:
-            if not text[spans[j][1] : spans[j + 1][0]].strip():
+            in_listed_name = any(
+                new[p : p + len(entry)] == entry for entry in listed for p in range(max(0, j + 2 - len(entry)), j + 1)
+            )
+            if not in_listed_name and not text[spans[j][1] : spans[j + 1][0]].strip():
                 return True
     return False
 
@@ -1029,7 +1032,7 @@ def adds_unheard_name(orig, new, ref, gloss):
     before, after = _said_tokens(orig), _said_tokens(new)
     old, fresh = [low for _core, low in before], [low for _core, low in after]
     in_ref = {low for _core, low in _said_tokens(ref)}
-    if _doubles_a_name(old, fresh, new, names - in_ref):
+    if _doubles_a_name(old, fresh, new, names - in_ref, listed):
         return True
     # Only a whole one-word name can be the form that should have been written instead.
     rivals = {parts[0][1] for parts in map(_said_tokens, entries) if len(parts) == 1}

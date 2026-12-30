@@ -8,7 +8,7 @@ import glossary
 import repair
 
 # 'Mire'/'Mireko' and 'Reli'/'Nrel' are sibling forms; 'Tovi' is what a two-part call gets doubled into.
-NAMES = ["Mire", "Mireko", "Tovi", "Reli", "Nrel"]
+NAMES = ["Mire", "Mireko", "Tovi", "Reli", "Nrel", "Tovi Tovi Brack"]
 
 # A reference that names nobody: the everyday case, and the one where no other guard steps in.
 UNNAMING = "What an awful day."
@@ -34,8 +34,8 @@ def test_sibling_of_the_said_name_is_refused(orig, new):
 @pytest.mark.parametrize(
     "orig, new",
     [
-        ("Your last name is new to me, Tovin Tov?", "Your last name is new to me, Tovi Tovi?"),
-        ("Your last name is new to me, Tovi Tov?", "Your last name is new to me, Tovi Tovi?"),
+        ("Is the shop open today, Tovin Tov?", "Is the shop open today, Tovi Tovi?"),
+        ("Is the shop open today, Tovi Tov?", "Is the shop open today, Tovi Tovi?"),
     ],
 )
 def test_two_different_words_doubled_into_one_name_are_refused(orig, new):
@@ -57,6 +57,9 @@ def test_two_different_words_doubled_into_one_name_are_refused(orig, new):
         ("Is it you, Tovin Tov?", "Is it you, Tovi Tovi?", "Tovi Tovi, is that you?"),
         # a name called twice
         ("Tovin, Tov, wake up.", "Tovi, Tovi, wake up.", ""),
+        # a listed name that itself holds the same word twice
+        ("Tovin Tovi Brack is here.", "Tovi Tovi Brack is here.", UNNAMING),
+        ("Tovin Tov Brack is here.", "Tovi Tovi Brack is here.", UNNAMING),
         # a name the line already said twice
         ("Run, Tovi Tovi.", "Run, Tovi Tovi!", ""),
     ],
