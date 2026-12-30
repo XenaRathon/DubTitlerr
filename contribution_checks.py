@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
 """The automatic checks a subtitle contribution passes before it is published (#224).
 
-No network, no service, no writes and no caller yet: the submission service (#223) and the
-publisher pass in the bytes and get a `Verdict` back.
+A contribution carries only spoken lines and their timings. Contributors send no files, styling
+or signs and songs: the publisher builds the subtitle itself, from what this module returns.
 
-`check_contribution(submission, published)` takes:
+No network, no service, no writes and no caller yet: the submission service (#223) and the
+publisher call `check_contribution(submission, published)`.
 
 - ``submission``: ``{"episode_key": "show/season/episode", "rights_confirmed": True,
-  "duration_seconds": float, "base_sha256": str | None, "files": {"ass": bytes, "srt": bytes}}``.
-  Either file may be left out; the ``.ass`` is uncompressed. Nothing else is accepted, so a
-  contributor cannot say what has been reviewed.
+  "duration_seconds": float, "base_sha256": str | None,
+  "lines": [{"start_ms": int, "end_ms": int, "text": str}, ...]}``. Nothing else is accepted,
+  so a contributor cannot say what has been reviewed.
 - ``published``: ``None`` for an episode with nothing published, else ``{"entry": manifest entry,
   "record": checked-lines record bytes | None, "files": {"ass": bytes | None, "srt": bytes | None}}``
   holding what the publisher has now (the ``.ass`` uncompressed).
 
-A file is accepted only where what is written and what pysubs2 reads are the same: every timing
-line and time field is the one pysubs2 would write for the value it read, every ``.srt`` cue
-body is its text once the style tags are removed, and every section heading pysubs2 sees is a
-known one. Anything it would skip, repair or reinterpret is refused.
+A new episode gets a ``.srt``. A replacement keeps the published formats: in a published ``.ass``
+only the spoken dialogue events are replaced, and every sign, song, style and header stays as
+it was.
+
+Text is refused, never cleaned: nothing that could be read as styling or an override, and no
+character a viewer cannot see. Each rendered file is read back and has to hold exactly the lines
+that were sent.
 
 A refusal lists every reason found. An accepted verdict carries the files to publish, their
 checked-lines record and pointer, the status, the content hash and, for a replacement, the
@@ -28,54 +32,45 @@ compared with the audio.
 
 from __future__ import annotations
 
-import bisect
 import hashlib
 import math
 import re
 import unicodedata
-from collections import Counter
+from collections import deque
 from dataclasses import dataclass
-from itertools import accumulate
 
 import pysubs2
-from pysubs2.formats.subrip import SubripFormat
-from pysubs2.formats.substation import SECTION_HEADING, SubstationFormat
+from pysubs2.formats.substation import SubstationFormat
 
 import publish_gate
+import reflow
 import review_record
+from common import ts_srt
 from tools import export_subtitles
 
-KINDS = ("ass", "srt")
-# The largest published .ass measured 2026-12-29 was 112 MiB uncompressed (0.7 MiB as .ass.xz):
-# heavy sign typesetting. A lower ceiling would refuse the project's own files. The largest
-# published .srt was 95 KB; pysubs2's tag regexes get very slow on hostile ones much larger.
-MAX_BYTES = {"ass": 128 * 1024 * 1024, "srt": 1024 * 1024}
+# The longest published spoken line measured 2026-12-30 was 890 characters and the longest
+# episode 46k: these leave room and keep the line wrapper's work small.
+MAX_LINES = review_record.MAX_LINES
+MAX_LINE_CHARS = 1000
+MAX_TOTAL_CHARS = 128 * 1024
+MAX_MS = 24 * 60 * 60 * 1000
+# A shorter line can round to nothing in the .ass, whose times are centiseconds.
+MIN_LINE_MS = 20
 END_TOLERANCE_S = 0.5
-# Cue edges this close to a checked line are touching it, not on screen with it: .ass times
-# are centiseconds and .srt times milliseconds.
-EDGE_MS = 10
-# Longest lines measured in the published files 2026-12-29: 884k characters for an .ass event
-# (a drawn sign), 14k for an .ass header, under 1k for an .srt block. Longer text is refused
-# before anything parses it.
-MAX_EVENT_LINE = 2 * 1024 * 1024
-MAX_HEADER_LINE = 64 * 1024
-MAX_SRT_BLOCK = 2 * review_record.MAX_TEXT_CHARS
-# pysubs2's heading regex is quadratic on an unclosed bracket, so a longer one never reaches it.
-MAX_HEADING_LINE = 200
-# pysubs2 is also quadratic in a run of spaces or blank lines inside an .srt cue.
-_SRT_LONG_SPACE = re.compile(r"\s{100}")
 
-_FIELDS = {"episode_key", "rights_confirmed", "duration_seconds", "base_sha256", "files"}
+_FIELDS = {"episode_key", "rights_confirmed", "duration_seconds", "base_sha256", "lines"}
+_LINE_FIELDS = {"start_ms", "end_ms", "text"}
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
-_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z")
-_SECTION = re.compile(r"\ufeff?\s*\[(.*)\]\s*\Z")
-# Layer, start, end, then the six fields before the text. pysubs2 fills in defaults for a broken event.
-# Only spaces and tabs may lead: pysubs2 also strips characters a player keeps.
-_EVENT = re.compile(r"[ \t]*(?:Dialogue|Comment):[^,]*,([^,]*),([^,]*),(?:[^,]*,){6}")
-_EDITOR_SECTIONS = ("aegisub project garbage", "aegisub extradata")
-_EMBEDDED_SECTIONS = ("fonts", "graphics")
-_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
-# Every repeat is bounded: these run over untrusted text of any length.
+
+# Override blocks and escapes in .ass, tags in .srt.
+_MARKUP = re.compile(r"[{}<>\\]|&(?:#|[A-Za-z][A-Za-z0-9]{1,31};)")
+# Controls (newlines included), format characters (zero width, text direction), surrogates,
+# private use, unassigned, and the line and paragraph separators.
+_HIDDEN_CATEGORIES = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
+# Characters outside those categories that show nothing: joiners, fillers, variation selectors.
+_BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+
+# Every repeat is bounded: these run over untrusted text.
 # A bare domain needs an ending that is not an English word ("done.It is" is a typo, not a link);
 # any other ending counts when a path follows it, as in a shortened link.
 _LINK = re.compile(
@@ -85,37 +80,11 @@ _LINK = re.compile(
 )
 # Characters that take no space on screen, so a link reads the same with them in it.
 _INVISIBLE = re.compile(r"[\u00ad\u034f\u061c\u180e\u200b-\u200f\u2060-\u2064\ufe00-\ufe0f\ufeff]")
-_TAG = re.compile(r"\{[^}]*\}")  # a tag ends at the first closing brace, whatever it holds
-_BREAK = re.compile(r"\\[Nnh]")
-_OVERRIDE = re.compile(rf"\{{[^{{}}]*\}}|{_BREAK.pattern}")
-_SRT_STYLE_TAG = re.compile(r"</?[ibus]>", re.IGNORECASE)
-# The layouts pysubs2 assumes. A player follows the Format line, so any other one would show
-# something these checks did not read.
-_FORMATS = {
-    "[Events]": "Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text",
-    "[V4+ Styles]": "Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,"
-    "StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding",
-}
-# The only section headers accepted, exactly as written: readers disagree about near misses, so a
-# header one of them skips could hide a layout from these checks. Fonts and Graphics are
-# recognised to be refused by name.
-_HEADERS = frozenset(
-    {
-        "[Script Info]",
-        "[V4+ Styles]",
-        "[Events]",
-        "[Aegisub Project Garbage]",
-        "[Aegisub Extradata]",
-        "[Fonts]",
-        "[Graphics]",
-    }
-)
-# The section each kind of line belongs in.
-_PLACED = {"Style:": "[V4+ Styles]", "Dialogue:": "[Events]", "Comment:": "[Events]"}
 _LOCAL_PATH = re.compile(
     r"(?<![A-Za-z])[A-Za-z]:[\\/](?=[^\\/\s])|\\\\[\w.-]{1,253}\\|(?<![\w.])/(?:home|Users|mnt|media|srv|root|var|tmp)/"
 )
-_LAYOUT_INFO = ("PlayResX", "PlayResY", "LayoutResX", "LayoutResY", "WrapStyle", "ScaledBorderAndShadow", "Collisions", "Timer")
+# Override tags that place or draw something: an event carrying one is typesetting, not speech.
+_TYPESET = re.compile(r"\\(?:pos|move|org|p[1-9])")
 
 
 @dataclass(frozen=True)
@@ -166,34 +135,23 @@ def _positive_seconds(value) -> float | None:
     return seconds if math.isfinite(seconds) and seconds > 0 else None
 
 
-# --- the envelope -----------------------------------------------------------------------
-
-
 def _shows_link(text: str) -> bool:
     return bool(_LINK.search(_INVISIBLE.sub("", unicodedata.normalize("NFKC", text))))
 
 
-def _without_tags(line: str) -> str:
-    """An .ass line without its override tags. Nothing after the last closing brace can be a
-    tag, and leaving it out of the search keeps a run of opening braces from being quadratic."""
-    end = line.rfind("}") + 1
-    return _TAG.sub("", line[:end]) + line[end:]
-
-
-def _heading_text(line: str) -> str:
-    return line.lstrip("\ufeff").strip()
+# --- the envelope -----------------------------------------------------------------------
 
 
 def _envelope(submission) -> tuple:
-    """(key, claimed duration, files) of a well-formed submission."""
+    """(key, claimed duration, lines) of a well-formed submission."""
     if not isinstance(submission, dict):
         raise _refuse("bad_submission", "the submission is not an object")
     reasons = []
-    unknown = sorted(str(name) for name in set(submission) - _FIELDS)
+    unknown = sorted(ascii(name) for name in set(submission) - _FIELDS)
     if unknown:
         reasons.append(Reason("bad_submission", f"unknown field(s): {', '.join(unknown)[:200]}"))
     if submission.get("rights_confirmed") is not True:
-        reasons.append(Reason("rights_not_confirmed", "the contributor has not confirmed they may share the file"))
+        reasons.append(Reason("rights_not_confirmed", "the contributor has not confirmed they may share the lines"))
     key = submission.get("episode_key")
     try:
         review_record.record_path(key)
@@ -204,17 +162,95 @@ def _envelope(submission) -> tuple:
     duration = _positive_seconds(submission.get("duration_seconds"))
     if duration is None:
         reasons.append(Reason("bad_duration", "duration_seconds must be a positive number"))
-    files = submission.get("files")
-    if not (
-        isinstance(files, dict)
-        and set(files) <= set(KINDS)
-        and all(data is None or isinstance(data, bytes) for data in files.values())
-        and any(data is not None for data in files.values())
-    ):
-        reasons.append(Reason("bad_submission", "files must hold the .ass and/or .srt bytes"))
+    lines = submission.get("lines")
+    if not isinstance(lines, list):
+        reasons.append(Reason("bad_submission", "lines must be a list of {start_ms, end_ms, text}"))
     if reasons:
         raise _Refused(*reasons)
-    return key, duration, {kind: files.get(kind) for kind in KINDS}
+    return key, duration, lines
+
+
+# --- the lines ----------------------------------------------------------------------------
+
+
+def _is_ms(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_MS
+
+
+def _check_size(lines: list) -> None:
+    """Bounds checked before anything looks inside the text."""
+    if not lines:
+        raise _refuse("no_dialogue", "there are no lines")
+    if len(lines) > MAX_LINES:
+        raise _refuse("too_large", f"there are more than {MAX_LINES} lines")
+    total = 0
+    for number, line in enumerate(lines, 1):
+        if not (
+            isinstance(line, dict)
+            and set(line) == _LINE_FIELDS
+            and _is_ms(line["start_ms"])
+            and _is_ms(line["end_ms"])
+            and isinstance(line["text"], str)
+        ):
+            raise _refuse("bad_line", f"line {number} is not {{start_ms, end_ms, text}} with whole milliseconds and a string")
+        if len(line["text"]) > MAX_LINE_CHARS:
+            raise _refuse("line_too_long", f"line {number} is over {MAX_LINE_CHARS} characters")
+        total += len(line["text"])
+    if total > MAX_TOTAL_CHARS:
+        raise _refuse("too_large", f"the lines hold more than {MAX_TOTAL_CHARS} characters")
+
+
+def _text_faults(text: str):
+    """(code, what is wrong) for one line's text."""
+    hidden = bool(_BLANK.search(text)) or any(unicodedata.category(char) in _HIDDEN_CATEGORIES for char in text)
+    if hidden:
+        yield "control_chars", "a line break, control, text-direction or invisible character"
+    elif not any(unicodedata.category(char)[0] in "LNPS" for char in text):
+        yield "empty_line", "no visible text"
+    if _MARKUP.search(text):
+        yield "markup", "markup: braces, angle brackets, backslashes and HTML entities are not allowed"
+    if _shows_link(text):
+        yield "link_or_email", "a link or email address"
+    if _LOCAL_PATH.search(text):
+        yield "local_path", "a path from somebody's computer"
+
+
+def _text_reasons(lines: list) -> list:
+    found: dict = {}
+    for number, line in enumerate(lines, 1):
+        for code, what in _text_faults(line["text"]):
+            found.setdefault((code, what), []).append(number)
+    return [
+        Reason(code, f"{len(numbers)} line(s) have {what} (first: line {numbers[0]})") for (code, what), numbers in found.items()
+    ]
+
+
+def _timing_reasons(lines: list, duration: float) -> list:
+    reasons = []
+    short = sum(line["end_ms"] - line["start_ms"] < MIN_LINE_MS for line in lines)
+    if short:
+        reasons.append(Reason("bad_time", f"{short} line(s) do not last at least {MIN_LINE_MS} ms"))
+    if any(b["start_ms"] < a["start_ms"] for a, b in zip(lines, lines[1:], strict=False)):
+        reasons.append(Reason("out_of_order", "the lines are out of time order"))
+    overlaps, shown_until = 0, 0
+    for line in sorted(lines, key=lambda c: (c["start_ms"], c["end_ms"])):
+        overlaps += line["start_ms"] < shown_until
+        shown_until = max(shown_until, line["end_ms"])
+    if overlaps:
+        reasons.append(Reason("overlap", f"{overlaps} line(s) overlap another"))
+    last = shown_until / 1000
+    if last > duration + END_TOLERANCE_S:
+        reasons.append(Reason("past_end", f"a line ends at {last:.1f}s, after the episode's {duration:.1f}s"))
+    if last / duration < publish_gate.MIN_COVER:
+        reasons.append(
+            Reason("low_coverage", f"the lines stop at {last:.1f}s of {duration:.1f}s ({last / duration:.0%} of the episode)")
+        )
+    per_minute = len(lines) / (duration / 60)
+    if per_minute < publish_gate.MIN_CARDS_PER_MIN:
+        reasons.append(
+            Reason("too_few_cards", f"there are {per_minute:.1f} lines per minute (at least {publish_gate.MIN_CARDS_PER_MIN:g})")
+        )
+    return reasons
 
 
 # --- what is already published -----------------------------------------------------------
@@ -258,331 +294,112 @@ def _published_state(key: str, published) -> tuple:
         raise _refuse("published_unverifiable", f"what is published cannot be verified: {exc}") from exc
 
 
-# --- one submitted file ------------------------------------------------------------------
+# --- rendering ------------------------------------------------------------------------------
 
 
-def _strip_sections(data: bytes) -> tuple:
-    """(.ass bytes without editor state, stripped?, embedded section found?). The editor's project
-    sections hold the paths of the files the author had open and play no part in playback."""
-    kept, skipping, stripped, embedded = [], False, False, False
-    for line in _LINE.findall(data.decode("utf-8")):
-        section = _SECTION.match(line.rstrip("\r\n"))
-        if section:
-            name = section.group(1).strip().casefold()
-            skipping = name in _EDITOR_SECTIONS
-            stripped = stripped or skipping
-            embedded = embedded or name in _EMBEDDED_SECTIONS
-        if not skipping:
-            kept.append(line)
-    return ("".join(kept).encode("utf-8") if stripped else data), stripped, embedded
+def _wrap(text: str) -> str:
+    """The project's line wrapping, except where it would put a number alone on a later line:
+    a .srt reader takes that for the next cue's number and drops it."""
+    wrapped = reflow.wrap_balance(text)
+    return text if any(part.isdigit() for part in wrapped.split("\n")[1:]) else wrapped
 
 
-def _ass_events(lines: list) -> list:
-    """The (start, end) fields as written of every event line, refusing a layout two readers could take differently: each
-    of [V4+ Styles] and [Events] once, with its one standard Format line ahead of its entries."""
-    section, seen, formatted, events = "", Counter(), Counter(), []
-    for line in lines:
-        bare = _heading_text(line)
-        # pysubs2's own test for a heading, which allows a few characters before the bracket.
-        if bare.startswith("[") or SECTION_HEADING.match(bare):
-            section = line.lstrip("\ufeff").rstrip(" \t")
-            if section not in _HEADERS:
-                raise _refuse("bad_format", f"the .ass has an unknown section line: {section[:60]!r}")
-            seen[section] += 1
-            continue
-        keyword = bare.partition(":")[0] + ":"
-        if _PLACED.get(keyword, section) != section:
-            raise _refuse("bad_format", f"the .ass has a {keyword} line outside {_PLACED[keyword]}")
-        if section not in _FORMATS:
-            continue
-        if bare and not bare.startswith(";") and keyword not in ("Format:", *_PLACED):
-            raise _refuse("bad_format", f"the .ass {section} section has a line that is not read: {bare[:60]!r}")
-        if keyword == "Format:":
-            fields = ",".join(field.strip() for field in bare.partition(":")[2].split(","))
-            if fields != _FORMATS[section]:
-                raise _refuse("bad_format", f"the .ass {section} section has a non-standard Format line")
-            formatted[section] += 1
-        elif keyword in _PLACED:
-            if not formatted[section]:
-                raise _refuse("bad_format", f"the .ass {section} section has no Format line before its entries")
-            if section == "[Events]":
-                fields = _EVENT.match(line)
-                if not fields:
-                    raise _refuse("bad_format", "the .ass has a malformed event line")
-                events.append((fields[1].strip(), fields[2].strip()))
-    for name in _FORMATS:
-        if seen[name] != 1 or formatted[name] != 1:
-            raise _refuse("bad_format", f"the .ass needs one {name} section with one Format line")
-    return events
+def _events(text: str, kind: str) -> pysubs2.SSAFile:
+    return pysubs2.SSAFile.from_string(text, format_=kind)
 
 
-def _srt_timing_lines(lines: list) -> list:
-    """Indexes of every line pysubs2 or a player could take for a timing line."""
-    return [i for i, line in enumerate(lines) if "-->" in line or len(SubripFormat.TIMESTAMP.findall(line)) == 2]
+def _render_srt(lines: list) -> str:
+    """The cue layout the pipeline writes (generate.py, repair.py)."""
+    text = "".join(
+        f"{number}\n{ts_srt(line['start_ms'] / 1000)} --> {ts_srt(line['end_ms'] / 1000)}\n{_wrap(line['text'])}\n\n"
+        for number, line in enumerate(lines, 1)
+    )
+    read = [(e.start, e.end, review_record.canonical_text(e.text)) for e in _events(text, "srt")]
+    if read != [(line["start_ms"], line["end_ms"], line["text"]) for line in lines]:
+        raise _refuse("render_failed", "the .srt built from these lines does not read back as them")
+    return text
 
 
-def _srt_cues(lines: list) -> list:
-    """(timing line, body) of each cue, the body exactly as written, less the next cue's number."""
-    starts = _srt_timing_lines(lines)
-    cues = []
-    for start, stop in zip(starts, [*starts[1:], len(lines)], strict=False):
-        body = lines[start + 1 : stop]
-        if stop < len(lines) and len(body) >= 2 and body[-1].strip().isdigit() and not body[-2].strip():
-            body = body[:-1]
-        cues.append((lines[start].strip(), "\n".join(body).strip()))
-    return cues
+def _dialogue_style(subs: pysubs2.SSAFile) -> str:
+    """The style of the spoken lines: ours in a merged .ass, else the only one a dialogue-only
+    file uses."""
+    if export_subtitles.DIALOGUE_STYLE in subs.styles:
+        return export_subtitles.DIALOGUE_STYLE
+    shown = [event for event in subs if not event.is_comment]
+    used = {event.style for event in shown}
+    if len(used) != 1 or any(_TYPESET.search(event.text) for event in shown):
+        raise _refuse("unsupported_published", "the speech in the published .ass cannot be told apart from its signs")
+    return used.pop()
 
 
-def _check_srt_as_written(lines: list, subs) -> None:
-    """Refuse unless each timing line and body is what pysubs2 read from it."""
-    cues = _srt_cues(lines)
-    before = "\n".join(lines[: _srt_timing_lines(lines)[0]]).strip() if cues else ""
-    if before and not before.isdigit():  # pysubs2 drops whatever precedes the first timing line
-        raise _refuse("bad_format", f"the .srt has text before its first cue: {before[:60]!r}")
-    if len(cues) != len(subs):
-        raise _refuse("bad_format", f"the .srt has {len(cues)} timing line(s) and {len(subs)} cue(s) could be read")
-    stamp = SubripFormat.ms_to_timestamp
-    for (times, body), event in zip(cues, subs, strict=True):
-        if times != f"{stamp(event.start)} --> {stamp(event.end)}":
-            raise _refuse("bad_format", f"the .srt has a timing line that is not HH:MM:SS,mmm --> HH:MM:SS,mmm: {times[:60]!r}")
-        written = _SRT_STYLE_TAG.sub("", body)
-        if event.plaintext != written:
-            code, what = ("markup", "markup other than <i>, <b>, <u> and <s>") if "<" in written else ("bad_format", "text")
-            raise _refuse(code, f"the .srt has {what} that would not be shown as written: {body[:60]!r}")
+def _event_style(line: str) -> str | None:
+    fields = line.split(",", 9)
+    return fields[3] if line.startswith("Dialogue:") and len(fields) == 10 else None
 
 
-def _check_ass_as_written(fields: list, subs) -> None:
-    if len(fields) != len(subs):
-        raise _refuse("bad_format", f"the .ass has {len(fields)} event line(s) and {len(subs)} could be read")
-    if subs.fonts_opaque or subs.graphics_opaque:
-        raise _refuse("embedded_data", "the .ass carries embedded fonts or graphics")
+def _event_values(event) -> tuple:
+    names = ("type", "start", "end", "style", "layer", "name", "marginl", "marginr", "marginv", "effect", "text")
+    return tuple(getattr(event, name) for name in names)
+
+
+def _render_ass(published: str, lines: list) -> str:
+    """The published .ass with its spoken events replaced. It is edited as text, so every other
+    line stays as written; a line that did not change keeps its own event."""
     stamp = SubstationFormat.ms_to_timestamp
-    for written, event in zip(fields, subs, strict=True):
-        if written != (stamp(event.start), stamp(event.end)):
-            raise _refuse("bad_format", f"the .ass has a time that is not H:MM:SS.cc: {', '.join(written)[:60]!r}")
+    subs = _events(published, "ass")
+    style = _dialogue_style(subs)
 
+    def is_ours(event):
+        return not event.is_comment and event.style == style
 
-def _parse(kind: str, text: str):
-    """The parsed file, refusing one pysubs2 would read as something other than what is written."""
-    lines = text.split("\n")
-    written = lines if kind == "srt" else _ass_events(lines)
-    try:
-        subs = pysubs2.SSAFile.from_string(text, format_=kind)
-        (_check_srt_as_written if kind == "srt" else _check_ass_as_written)(written, subs)
-        if not subs:
-            raise _refuse("no_dialogue", f"the .{kind} has no cues")
-        # The exporter's reader guesses the format from the first 10000 characters only.
-        if pysubs2.formats.autodetect_format(text[:10000]) != kind:
-            raise ValueError("the content is not that format")
-    except _Refused:
-        raise
-    except Exception as exc:  # pysubs2 raises many types on hostile input
-        raise _refuse("bad_format", f"the .{kind} cannot be read: {exc}") from exc
-    return subs
+    rows = published.split("\n")
+    slots = [index for index, row in enumerate(rows) if _event_style(row) == style]
+    old = dict(zip(slots, filter(is_ours, subs), strict=True))
+    kept = {(stamp(e.start), stamp(e.end), review_record.canonical_text(e.text)): rows[i] for i, e in old.items()}
 
+    pending = deque()
+    for line in lines:
+        start, end = stamp(line["start_ms"]), stamp(line["end_ms"])
+        text = _wrap(line["text"]).replace("\n", r"\N")
+        row = kept.get((start, end, line["text"])) or f"Dialogue: 0,{start},{end},{style},,0,0,0,,{text}"
+        pending.append((line["start_ms"], row))
 
-def _safety_reasons(kind: str, text: str, subs, cards: list) -> list:
-    """Links are looked for in everything a viewer sees (not in comments or headers, where fansub
-    credits keep theirs), control characters in the spoken lines, local paths in the spoken lines
-    and .ass headers."""
-    plain = "\n".join(review_record.canonical_text(card["text"]) for card in cards)
-    if kind == "srt":
-        spoken, headers, visible = text, "", _SRT_STYLE_TAG.sub("", text)
-    else:
-        spoken = "\n".join(card["text"] for card in cards)
-        headers = "\n".join(line for line in text.split("\n") if not line.startswith("Dialogue:"))
-        shown = (event.text for event in subs or () if not event.is_comment)
-        visible = "\n".join(_BREAK.sub(" ", _without_tags(line)) for line in shown)
-    reasons = []
-    if "\x00" in text or _CONTROL.search(spoken):
-        reasons.append(Reason("control_chars", f"the .{kind} contains control or text-direction characters"))
-    if _shows_link(visible):
-        reasons.append(Reason("link_or_email", f"the .{kind} shows a link or email address"))
-    if _LOCAL_PATH.search(plain) or _LOCAL_PATH.search(headers):
-        reasons.append(Reason("local_path", f"the .{kind} contains a path from somebody's computer"))
-    return reasons
-
-
-def _overlong(kind: str, text: str) -> bool:
-    """Lengths checked before anything parses the file. An .srt cue runs to the next timing line,
-    blank lines included."""
-    if kind == "srt" and _SRT_LONG_SPACE.search(text):
-        return True
-    block = 0
-    for line in text.split("\n"):
-        if kind == "ass":
-            limit = MAX_EVENT_LINE if line.startswith(("Dialogue:", "Comment:")) else MAX_HEADER_LINE
-            if "[" in _heading_text(line)[:4]:
-                limit = MAX_HEADING_LINE
-            if len(line) > limit:
-                return True
-        else:
-            if len(line) > review_record.MAX_TEXT_CHARS:
-                return True
-            block = 0 if _srt_timing_lines([line]) else block + len(line) + 1
-            if block > MAX_SRT_BLOCK:
-                return True
-    return False
-
-
-def _spoken_cards(kind: str, text: str, subs) -> list:
-    """The spoken lines as the exporter reads them, after bounding what its regexes will see."""
-    merged = kind == "ass" and export_subtitles.DIALOGUE_STYLE in subs.styles
-    for event in subs:
-        if event.is_comment or (merged and event.style != export_subtitles.DIALOGUE_STYLE):
+    out, after = [], None
+    for index, row in enumerate(rows):
+        if index not in old:
+            out.append(row)
             continue
-        if len(event.text) > review_record.MAX_TEXT_CHARS:
-            raise _refuse("line_too_long", f"the .{kind} has a spoken line over {review_record.MAX_TEXT_CHARS} characters")
-        if "{" in _OVERRIDE.sub("", event.text):
-            raise _refuse("bad_format", f"the .{kind} has a spoken line with an unclosed override tag")
-    cards = export_subtitles._published_cards(*((text, None) if kind == "ass" else (None, text)))
-    if not cards:
-        raise _refuse("no_dialogue", f"the .{kind} has no spoken lines")
-    return cards
+        while pending and pending[0][0] <= old[index].start:
+            out.append(pending.popleft()[1])
+        after = len(out)
+    if after is None:  # no spoken event to take the place of: after the last event line
+        after = 1 + max(i for i, row in enumerate(out) if row.startswith(("Dialogue:", "Comment:", "Format:")))
+    out[after:after] = [row for _start, row in pending]
+    text = "\n".join(out)
+
+    fresh = _events(text, "ass")
+    read = sorted((stamp(e.start), stamp(e.end), review_record.canonical_text(e.text)) for e in filter(is_ours, fresh))
+    sent = [(stamp(line["start_ms"]), stamp(line["end_ms"]), line["text"]) for line in lines]
+    others = [_event_values(e) for e in subs if not is_ours(e)]
+    if read != sent or others != [_event_values(e) for e in fresh if not is_ours(e)]:
+        raise _refuse("render_failed", "the .ass built from these lines does not read back as them")
+    return text
 
 
-def _timing_reasons(kind: str, cards: list, events: list, duration: float) -> list:
-    """Order, overlap and coverage are judged on the spoken cards; a time that cannot be right is
-    refused in any event shown, signs included."""
-    reasons = []
-
-    def fault(code, message):
-        reasons.append(Reason(code, f"the .{kind} {message}"))
-
-    empty = sum(card["end_ms"] <= card["start_ms"] for card in cards)
-    empty = max(empty, sum(event.end < event.start for event in events))
-    if empty:
-        fault("bad_time", f"has {empty} line(s) that do not end after they start")
-    if any(b["start_ms"] < a["start_ms"] for a, b in zip(cards, cards[1:], strict=False)):
-        fault("out_of_order", "has lines out of time order")
-    overlaps, shown_until = 0, 0
-    for card in sorted(cards, key=lambda c: (c["start_ms"], c["end_ms"])):
-        overlaps += card["start_ms"] < shown_until
-        shown_until = max(shown_until, card["end_ms"])
-    if overlaps:
-        fault("overlap", f"has {overlaps} overlapping line(s)")
-    last = shown_until / 1000
-    latest = max([shown_until, *(event.end for event in events)]) / 1000
-    if latest > duration + END_TOLERANCE_S:
-        fault("past_end", f"has a line ending at {latest:.1f}s, after the episode's {duration:.1f}s")
-    if last / duration < publish_gate.MIN_COVER:
-        fault("low_coverage", f"stops at {last:.1f}s of {duration:.1f}s ({last / duration:.0%} of the episode)")
-    per_minute = len(cards) / (duration / 60)
-    if per_minute < publish_gate.MIN_CARDS_PER_MIN:
-        fault("too_few_cards", f"has {per_minute:.1f} lines per minute (at least {publish_gate.MIN_CARDS_PER_MIN:g})")
-    return reasons
+def _render(lines: list, old_files: dict | None) -> dict:
+    """The files to publish: a .srt for a new episode, else the formats already published."""
+    ass = old_files["ass"] if old_files else None
+    srt = old_files is None or old_files["srt"] is not None
+    return {
+        "ass": None if ass is None else _render_ass(_text_of(ass), lines).encode("utf-8"),
+        "srt": _render_srt(lines).encode("utf-8") if srt else None,
+    }
 
 
-def _check_file(kind: str, data: bytes, duration: float) -> tuple:
-    """(bytes to publish, note or None, reasons)."""
-    if len(data) > MAX_BYTES[kind]:
-        return data, None, [Reason("too_large", f"the .{kind} is over {MAX_BYTES[kind]} bytes")]
-    try:
-        raw = _text_of(data)
-    except UnicodeDecodeError:
-        return data, None, [Reason("bad_encoding", f"the .{kind} is not UTF-8")]
-    if _overlong(kind, raw):
-        return data, None, [Reason("line_too_long", f"the .{kind} has a line or cue too long to be a subtitle")]
-    note, reasons = None, []
-    if kind == "ass":
-        data, stripped, embedded = _strip_sections(data)
-        if stripped:
-            note = "removed the Aegisub editor sections from the .ass (they hold local file paths)"
-        if embedded:
-            reasons.append(Reason("embedded_data", "the .ass carries embedded fonts or graphics"))
-    text = _text_of(data)
-    subs = None
-    try:
-        subs = _parse(kind, text)
-        cards = _spoken_cards(kind, text, subs)
-    except _Refused as exc:
-        return data, note, reasons + list(exc.reasons) + _safety_reasons(kind, text, subs, [])
-    events = [event for event in subs if not event.is_comment]
-    return data, note, reasons + _safety_reasons(kind, text, subs, cards) + _timing_reasons(kind, cards, events, duration)
-
-
-# --- human review ------------------------------------------------------------------------
-
-
-def _timed_items(kind: str, data: bytes) -> tuple:
-    """(everything a player would show as (start, end, ...), the parsed file), each item holding
-    its fields as written. Refuses a file that is not read as written."""
-    if kind == "ass":
-        data = _strip_sections(data)[0]
-    text = _text_of(data)
-    if _overlong(kind, text):
-        raise _refuse("line_too_long", f"the .{kind} has a line or cue too long to be a subtitle")
-    subs = _parse(kind, text)
-    lines = text.split("\n")
-    if kind == "srt":
-        return [(event.start, event.end, body) for event, (_times, body) in zip(subs, _srt_cues(lines), strict=True)], subs
-    written = [line.strip().partition(":") for line in lines if line.strip().startswith(("Dialogue:", "Comment:"))]
-    items = []
-    for event, (keyword, _colon, rest) in zip(subs, written, strict=True):
-        if keyword == "Dialogue":
-            layer, _start, _end, style, _name, *others = rest.strip().split(",", 9)
-            items.append((event.start, event.end, style, layer, *others))
-    return items, subs
-
-
-def _on_screen(items: list, windows: list) -> Counter:
-    """The items visible during any of the windows."""
-    windows = sorted(windows)
-    starts = [start for start, _end in windows]
-    shown_until = list(accumulate((end for _start, end in windows), max))
-
-    def visible(item):
-        before = bisect.bisect_left(starts, item[1] - EDGE_MS)
-        return before > 0 and shown_until[before - 1] > item[0] + EDGE_MS
-
-    return Counter(item for item in items if visible(item))
-
-
-def _style_lines(data: bytes) -> dict:
-    lines = (line.strip() for line in _text_of(data).split("\n"))
-    return {line.partition(":")[2].split(",")[0].strip(): line for line in lines if line.startswith("Style:")}
-
-
-def _screen_changed(kind: str, old: bytes | None, new: bytes, checked: list) -> bool:
-    """True when what a viewer sees during a checked line differs in this format. A format not
-    published before may only show the checked lines themselves at those times."""
-    windows = [(line["start_ms"], line["end_ms"]) for line in checked]
-    items, fresh = _timed_items(kind, new)
-    if old is not None:
-        try:
-            old_items, prior = _timed_items(kind, old)
-        except _Refused:  # what it shows cannot be known, so nothing may be said to match it
-            return True
-    if old is None:
-        known = {(line["start_ms"], line["end_ms"], line["text_sha256"]) for line in checked}
-        return any(
-            (e[0], e[1], review_record.text_sha256(_SRT_STYLE_TAG.sub("", e[-1]))) not in known
-            for e in _on_screen(items, windows)
-        )
-    if _on_screen(old_items, windows) != _on_screen(items, windows):
-        return True
-    if kind != "ass":
-        return False
-    # Styles as written: pysubs2 puts a default in place of a value it cannot read.
-    written = _style_lines(new)
-    return any(written.get(name) != line for name, line in _style_lines(old).items()) or any(
-        prior.info.get(name) != fresh.info.get(name) for name in _LAYOUT_INFO
-    )
-
-
-def _review_reasons(entry: dict, prior: dict | None, record: dict | None, old_files: dict, files: dict) -> list:
-    """Why publishing `record` with `files` would replace something a person has reviewed."""
-    if entry["status"] == "reviewed" or (prior and prior["declared_reviewed"]):
-        return [Reason("reviewed", "the published file has been reviewed; an unreviewed file never replaces it")]
-    checked = [line for line in prior["lines"] if line["checked"]] if prior else []
-    if not checked:
-        return []
-    changed = bool(review_record.check_loss(prior, record)) or any(
-        files[kind] is not None and _screen_changed(kind, old_files[kind], files[kind], checked) for kind in KINDS
-    )
-    if not changed:
-        return []
-    return [Reason("needs_second_install", "it changes what is shown during a line a person has checked")]
+def _spoken(ass: bytes | None, srt: bytes | None) -> list:
+    """The spoken lines as the exporter reads them, in comparable form."""
+    cards = export_subtitles._published_cards(*(None if data is None else _text_of(data) for data in (ass, srt)))
+    return [(card["start_ms"], card["end_ms"], review_record.canonical_text(card["text"])) for card in cards]
 
 
 # --- the verdict -------------------------------------------------------------------------
@@ -595,18 +412,20 @@ def check_contribution(submission, published=None) -> Verdict:
     except _Refused as exc:
         return Verdict(False, exc.reasons)
     except Exception as exc:  # an unforeseen input is refused, never published
-        return Verdict(False, (Reason("check_failed", f"the checks could not finish: {type(exc).__name__}: {exc}"),))
+        return Verdict(False, (Reason("check_failed", f"the checks could not finish: {type(exc).__name__}: {ascii(exc)[:200]}"),))
 
 
 def _check(submission, published) -> Verdict:
-    key, duration, files = _envelope(submission)
+    key, duration, sent = _envelope(submission)
     entry = prior = old_files = None
     if published is not None:
         entry, prior, old_files = _published_state(key, published)
     if submission.get("base_sha256") != (entry["sha256"] if entry else None):
         raise _refuse("stale_base", "it was not made from the version that is published now")
+    if entry and (entry["status"] == "reviewed" or (prior and prior["declared_reviewed"])):
+        raise _refuse("reviewed", "the published file has been reviewed; an unreviewed file never replaces it")
 
-    notes, reasons = [], []
+    notes = []
     if entry:
         known = _positive_seconds(entry.get("duration_seconds"))
         if known is None:
@@ -615,22 +434,19 @@ def _check(submission, published) -> Verdict:
             if abs(known - duration) > END_TOLERANCE_S:
                 notes.append(f"used the published duration {known:.1f}s, not the contributor's {duration:.1f}s")
             duration = known
-        for kind in KINDS:
-            if old_files[kind] is not None and files[kind] is None:
-                reasons.append(Reason("format_dropped", f"the published .{kind} is missing from the contribution"))
-    for kind in KINDS:
-        if files[kind] is None:
-            continue
-        files[kind], note, found = _check_file(kind, files[kind], duration)
-        notes += [note] if note else []
-        reasons += found
+
+    _check_size(sent)
+    reasons = _text_reasons(sent) + _timing_reasons(sent, duration)
     if reasons:
         raise _Refused(*reasons)
+    # Only whitespace is left to tidy: anything canonical_text would strip has been refused.
+    lines = [{**line, "text": review_record.canonical_text(line["text"])} for line in sent]
 
-    ass_text, srt_text = (None if files[kind] is None else _text_of(files[kind]) for kind in KINDS)
-    digest = export_subtitles.content_hash(ass_text, srt_text)
-    if entry and digest == entry["sha256"]:
-        raise _refuse("unchanged", "it is identical to what is published")
+    files = _render(lines, old_files)
+    if entry and _spoken(files["ass"], files["srt"]) == _spoken(old_files["ass"], old_files["srt"]):
+        raise _refuse("unchanged", "its lines are the ones published now")
+
+    ass_text, srt_text = (None if files[kind] is None else _text_of(files[kind]) for kind in ("ass", "srt"))
     subtitle = export_subtitles._subtitle_hashes(files["ass"], files["srt"])
     cards = export_subtitles._published_cards(ass_text, srt_text)
     try:
@@ -642,14 +458,13 @@ def _check(submission, published) -> Verdict:
             record = review_record.new_record(key, subtitle, cards)
         data, pointer = export_subtitles._record_file(key, record)
     except review_record.ReviewRecordError as exc:
-        raise _refuse("bad_format", f"its lines cannot be recorded: {exc}") from exc
+        raise _refuse("bad_line", f"the lines cannot be recorded: {exc}") from exc
 
     status = review_record.manifest_status(record)
     replaces = None
     if entry:
-        reasons = _review_reasons(entry, prior, record, old_files, files)
-        if reasons:
-            raise _Refused(*reasons)
+        if prior and review_record.check_loss(prior, record):
+            raise _refuse("needs_second_install", "it changes a line a person has checked")
         status = export_subtitles._higher_status(entry["status"], status)
         replaces = {
             "sha256": entry["sha256"],
@@ -662,7 +477,7 @@ def _check(submission, published) -> Verdict:
         files=files,
         record=data,
         record_pointer=pointer,
-        sha256=digest,
+        sha256=export_subtitles.content_hash(ass_text, srt_text),
         replaces=replaces,
         notes=tuple(notes),
     )
