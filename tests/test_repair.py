@@ -4771,6 +4771,18 @@ def test_default_backends_keep_outage_like_statuses_unreachable(monkeypatch, cal
     assert call("P", None) == repair.LLM_UNREACHABLE and repair._take_reject() is None
 
 
+@_BACKEND_CALLS
+def test_default_backends_drop_an_earlier_rejection_on_entry(monkeypatch, call):
+    """#463: a leftover rejection from an earlier call must not be read as this call's."""
+
+    def boom(url, body, headers=None):
+        raise repair._HttpError(408, "x")
+
+    monkeypatch.setattr(repair, "_post_json", boom)
+    monkeypatch.setattr(repair, "_last_reject", 400)
+    assert call("P", None) == repair.LLM_UNREACHABLE and repair._take_reject() is None
+
+
 def test_default_backends_keep_transport_errors_unreachable(monkeypatch):
     """GUARD: passes on the old code."""
     monkeypatch.setattr(repair, "_post_json", lambda *a, **k: (_ for _ in ()).throw(OSError("down")))
