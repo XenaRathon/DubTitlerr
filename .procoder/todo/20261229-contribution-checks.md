@@ -27,7 +27,7 @@ Build the checks as a standalone module with no network and no service, for the 
 
 ## Result
 
-The checks are built as `contribution_checks.py` and committed on `feat/contribution-checks` (not pushed): commits `24c9bd51`, `5b9b87b8` and this Result. Nothing calls it yet. Acceptance boxes are left for close.
+The checks are built as `contribution_checks.py` and committed on `feat/contribution-checks` (not pushed): commits `24c9bd51`, `5b9b87b8` and `2ce091d2`, then `origin/main` merged in (`186504fa`, which brings #448's waiting-proposal changes to `review_record.py`). Nothing calls it yet. Acceptance boxes are left for close.
 
 ### What changed
 
@@ -62,7 +62,7 @@ The checks are built as `contribution_checks.py` and committed on `feat/contribu
 
    As a correction (every line checked but one, that line edited): 192 of 192 accepted; the `.ass` edit applied in all, the `.srt` edit in 144. The slowest of the 16 runs on the largest files took 9 s.
 
-6. **Tests and gate:** tests written first and seen failing. Full suite with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: 8366 passed, 1 skipped. `procoder check --paths-from` over the changed files: 0 blocking. Both need `../DubTitlerr/.venv/bin` on `PATH`; without it three `publish_backfill` tests in `tests/test_export_subtitles.py` fail here.
+6. **Tests and gate:** tests written first and seen failing. Full suite with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: 8383 passed, 1 skipped after the merge (the corpus run above is from before it). `procoder check --paths-from` over the changed files: 0 blocking. Both need `../DubTitlerr/.venv/bin` on `PATH`; without it three `publish_backfill` tests in `tests/test_export_subtitles.py` fail here.
 
 ### Escalations
 
