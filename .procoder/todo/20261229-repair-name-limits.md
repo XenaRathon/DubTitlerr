@@ -68,3 +68,12 @@ Replay of the saved replies of name-run-6 (5 episodes, LongCat 2.6), no new mode
 4. **Overlap:** open PRs touching the same files: #455 (the base branch), #410 and #293 (`repair.py`), #411, #428, #429 (`docs/wiki/Reference.md`).
 
 Not pushed.
+
+### Result (reviewer fix round)
+
+Reviewer F1 fixed in `ec2a8a10`: `docs/wiki/Reference.md` was reformatted with the repo formatter (`procoder format`), re-padding the review-queue table rows after the widened `rejected_guard` row. No code changed.
+
+- `procoder check docs/wiki/Reference.md`: 1 clean, 0 unformatted, 0 blocking.
+- `procoder check --paths-from` the branch-changed files: 8 clean, 0 unformatted, 0 blocking.
+- Full suite, `PYTEST_XDIST_AUTO_NUM_WORKERS=8 python -m pytest -q`: exit 0 (known `test_repair_transport_retry.py` thread warning from an untouched test).
+- Committed with the hooks enabled; not pushed.
