@@ -13,7 +13,8 @@ import json
 import os
 import tempfile
 
-SCHEMA_VERSION = 5  # v5: duration_flags added (null when detector did not run). v4: rule_*_evaluated /
+SCHEMA_VERSION = 6  # v6: skip_window_* counters added (issue #441 skipped-window recovery). v5: duration_flags
+# added (null when detector did not run). v4: rule_*_evaluated /
 # rule_*_activated liveness counters. v3: the restore_* counters added (punctuation restoration). Zero
 # in a v2 sidecar means "not counted", not "no run was restored".
 # v2: over_chars counter added; cards_before,
@@ -65,6 +66,14 @@ COUNTERS = (
     "restore_rejected_guard",
     "restore_empty",
     "restore_words_repunctuated",
+    # faster-whisper skipped-window recovery (issue #441)
+    "skip_window_checked",  # = redone + skipped + detect_failed
+    "skip_window_redone",  # = recovered + empty + failed
+    "skip_window_skipped",
+    "skip_window_recovered",
+    "skip_window_empty",
+    "skip_window_failed",
+    "skip_window_detect_failed",
 )
 
 METRICS = ("cps", "required_extension", "displacement", "cascade_depth")

@@ -455,7 +455,7 @@ def test_a_batch_spend_limit_with_the_setting_off_still_raises(monkeypatch, tmp_
     ready = [(str(video), stem, 0, stem + ".dubtitles.fail", str(tmp_path / "a.wav"), 1.0)]
     retried = []
 
-    def spend_limit(wavs):
+    def spend_limit(wavs, durations):
         raise asr_provider.ASRSpendLimitError("monthly limit reached")
 
     monkeypatch.setattr(generate, "_transcribe_batch_wavs", spend_limit)
