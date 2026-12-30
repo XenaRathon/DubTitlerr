@@ -26,7 +26,7 @@ Done: the published `.srt` now comes from the delivered `.ass`, and a truncated 
 
 ### What changed
 
-- `tools/export_subtitles.py`: `extract_ass` fails on ffmpeg's premature-end and read errors; `export_episode` derives the `.srt` from the `.ass` dialogue, publishes nothing when there is none, and refuses a track with more than five non-song conf.json cards after its last dialogue line; `dialogue_srt` is removed.
+- `tools/export_subtitles.py`: `extract_ass` fails on ffmpeg's premature-end and read errors; `export_episode` derives the `.srt` from the `.ass` dialogue, publishes nothing when there is none, and refuses a track that the completeness rule below shows may be cut short; `dialogue_srt` is removed.
 - `tests/test_export_srt_source.py`, `tests/ass_fixtures.py`: new tests and a minimal real `.ass` builder.
 - `tests/test_export_subtitles.py`, `tests/test_mux_sub_source.py`: stub `.ass` files had no dialogue, so they now use real ones; the `dialogue_srt` tests are gone. Two setups changed in substance: the every-queued-line-decided test now has the ruled line in conf.json and the track, and the failing-episode test re-delivers both episodes and patches `_next_record` (its old patch was never reached: an unparseable stub produced the asserted message).
 - `changelog.d/export-srt-from-track.md`: changelog fragment.
@@ -60,6 +60,15 @@ Effects to know:
 - When conf.json cannot vouch for a track, a healthy one can also be kept back: a rebuild that dropped a line, or an old `.srt` holding sung lines the `.ass` omits. This follows "never overwrite with a shorter one".
 - A delivered `.srt` sidecar is published as before, with no completeness check ("sidecar-mode delivery stays as is").
 - Escalation: `contribution_checks._cards` and `_dialogue_style` (branch of #474/#477, outside `Owns:`) copy the old `DIALOGUE_STYLE in subs.styles` rule. Once both branches merge they will disagree with the exporter; `_dialogue_events` is the rule to reuse.
+
+### Shared completeness rule (lead's addition, `da2698ad`)
+
+- `uncovered_cues(subs, cues)` in `tools/export_subtitles.py` takes the parsed `.ass` and `(start_ms, end_ms)` pairs, and returns those starting at or after the last dialogue line that no song span covers. There is no tolerance count; the five-card threshold is gone.
+- The exporter applies it to conf.json cards and to the published `.srt`, and keeps the files and reports the episode when it returns anything. An unreadable published `.srt` also refuses.
+- TDD (verified): 6 new cases failed before the change. Suite: `pytest` gives 8767 passed, 2 skipped. `procoder check`: 0 blocking.
+- Five older tests had a one-line track against two conf.json lines, which the rule rightly refuses; their tracks now hold both lines.
+- For coder4: `tools/derive_published_srt.py` (branch `feat/derive-published-srt`) still has its own "more than 5" rule. Its branch needs this commit before it can import `uncovered_cues`.
+- A healthy track that drops a closing card outside a song (a removed hallucination, or a card the merge drops as a duplicate of a sign) is now kept back and reported.
 
 ## Review
 
