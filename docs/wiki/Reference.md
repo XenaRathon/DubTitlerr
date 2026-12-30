@@ -854,7 +854,7 @@ Restoring a removed line is named by the removal's stable id (a hash of its epis
 
 The review page's **Show all lines** view and **Declare fully reviewed** add these keys to the same file:
 
-- `card_rulings`: corrections made under **Show all lines**, keyed by episode, card timing and text. Each changes that card only; show-wide lookups and the exporter never read them. A removal made there goes to `removals` and matches its exact card window.
+- `card_rulings`: corrections made under **Show all lines**, keyed by episode, card timing and text. Each changes that card only, and show-wide lookups never read them. For its own card, a ruling here comes before any other verdict, including when the exporter decides whether the published line counts as checked. A removal made there goes to `removals` and matches its exact card window.
 - `review_applies`: what the last Apply of each episode covered. Declaring compares the current saved changes with it, so it still works after mux mode deletes the `.srt`.
 - `review_records`: the checked lines and declaration per episode, under `<show>/<season>/<episode>`, in the [review record format](https://github.com/XenaRathon/DubTitlerr/blob/main/docs/review-record-format.md). The per-install secret is `review_install_secret`, beside the decisions directory and never inside it.
 - `review_notices`: why a declaration was dropped.

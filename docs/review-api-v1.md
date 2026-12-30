@@ -81,7 +81,7 @@ Apply writes a small record under `review_applies[episode_key]` in the show deci
 still match a card with the last Apply's `saved_changes`; an applied entry whose card no
 longer exists is ignored, so discarding a stale change never needs to touch the Apply record.
 A new or re-worded correction or removal, a revert to the original wording, or a later
-show-wide decision that changes a card's effective text blocks until another Apply. A plain
+decision that changes a card's effective text blocks until another Apply. A plain
 pipeline card change drops the declaration but does not block declaring again when no saved
 change differs. The decision store survives mux deleting the `.srt`, so a finished muxed
 episode can still be declared. When no record exists (an older install), the on-disk `.srt`
@@ -118,11 +118,13 @@ The local checked-lines record uses the `review_record.py` format unchanged and 
 the per-show decision store (`DECISIONS_DIR/<Show>.json`) under
 `review_records["<show>/<season>/<episode>"]`; `review_notices` carries the dropped-declaration
 notice. The install peer secret is beside that directory in `review_install_secret`, never
-inside the store. Nothing is published by these routes: export (#294, not merged) would read
-`review_records[entry_key]` from the same store, reconcile its lines against the published
-cards and files, bind the published `subtitle` hashes, and pass a replacement through
-`guard_replacement`. The local binding uses the dialogue SRT hash (`ass_uncompressed_sha256`
-is null) until export writes the public `*.review.json`.
+inside the store. Nothing is published by these routes, and the exporter
+(`tools/export_subtitles.py`) does not
+read `review_records`, so a declaration made on the page is not published. The exporter builds
+each public `<episode>.review.json` from the published subtitle and any earlier published
+record; a scheduled export checks a line when its published text reads what the human verdict in
+force says. The local record binds to the dialogue SRT hash (`ass_uncompressed_sha256` is
+null).
 
 `Entry` includes queue fields `stage`, `reason`, `original_text`, `proposed_text`, optional
 `reference`, and derived fields:
