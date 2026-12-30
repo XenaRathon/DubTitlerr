@@ -46,7 +46,8 @@ So a repair stage takes the low-confidence and name-suspect lines and asks a sma
 model to fix them. That model needs to know what it is allowed to write.
 
 A line is selected when it passes the speech gate and is low-confidence, has a very low
-per-word probability, or looks like a name mismatch. English contractions such as `It's` and
+per-word probability, looks like a name mismatch, or has a similar word where the reference
+says a glossary name. English contractions such as `It's` and
 `That's`, and possessives of English words or exact glossary names such as `Gyro's`, are not
 name suspects, so they no longer send a line to repair; apostrophe names such as `O'Brien` and
 unknown-name possessives such as `Zorblax's` still do. On the offline study's 3,645 cards the
