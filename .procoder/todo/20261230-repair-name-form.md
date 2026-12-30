@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer)
 Owns: the repair code and its tests, changelog.d/, .procoder/todo/
 Review: single
-Route: liaison
+Route: none
 
 ## Description
 
@@ -47,3 +47,9 @@ Done: repair now refuses the reported kind of wrong name form. Verified locally,
 - Plain `procoder check`, under system Python 3.14.10, blocks on six test failures in `test_community_glossary.py`, `test_export_subtitles.py` and `test_review_webhooks.py`. The same six fail on the untouched commit 9c8941e6. A close step run outside the project environment would hit this.
 - Not fixed, seen in the notes: a name suffix dropped by a repair, and correct repairs refused by `name_part` and `fits_card`.
 - `procoder check` lists docs that mention `repair.py` (info only); I did not review them.
+
+## Review
+
+72823ec reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261230-repair-name-form/reviewer-72823ec.json
+criteria 3/3 met
+1. [rival-used-elsewhere-in-line-treated-as-unused] `repair.py:1053` — nit: Rival exclusion only sees the current diff opcode's new tokens: _sounds_like receives fresh[j1:j2] as new and computes rivals.difference(new) (line 974), rather than the whole proposal fresh, although the Result and docstring describe the rival as 'unused in the proposal'. Failure scenario (invented names from the tests, verified by running rejecting_guard): with a reference naming nobody, orig 'Mire and Mirei are here.' -> new 'Mire and Mireko are here.' is refused as 'added_name' even when Mireko was the name spoken, because rival 'mire' is unchanged in the line and therefore absent from the opcode slice ['mireko']; the symmetric 'Mireko and Mirei are here.' -> 'Mireko and Mire are here.' returns None. Impact is conservative (the proposal is left unrepaired, never a wrong overwrite), so non-blocking; excluding rivals against set(fresh) at the caller would match the stated rule.
