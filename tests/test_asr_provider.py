@@ -492,7 +492,7 @@ def test_provider_model_accepts_an_empty_transcript_but_refuses_text_without_wor
         text_model.transcribe(str(tmp_path / "text.wav"))
 
 
-def test_an_empty_transcript_is_accepted_and_not_resent_or_rebilled_on_the_next_sweep(
+def test_an_empty_hosted_transcript_fails_and_stops_being_rebilled_at_the_retry_limit(
     monkeypatch, tmp_path, test_clip, register_provider
 ):
     provider = FakeProvider(clip_path=str(test_clip), empty_episode=True)
@@ -536,6 +536,10 @@ def test_an_empty_transcript_is_accepted_and_not_resent_or_rebilled_on_the_next_
         assert generate.process(str(video)) == "hosted-retry-capped"
     assert generate._preflight_video(str(video)) == "hosted-retry-capped"
     assert len(provider.requests) == 2 + (generate.HOSTED_RETRY_LIMIT - 1), "a capped empty transcript must not be resent"
+    # the status page says why the episode is skipped
+    stage = common.read_stages(str(tmp_path / "ep"))["transcribe"]
+    assert stage["outcome"] == "backend-unreachable"
+    assert "empty transcript" in stage["detail"] and "ep.dubtitles.crash.json" in stage["detail"]
 
 
 def test_a_hosted_empty_transcript_keeps_the_old_working_subtitle(monkeypatch, tmp_path, test_clip, register_provider):

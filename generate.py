@@ -2525,6 +2525,10 @@ def _transcribe_one_batch_item(item, results):
     _LAST_WORDS_STATS.clear()
     _BATCH_WORDS_STATS[video] = dict(_LAST_WORDS_STATS)
     try:
+        open(_fail, "w").close()  # mark in-flight: a hard crash leaves it, so a resume skips this file
+    except OSError:
+        pass
+    try:
         segs, fallback = _transcribe_with_fallback(wav, duration_seconds=audio_duration)
     except (RuntimeError, asr_provider.ASRSpendLimitError):
         restore_parked_sidecars(stem, parked)
@@ -2550,10 +2554,6 @@ def _retry_batch_one_by_one(ready, results):
         except OSError:
             pass
     for item in ready:
-        try:
-            open(item[3], "w").close()
-        except OSError:
-            pass
         _transcribe_one_batch_item(item, results)
 
 
@@ -2883,7 +2883,11 @@ def _record_hosted_empty_strike(stem, video):
     Zero cues fails the text stage instead of shipping an empty subtitle, and the hosted
     request was billed: without a strike the next sweep re-sends and re-bills it forever."""
     msg = "hosted provider returned an empty transcript (no cues)"
-    extra, _detail = _bump_hosted_retry_state(stem, video, msg, increment=True)
+    extra, detail = _bump_hosted_retry_state(stem, video, msg, increment=True)
+    try:
+        common.write_stage(stem, "transcribe", "backend-unreachable", detail)
+    except (OSError, ValueError):
+        pass
     try:
         doc = {"path": video, "exc_type": "EmptyTranscript", "msg": msg, "time": time.time()}
         doc.update(extra)
@@ -3018,16 +3022,15 @@ def _batch_transcribe(videos, batch_size, sweep, words_totals=None):
                     raise
             try:
                 if ready_pre and not hasattr(WMODEL, "transcribe_batch"):
+                    results = dict(results_pre)
                     try:
                         if hasattr(WMODEL, "transcribe"):
-                            results = dict(results_pre)
                             for item in ready_pre:
                                 _transcribe_one_batch_item(item, results)
                         else:
                             # Cannot transcribe with the loaded model at all: fall back to the
                             # single-episode path, which uses a test seam or reports the failure,
                             # reusing the WAVs _prepare_batch already extracted (no second extraction).
-                            results = dict(results_pre)
                             prepared_by_video = {item[0]: item for item in ready_pre}
                             for v in batch:
                                 if v in results:
@@ -3036,6 +3039,8 @@ def _batch_transcribe(videos, batch_size, sweep, words_totals=None):
                                 _LAST_WORDS_STATS.clear()
                                 try:
                                     results[v] = process(v, prepared=item) if item is not None else process(v)
+                                except (RuntimeError, asr_provider.ASRSpendLimitError):
+                                    raise  # the handlers below exit 3 and 2
                                 except Exception as e:
                                     log("  ERROR", type(e).__name__, e)
                                     _record_episode_failure(v, e)
@@ -3046,7 +3051,8 @@ def _batch_transcribe(videos, batch_size, sweep, words_totals=None):
                         # Successes already dropped their parked files; failures and any
                         # unprocessed item get the previous working sidecars back.
                         for item in ready_pre:
-                            restore_parked_sidecars(item[1], item[6] if len(item) > 6 else [])
+                            if results.get(item[0]) != "ok":
+                                restore_parked_sidecars(item[1], item[6] if len(item) > 6 else [])
                         td_prep.cleanup()
                 else:
                     results = process_batch(batch, prepared=prepared)

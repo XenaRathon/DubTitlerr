@@ -220,7 +220,7 @@ def _openai_retries():
 # not about the backend: the line gets no repair and the episode carries on. Everything else that fails
 # (401/403 bad key, 408, 429, 5xx, transport) is outage-like: it must never silently ship zero repairs.
 _REJECTED_STATUSES = frozenset({400, 404, 409, 413, 422})
-_last_reject = None  # status of the last request-scoped rejection from llm_openai; read via _take_reject()
+_last_reject = None  # status of the last request-scoped rejection from a backend; read via _take_reject()
 
 
 def _deadline_passed():
@@ -1265,6 +1265,8 @@ def _reply_line(out):
 def llm_ollama(prompt, model=None):
     """Ollama /api/generate backend (the original/default path — byte-for-byte the same
     request shape and response parsing as before A1's dispatch refactor)."""
+    global _last_reject
+    _last_reject = None
     # think=False keeps qwen3/qwen3.5 from emitting <think> blocks (ignored by qwen2.5)
     body = {"model": model or MODEL, "prompt": prompt, "stream": False, "think": False, "options": {"temperature": 0}}
     try:
@@ -1303,6 +1305,8 @@ def llm_llamacpp(prompt, model):
 
     No "model" selector is sent (the server has exactly one model loaded); ``model`` is
     accepted for signature parity with llm_ollama and the two-pass dispatch."""
+    global _last_reject
+    _last_reject = None
     body = {
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0,

@@ -14,19 +14,28 @@
 # Env: MERGE_ROOTS, OUTPUT_MODE, OUTPUT_SUFFIX, OLLAMA_URL, REPAIR_MODEL, GLOSSARY_DIR, PLEX_URL, PLEX_TOKEN,
 #      PLEX_SECTION, MIN_FREE_GB, KEEP_LANGS.
 ROOT="${MERGE_ROOTS:-/media/Anime Library}"
+# This script's own path. bash also runs `sh merge_pass.sh` from PATH and leaves $0 bare; the file is 0644, so `command -v` misses it.
+_self="$0"
+if [ ! -r "$_self" ]; then
+	_ifs=$IFS
+	IFS=:
+	for _dir in $PATH; do
+		if [ -r "${_dir:-.}/$0" ]; then
+			_self="${_dir:-.}/$0"
+			break
+		fi
+	done
+	IFS=$_ifs
+fi
 # Default: the directory this script lives in (/app in the published image), so a manual
 # `sh /app/merge_pass.sh` finds its stages without APP_DIR. container_run.sh still exports it.
-APP="${APP_DIR:-$(cd "$(dirname "$0")" && pwd)}"
+APP="${APP_DIR:-$(cd "$(dirname "$_self")" && pwd)}"
 export PYTHONPATH="$APP${PYTHONPATH:+:$PYTHONPATH}" # so inline `python3 -c "import common"` snippets resolve
 # MERGE_ROOTS is a colon-separated list (docs/wiki/Reference.md): run the pass once per root, each in
 # its own subprocess with MERGE_ROOTS set to that root and cwd changed inside the pass, so stages,
 # scope paths and MUX_ROOTS all see the root being walked instead of the whole colon list.
 case "$ROOT" in
 *:*)
-	case "$0" in
-	*/*) _self="$0" ;;
-	*) _self="$(pwd)/$0" ;;
-	esac
 	_rest="$ROOT"
 	_rc=0
 	_ran=0
