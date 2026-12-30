@@ -1823,6 +1823,9 @@ SKIP_WINDOW_FILLER_WORDS = frozenset(
 # separate them (-0.24 to -0.99), so tightening it lost unsure dialogue first.
 SKIP_WINDOW_STOCK_PHRASES = frozenset({"thank you", "you", "the end"})
 _SKIP_WINDOW_EPS = 1e-6
+# A recovered line starting (or ending) this close to its neighbour with the neighbour's own words
+# is the slice hearing that line twice (2026-12-29 holdout: an identical line touching the last).
+SKIP_WINDOW_ECHO_SECONDS = 0.1
 _SKIP_WINDOW_STATS: dict[str, dict] = {}
 
 
@@ -1847,6 +1850,8 @@ def _seg_bounds(seg):
     if isinstance(start, bool) or isinstance(end, bool):
         return None
     if not isinstance(start, (int, float)) or not isinstance(end, (int, float)):
+        return None
+    if not math.isfinite(start) or not math.isfinite(end):
         return None
     return float(start), float(end)
 
@@ -1941,82 +1946,82 @@ def _recovered_segment_usable(seg, show_name=None):
     return span > 0 and span / len(tokens) <= SKIP_WINDOW_MAX_SECONDS_PER_WORD
 
 
+def _admitted_span(item, gap_start, gap_end, taken):
+    """A recovered word's or segment's bounds clamped into the stretch, or None when they are
+    unusable, outside it, or overlap a span already taken."""
+    bounds = _seg_bounds(item)
+    if bounds is None:
+        return None
+    s, e = bounds
+    if e <= s or e <= gap_start + _SKIP_WINDOW_EPS or s >= gap_end - _SKIP_WINDOW_EPS:
+        return None
+    if any(s < be - _SKIP_WINDOW_EPS and e > bs + _SKIP_WINDOW_EPS for bs, be in taken):
+        return None
+    cs, ce = max(s, gap_start), min(e, gap_end)
+    return (cs, ce) if ce > cs else None
+
+
+def _admitted_segment(seg, gap_start, gap_end, taken):
+    """``seg`` reduced to what fits the stretch without overlap, or None when nothing does."""
+    if not seg.words:
+        span = _admitted_span(seg, gap_start, gap_end, taken) if (seg.text or "").strip() else None
+        if span is None:
+            return None
+        start, end, text, kept = *span, seg.text, []
+    else:
+        kept, spans = [], []
+        for w in seg.words:
+            span = _admitted_span(w, gap_start, gap_end, [*taken, *spans]) if (w.word or "").strip() else None
+            if span is not None:
+                kept.append(asr_result.ASRWord(word=w.word, start=span[0], end=span[1], prob=w.prob))
+                spans.append(span)
+        if not kept:
+            return None
+        start, end = min(w.start for w in kept), max(w.end for w in kept)
+        text = seg.text if len(kept) == len(seg.words) else "".join(w.word for w in kept)
+    return asr_result.ASRSegment(
+        start=start,
+        end=end,
+        text=text,
+        avg_logprob=seg.avg_logprob,
+        no_speech_prob=seg.no_speech_prob,
+        words=kept,
+        compression_ratio=seg.compression_ratio,
+    )
+
+
+def _text_tokens(seg):
+    return re.findall(r"[a-z0-9']+", _recovered_segment_text(seg).lower())
+
+
+def _is_edge_echo(seg, neighbours):
+    """True when ``seg`` touches a neighbouring line and only repeats that line's adjacent words."""
+    tokens = _text_tokens(seg)
+    if not tokens:
+        return False
+    for other in neighbours:
+        bounds = _seg_bounds(other)
+        if bounds is None:
+            continue
+        if abs(seg.start - bounds[1]) <= SKIP_WINDOW_ECHO_SECONDS and _text_tokens(other)[-len(tokens) :] == tokens:
+            return True
+        if abs(bounds[0] - seg.end) <= SKIP_WINDOW_ECHO_SECONDS and _text_tokens(other)[: len(tokens)] == tokens:
+            return True
+    return False
+
+
 def _merge_recovered_segments(existing_segments, recovered, gap_start, gap_end, show_name=None):
     """Merge usable recovered segments into the episode result without overlap or duplicates."""
-    existing_ranges = _speech_intervals(existing_segments)
-    kept_ranges = []
+    taken = _speech_intervals(existing_segments)
     added = []
     for seg in recovered.segments:
         if not _recovered_segment_usable(seg, show_name):
             continue
-        seg_words = list(seg.words or [])
-        if seg_words:
-            kept = []
-            for w in seg_words:
-                text = w.word or ""
-                if not text.strip():
-                    continue
-                if (
-                    not isinstance(w.start, (int, float))
-                    or not isinstance(w.end, (int, float))
-                    or isinstance(w.start, bool)
-                    or isinstance(w.end, bool)
-                ):
-                    continue
-                s, e = float(w.start), float(w.end)
-                if e <= s or e <= gap_start + _SKIP_WINDOW_EPS or s >= gap_end - _SKIP_WINDOW_EPS:
-                    continue
-                if any(s < be - _SKIP_WINDOW_EPS and e > bs + _SKIP_WINDOW_EPS for bs, be in existing_ranges):
-                    continue
-                if any(s < be - _SKIP_WINDOW_EPS and e > bs + _SKIP_WINDOW_EPS for bs, be in kept_ranges):
-                    continue
-                cs, ce = max(s, gap_start), min(e, gap_end)
-                if ce <= cs:
-                    continue
-                kept.append(asr_result.ASRWord(word=text, start=cs, end=ce, prob=w.prob))
-                kept_ranges.append((cs, ce))
-            if not kept:
-                continue
-            added.append(
-                asr_result.ASRSegment(
-                    start=min(w.start for w in kept),
-                    end=max(w.end for w in kept),
-                    text=seg.text,
-                    avg_logprob=seg.avg_logprob,
-                    no_speech_prob=seg.no_speech_prob,
-                    words=kept,
-                    compression_ratio=getattr(seg, "compression_ratio", None),
-                )
-            )
+        kept = _admitted_segment(seg, gap_start, gap_end, taken)
+        if kept is None or _is_edge_echo(kept, existing_segments):
             continue
-        text = (seg.text or "").strip()
-        if not text:
-            continue
-        s, e = seg.start, seg.end
-        if not isinstance(s, (int, float)) or not isinstance(e, (int, float)) or isinstance(s, bool) or isinstance(e, bool):
-            continue
-        s, e = float(s), float(e)
-        if e <= gap_start + _SKIP_WINDOW_EPS or s >= gap_end - _SKIP_WINDOW_EPS:
-            continue
-        if any(s < be - _SKIP_WINDOW_EPS and e > bs + _SKIP_WINDOW_EPS for bs, be in existing_ranges):
-            continue
-        if any(s < be - _SKIP_WINDOW_EPS and e > bs + _SKIP_WINDOW_EPS for bs, be in kept_ranges):
-            continue
-        cs, ce = max(s, gap_start), min(e, gap_end)
-        if ce <= cs:
-            continue
-        added.append(
-            asr_result.ASRSegment(
-                start=cs,
-                end=ce,
-                text=seg.text,
-                avg_logprob=seg.avg_logprob,
-                no_speech_prob=seg.no_speech_prob,
-                words=[],
-                compression_ratio=getattr(seg, "compression_ratio", None),
-            )
-        )
-        kept_ranges.append((cs, ce))
+        added.append(kept)
+        taken.extend([(w.start, w.end) for w in kept.words] or [(kept.start, kept.end)])
     if not added:
         return list(existing_segments), False
     merged = sorted(
@@ -2075,10 +2080,9 @@ def _recover_skipped_windows(result, wav, audio_duration, model):
         )
     if stats["recovered"]:
         confidence_source = result.confidence_source
-        if confidence_source == "whisper":
-            detected = asr_result.detect_confidence_source(segments)
-            if detected != "whisper":
-                confidence_source = detected
+        # An empty main pass reports "none" only because it had no records to judge.
+        if confidence_source == "whisper" or not result.segments:
+            confidence_source = asr_result.detect_confidence_source(segments)
         result = asr_result.ASRResult(
             segments=segments,
             confidence_source=confidence_source,
@@ -2212,7 +2216,7 @@ def _transcribe_with_fallback(wav, duration_seconds=None):
         return _transcribe_local_wav(local, wav, duration_seconds=duration_seconds), info
 
 
-def _transcribe_batch_wavs(wavs):
+def _transcribe_batch_wavs(wavs, durations):
     """Run the configured ASR model over several extracted WAVs in one batch call."""
     beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
     batch = WMODEL.transcribe_batch(
@@ -2232,8 +2236,8 @@ def _transcribe_batch_wavs(wavs):
     for i, item in enumerate(batch):
         segs = item[0] if isinstance(item, tuple) else item
         result = _coerce_asr_result(segs)
-        if i < len(wavs) and _skip_window_recovery_applies(WMODEL):
-            result = _recover_skipped_windows(result, wavs[i], media_duration(wavs[i]), WMODEL)
+        if i < len(wavs) and _skip_window_recovery_applies(WMODEL, raw_is_result=isinstance(segs, asr_result.ASRResult)):
+            result = _recover_skipped_windows(result, wavs[i], durations[i], WMODEL)
         out.append(result)
     return out
 
@@ -2397,6 +2401,7 @@ def process(video, prepared=None):
                 pass
             _ASR_STARTED.append(video)
             segs, fallback = _transcribe_with_fallback(wav, duration_seconds=audio_duration)
+        recovery = _pop_recovery_stats(wav)  # popped on every outcome, a discarded result too
         if identity is not None and not _video_identity_matches(video, identity):
             log("  video changed during transcription; discarding the result")
             try:
@@ -2407,7 +2412,6 @@ def process(video, prepared=None):
             return "video-changed"
         if fallback is None:
             fallback = getattr(WMODEL, "fallback_info", None)
-        recovery = _pop_recovery_stats(wav)
         if fallback is None:
             status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, identity=identity, recovery=recovery)
         else:
@@ -2572,7 +2576,7 @@ def process_batch(videos, *, prepared=None):
         if not ready:
             return results
         try:
-            batch_out = list(_transcribe_batch_wavs([item[4] for item in ready]))
+            batch_out = list(_transcribe_batch_wavs([item[4] for item in ready], [item[5] for item in ready]))
         except RuntimeError:
             raise
         except asr_provider.ASRSpendLimitError as e:

@@ -4,7 +4,7 @@ Status: open
 Created: 2026-12-29
 Type: code
 Assigned: coder (freebuff), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
-Owns: generate.py, common.py, qc.py, tests/, changelog.d/
+Owns: generate.py, common.py, qc.py, hallucination.py, asr_result.py, tests/, changelog.d/
 Review: full
 Route: none
 

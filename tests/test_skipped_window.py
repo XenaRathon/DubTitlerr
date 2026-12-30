@@ -727,3 +727,143 @@ def test_a_bare_stock_phrase_is_dropped_but_a_sentence_containing_it_is_kept(mon
     assert generate.process(video) == "ok"
     words = json.loads((tmp_path / "ep.dubtitles.words.json").read_text())["words"]
     assert [w["text"] for w in words] == [" La.", " Thank", " you,", " captain.", " Next."]
+
+
+# --- boundary echoes, unusable timestamps and bookkeeping ----------------------------
+
+
+def _words_doc(tmp_path):
+    return json.loads((tmp_path / "ep.dubtitles.words.json").read_text())
+
+
+def _line(start, end, text):
+    return _Segment(start, end, [_Word(text, start, end)])
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [_line(1.0, 1.5, " la!"), _line(29.5, 30.0, " Next.")],
+    ids=["after-the-previous-line", "before-the-next-line"],
+)
+def test_a_line_repeating_its_neighbour_at_the_stretch_edge_is_dropped(monkeypatch, tmp_path, echo):
+    model = _SkipModel(_base_segments(), [echo])
+    video, _video_path = _wire_process(monkeypatch, tmp_path, model, duration=31.0)
+
+    assert generate.process(video) == "ok"
+    assert [w["text"] for w in _words_doc(tmp_path)["words"]] == [" La.", " Next."]
+    assert _counters(tmp_path)["empty"] == 1
+
+
+def test_an_echo_of_the_last_words_of_a_longer_line_is_dropped(monkeypatch, tmp_path):
+    full = _base_segments()
+    full[0] = _Segment(0.0, 1.0, [_Word(" Oh,", 0.0, 0.5), _Word(" really?", 0.5, 1.0)])
+    model = _SkipModel(full, [_line(1.0, 1.5, " Really?")])
+    video, _video_path = _wire_process(monkeypatch, tmp_path, model, duration=31.0)
+
+    assert generate.process(video) == "ok"
+    assert [w["text"] for w in _words_doc(tmp_path)["words"]] == [" Oh,", " really?", " Next."]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [_line(5.0, 5.5, " La."), _line(1.0, 1.5, " Go.")],
+    ids=["same-words-away-from-the-edge", "other-words-at-the-edge"],
+)
+def test_a_line_that_is_not_an_edge_echo_is_kept(monkeypatch, tmp_path, line):
+    model = _SkipModel(_base_segments(), [line])
+    video, _video_path = _wire_process(monkeypatch, tmp_path, model, duration=31.0)
+
+    assert generate.process(video) == "ok"
+    assert len(_words_doc(tmp_path)["words"]) == 3
+
+
+def test_recovery_into_an_empty_transcript_reports_whisper_confidence(monkeypatch, tmp_path):
+    model = _SkipModel([], _one_line_per_clip)
+    video, _video_path = _wire_process(monkeypatch, tmp_path, model, duration=31.0)
+
+    assert generate.process(video) == "ok"
+    doc = _words_doc(tmp_path)
+    assert doc["confidence_source"] == "whisper"
+    assert doc["confidence_missing_fields"] == []
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_a_recovered_word_without_a_finite_time_is_not_merged(monkeypatch, tmp_path, bad):
+    recovered = [_Segment(10.0, 11.0, [_Word(" Mind", 10.0, 11.0), _Word(" gap.", bad, bad)])]
+    model = _SkipModel(_base_segments(), recovered)
+    video, _video_path = _wire_process(monkeypatch, tmp_path, model, duration=31.0)
+
+    assert generate.process(video) == "ok"
+    assert [w["text"] for w in _words_doc(tmp_path)["words"]] == [" La.", " Mind", " Next."]
+
+
+def test_a_video_changed_during_transcription_leaves_no_recovery_stats(monkeypatch, tmp_path):
+    def grow(clip):
+        (tmp_path / "ep.mkv").write_bytes(b"x" * 2000)
+        return []
+
+    generate._SKIP_WINDOW_STATS.clear()
+    model = _SkipModel(_base_segments(), grow)
+    video, _video_path = _wire_process(monkeypatch, tmp_path, model, duration=31.0)
+
+    assert generate.process(video) == "video-changed"
+    assert generate._SKIP_WINDOW_STATS == {}
+
+
+def test_a_recovered_segment_that_loses_words_keeps_only_the_text_of_the_rest():
+    recovered = asr_result.ASRResult(
+        segments=[
+            asr_result.ASRSegment(
+                start=0.5,
+                end=4.0,
+                text=" Dup Kept line.",
+                words=[
+                    asr_result.ASRWord(word=" Dup", start=0.5, end=1.5),
+                    asr_result.ASRWord(word=" Kept", start=2.0, end=3.0),
+                    asr_result.ASRWord(word=" line.", start=3.0, end=4.0),
+                ],
+            )
+        ],
+        confidence_source="whisper",
+    )
+    existing = [asr_result.ASRSegment(start=0.0, end=1.0, text=" La.", words=[])]
+
+    merged, added = generate._merge_recovered_segments(existing, recovered, 1.0, 30.0)
+
+    assert added
+    assert merged[1].text == " Kept line."
+
+
+def test_batch_recovery_reuses_the_measured_duration(monkeypatch, tmp_path):
+    wav = str(tmp_path / "a.wav")
+
+    class _Batch:
+        def transcribe_batch(self, wavs, **kwargs):
+            return [(_base_segments(), None)]
+
+        def transcribe(self, wav, **kwargs):
+            return [], None
+
+    def remeasured(path):
+        raise AssertionError("the duration was already measured")
+
+    monkeypatch.setattr(generate, "media_duration", remeasured)
+    monkeypatch.setattr(generate, "WMODEL", _Batch())
+
+    generate._transcribe_batch_wavs([wav], [45.0])
+    assert generate._pop_recovery_stats(wav)["checked"] == 2
+
+
+def test_a_batch_item_that_is_already_a_result_gets_no_slice_call(monkeypatch, tmp_path):
+    class _Batch:
+        def transcribe_batch(self, wavs, **kwargs):
+            return [asr_result.ASRResult(segments=[], confidence_source="none")]
+
+        def transcribe(self, wav, **kwargs):
+            raise AssertionError("no slice call for an already adapted result")
+
+    monkeypatch.setattr(generate, "WMODEL", _Batch())
+
+    wav = str(tmp_path / "a.wav")
+    generate._transcribe_batch_wavs([wav], [45.0])
+    assert generate._pop_recovery_stats(wav) is None
