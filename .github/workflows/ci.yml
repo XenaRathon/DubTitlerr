@@ -56,7 +56,16 @@ jobs:
 
   review-ui:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Restore, download, save and apt can all hang to their limits (15 min) and the tests still need ~6.
+    timeout-minutes: 25
+    # The one place the static ffmpeg is pinned: release tag, build version, and the sha256 of the
+    # tarball and of each binary taken from it. Bump all five together.
+    env:
+      CI_FFMPEG_TAG: autobuild-2026-11-30-12-45
+      CI_FFMPEG_VERSION: N-129410-g7deb6639f9
+      CI_FFMPEG_TAR_SHA256: d6f0959892078e58b7e1c7f90c00a8385c69bbcbfbce7a26f53892523ab972d7
+      CI_FFMPEG_SHA256: d656e9cbb07d06355d695894d0827aa210d2f175c6469c1403ac5b80890e8c9e
+      CI_FFPROBE_SHA256: 4d65cdb8deb5104989655efe227aa5681115fa029fdb8ee0ffb57592deb79759
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -68,49 +77,67 @@ jobs:
         with: { python-version: "3.13" }
       - run: pip install pysubs2 jellyfish
       # #267: apt frequently times out installing ffmpeg. Cache a pinned static build from
-      # FFmpeg-Builds (last autobuild of the month, kept two years by its retention policy),
-      # verify its sha256 before extracting, and fall through to the apt step below whenever
-      # the download, checksum or cache fails.
-      - name: Cache static ffmpeg
+      # FFmpeg-Builds (last autobuild of the month, kept two years by its retention policy) and
+      # fall through to the apt step below whenever the download, a checksum or the cache fails.
+      # Restore and save are separate so the cache is written right after verification, before
+      # any npm code has run as this user.
+      - name: Restore static ffmpeg cache
         id: ffmpeg-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         continue-on-error: true
+        timeout-minutes: 2
         with:
           path: ~/.local/ffmpeg
-          key: ffmpeg-static-N-129410-g7deb6639f9-linux64-gpl-d6f0959892078e58b7e1c7f90c00a8385c69bbcbfbce7a26f53892523ab972d7
+          key: ffmpeg-static-${{ env.CI_FFMPEG_TAG }}-${{ env.CI_FFMPEG_VERSION }}-linux64-gpl-${{ env.CI_FFMPEG_TAR_SHA256 }}
       - name: Download pinned static ffmpeg (sha256-checked)
+        id: ffmpeg-download
         if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 3
         run: |
           set -euo pipefail
-          version=N-129410-g7deb6639f9
-          url=https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-${version}-linux64-gpl.tar.xz
-          sha256=d6f0959892078e58b7e1c7f90c00a8385c69bbcbfbce7a26f53892523ab972d7
+          name="ffmpeg-${CI_FFMPEG_VERSION}-linux64-gpl"
+          url="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/${CI_FFMPEG_TAG}/${name}.tar.xz"
           dir="$HOME/.local/ffmpeg"
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 "$url" -o "$tmp/ffmpeg.tar.xz"
-          printf '%s  %s\n' "$sha256" "$tmp/ffmpeg.tar.xz" | sha256sum -c -
-          tar -xJf "$tmp/ffmpeg.tar.xz" -C "$tmp" \
-            "ffmpeg-${version}-linux64-gpl/bin/ffmpeg" \
-            "ffmpeg-${version}-linux64-gpl/bin/ffprobe"
-          mkdir -p "$tmp/out"
-          install -m 0755 "$tmp/ffmpeg-${version}-linux64-gpl/bin/ffmpeg" "$tmp/out/ffmpeg"
-          install -m 0755 "$tmp/ffmpeg-${version}-linux64-gpl/bin/ffprobe" "$tmp/out/ffprobe"
           mkdir -p "$(dirname "$dir")"
+          tmp="$(mktemp -d "$(dirname "$dir")/.ffmpeg-tmp.XXXXXX")"
+          trap 'rm -rf "$tmp"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 1 --connect-timeout 15 --max-time 60 "$url" -o "$tmp/ffmpeg.tar.xz"
+          printf '%s  %s\n' "$CI_FFMPEG_TAR_SHA256" "$tmp/ffmpeg.tar.xz" | sha256sum -c -
+          tar -xJf "$tmp/ffmpeg.tar.xz" -C "$tmp" "$name/bin/ffmpeg" "$name/bin/ffprobe"
+          mkdir "$tmp/out"
+          install -m 0755 "$tmp/$name/bin/ffmpeg" "$tmp/out/ffmpeg"
+          install -m 0755 "$tmp/$name/bin/ffprobe" "$tmp/out/ffprobe"
+          printf '%s  %s\n' "$CI_FFMPEG_SHA256" "$tmp/out/ffmpeg" "$CI_FFPROBE_SHA256" "$tmp/out/ffprobe" \
+            | sha256sum -c -
           rm -rf "$dir"
           mv "$tmp/out" "$dir"
-      - name: Put static ffmpeg on PATH when usable
+      - name: Save verified static ffmpeg to the cache
+        if: steps.ffmpeg-download.outcome == 'success'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          path: ~/.local/ffmpeg
+          key: ${{ steps.ffmpeg-cache.outputs.cache-primary-key }}
+      # A restored cache is only an archive filed under a name, so verify it like a download:
+      # nothing in it runs, or reaches PATH, unless it is exactly the two pinned binaries.
+      - name: Put static ffmpeg on PATH when verified
         run: |
           dir="$HOME/.local/ffmpeg"
-          if [ -x "$dir/ffmpeg" ] && [ -x "$dir/ffprobe" ] \
+          if [ -d "$dir" ] && [ ! -L "$dir" ] \
+            && [ -z "$(find "$dir" -mindepth 1 ! \( -type f \( -name ffmpeg -o -name ffprobe \) \))" ] \
+            && printf '%s  %s\n' "$CI_FFMPEG_SHA256" "$dir/ffmpeg" "$CI_FFPROBE_SHA256" "$dir/ffprobe" \
+              | sha256sum -c - \
             && "$dir/ffmpeg" -version >/dev/null 2>&1 \
             && "$dir/ffprobe" -version >/dev/null 2>&1; then
             echo "$dir" >> "$GITHUB_PATH"
             "$dir/ffmpeg" -version | sed -n '1p'
           else
-            echo "static ffmpeg unavailable or unusable; leaving PATH untouched so the apt fallback runs"
+            rm -rf "$dir"
+            echo "::warning::static ffmpeg missing, unverified or unusable; leaving PATH untouched so the apt fallback runs"
           fi
       - name: Install ffmpeg (bounded, with retry)
         timeout-minutes: 8
