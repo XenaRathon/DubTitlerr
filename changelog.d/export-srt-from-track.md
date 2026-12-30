@@ -1,0 +1,5 @@
+### Fixed
+
+- **The public export's `.srt` now matches its `.ass`.** It was rebuilt from the transcription record, so it carried the text from before repair and review. It is now derived from the delivered track's dialogue, and a track with no dialogue publishes nothing. Sung lines that the `.ass` leaves out are gone from the `.srt` too.
+- **A cut-short or damaged track no longer replaces a complete published one.** Any error ffmpeg reports while extracting counts as failed. A published file (`.srt`, `.ass.xz`, `.ass`) is replaced only when the new track's dialogue still covers at least half of every published cue's duration, apart from lines a reviewer removed. Otherwise the episode is reported and the files are kept; this also holds back an older `.srt` with sung lines the track does not carry, and a rebuild that moved or dropped lines. An episode with a transcribed line after the track's last dialogue line, or an unreadable `conf.json`, is also left as published.
+- **The `.srt` is well formed.** Cues are in time order, none holds a blank line, and none ends before it starts.
