@@ -21,3 +21,41 @@ GitHub issue #459. Checkout /home/xena/work/dubtitlerr/DubTitlerr-refrule, branc
 - [ ] Docs and a changelog fragment describe the rule.
 
 ## Evidence
+
+## Result
+
+The measured 0.5 rule is built into repair target selection, and replaying the five measured sources selects the same 33 extra lines. The branch is **stacked on `fix/repair-name-limits` (`d1dd20ef`)**, which has to merge first. Nothing is pushed.
+
+### What changed
+
+- `repair.py`: `reference_name_entries` and `is_reference_target`; an episode's targets are `is_target` or `is_reference_target`, and the reference is now read whenever the glossary has an eligible name, even if no line is a target otherwise. `is_target` is unchanged.
+- `tools/name_accuracy.py`: selects with the same function, gives it the reference shifted by the stated offset, and stops when the word list is missing (`--allow-missing-wordlist` runs anyway and marks the report).
+- `tests/test_repair_reference_name.py` (new), `tests/test_name_accuracy.py`: invented data.
+- `tests/test_merge_pass_runtime_env.py`: the stand-in app directory now holds `tools/`, as the image does, because `repair.py` imports from it.
+- `docs/AGENT-GUIDE.md`, `docs/wiki/Reference.md`, `docs/wiki/Why-It-Works-This-Way.md`, `changelog.d/repair-reference-name.md`.
+
+### Commits
+
+- `bb63aed8`: this task, on `origin/main`.
+- `cb439960`: merge of `d1dd20ef`. One conflict in `repair.py`, two hunks: both sets of functions kept, and the `seen = ...` line of the other branch kept after the earlier reference read. `git show cb439960` shows the resolution.
+
+### Evidence
+
+- Selection, test fails without the change: 14 new tests failed before the implementation (missing functions and flag) and pass after.
+- Not selected cases: `tests/test_repair_reference_name.py` covers each one in the criterion, and `process` with and without a glossary name.
+- Tool: three tests in `tests/test_name_accuracy.py` cover the offset, the stop, and the marked report.
+- Replay on `bb63aed8`'s code, measurement word list, saved replies, model calls stubbed: extra lines per source 0/17/4/7/5, the same lines as measured; target flags and finished text identical on all 1779 cards; 126 names right, 69 wrong; no model call attempted.
+- Replay after the stack: the same selected lines. 106 prompts differ (the other branch reorders long name lists), so they miss the saved replies and name scores from this replay mean nothing.
+- Selection time: 0.32 s for 400 cards against the largest repo glossary (97 names).
+- `pytest` on the stacked branch: 8641 passed, 1 skipped.
+- `procoder check --paths-from <files changed since origin/main>`: 0 blocking; 1 unformatted file, the other branch's task file `.procoder/todo/20261229-repair-name-limits.md`, left as is. Both commits passed the commit hook.
+- Docs and fragment: listed above.
+
+### Escalations
+
+- Not measured: names right with both this rule and `fix/repair-name-limits`. It needs new model calls for the reordered prompts.
+- With a word list at `WORDLIST_PATH`, about 30 tests fail on plain `origin/main` too (glossary arcs, resumable acquire and others); none fails only on this branch. This host has no system list, so local runs and the hook do not see them.
+- Production has no reference offset: the measured 11 s offset was on a separate subtitle file, which production does not read. A video whose own track is that far out would be missed by this rule, as it already gets the wrong reference today.
+- The rule has no setting; it is on for every show. It adds about 6 repair calls per 22 minutes.
+- `tools/bakeoff.py` still picks targets with `is_target` alone, so its sample leaves out the new lines.
+- Open PR #458 (v0.5.5 docs) also edits `docs/AGENT-GUIDE.md` and `docs/wiki/Reference.md`; expect a docs conflict with whichever merges second.
