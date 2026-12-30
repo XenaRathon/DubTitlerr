@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: a new job under tools/, its tests, docs for its setup, changelog.d/, .procoder/todo/
 Review: full
-Route: liaison
+Route: none
 
 ## Description
 
@@ -77,3 +77,18 @@ Noticed, not fixed:
 12. A merge into a glossary that writes a short list on one line also re-wraps that list (3 of the glossaries sampled).
 13. `ruff format --check` flags 8 files this task does not touch.
 14. A dry run can only look at the oldest queued item, because the intake has no listing route.
+
+## Review
+
+c839805 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261230-submission-job/reviewer-c839805.json
+criteria 3/3 met
+1. [missing-or-corrupt-published-file-refuses-sender] `tools/submission_content.py:195` — nit: _published turns a manifest-listed published file that is missing (_read_or_none returns None) or corrupt (LZMAError -> ass=None, lines 198-220) into None, which check_contribution._published_state reports as a sender-side Refused ('published_unverifiable') rather than RepoError; this module's docstring defines Refused as the submission's fault and RepoError as the repository's fault that stops the job. Failure scenario (verified on a temp tree by publishing with apply_lines, deleting the published .srt, then sending a valid correction with the current base_sha256): apply_lines raises Refused ['published_unverifiable: ... the published .srt does not match its recorded hash'], so the job would deliver a final refusal to a valid sender and move the queue on instead of leaving it queued until the repository is fixed. Only occurs on a damaged repository; non-blocking.
+2. [queued-bodies-not-deleted-on-takedown] `tools/submission_job.py:271` — info: Design takedown-and-rollback step 'Delete the matching queued bodies' is not performed: remove() (line 341) removes published files/manifest entry and adds blocklist.json, and _deliver only calls intake.delete_body for state == 'published', never for refused (such as blocklist 'removed'). Failure scenario: a submission for episode X is already queued when X is taken down and the maintainer runs remove; the text is not deleted at takedown — it stays queued in intake until a future publishing run processes and refuses it 'removed', after which Worker scheduled cleanup clears refused bodies (REFUSED_KEEP, 1 day), or stays indefinitely while publishing is off/paused. Blocklist prevents publishing it, and the intake API has no route to find queued bodies by episode key, so resolving it spans the intake API and job; acceptance criterion's takedown coverage itself is met. Non-blocking.
+
+c839805 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261230-submission-job/critic-c839805.json
+criteria 3/3 met
+prior findings: missing-or-corrupt-published-file-refuses-sender confirmed, queued-bodies-not-deleted-on-takedown confirmed
+1. [N1] `tools/submission_content.py:402` — nit: apply_glossary sets original = path.read_bytes() if local else None. When an existing glossary file contains '{}' (empty JSON object), bool(local) is False so original is None; verified that a failing build_index.py/check_glossaries.py unlinks the existing file (and Change.new_show reports True). _publish discards the worktree on Refused so nothing is committed to git, but tracking exists = os.path.lexists(path) fixes the rollback directly.
+2. [N2] `tools/submission_content.py:336` — nit: _glossary_filename accepts Windows-reserved/special names ('CON.json', 'aux.json', 'Show:1.json', 'Show*.json', 'git~1.json'; verified directly), unlike episode_parts which rejects _GIT_SHORT_NAME. parse() (line 93) also accepts arbitrary non-string app_version and rights_text_version values (e.g. dicts or multi-KB strings). Low risk because check_glossaries.py validates real glossary filenames and payload checks are strict.
+3. [N3] `tools/submission_job.py:432` — nit: main() requires DISCORD_BOT_TOKEN and DISCORD_USER_ID whenever --publish is passed for remove, even though remove() never sends a Discord alert; remove() also merges the takedown PR before validating --takedown-id format (a malformed id fails only at mark_takedown after publishing).
+4. [I1] `tools/submission_content.py:247` — info: Verified _corrections edge cases: reverting line 0 while editing line 1 alone is refused (before=1, after=1); reverting line 0 while editing lines 1 and 2 is accepted with corrected=2 (reverted line 0 is not counted, matching the documented rule); re-editing line 0 alone is refused (before=1, after=1). Confirmed coder escalation #4: shifting all 40 lines by 20 ms yields score 40/40. Also confirmed apply_glossary rejects ordinary words in both names and exact_only when a full wordlist is present.
