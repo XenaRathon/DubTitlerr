@@ -1,6 +1,6 @@
 # fix: repair adds no name the line's audio does not support (#174)
 
-Status: open
+Status: closed 2026-12-30
 Created: 2026-12-29
 Type: code
 Review: single
@@ -16,10 +16,37 @@ GitHub issue #174: repair inserts names that were not said. Add a deterministic 
 
 ## Acceptance criteria
 
-- [ ] A failing test reproduces an invented name.
-- [ ] Repair output adds no name absent from the original line and its audio evidence on the test set.
+- [x] A failing test reproduces an invented name.
+- [x] Repair output adds no name absent from the original line and its audio evidence on the test set.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=1b592e850b9b14723911a891d45263dc13eaee9b79e9f73febe27f4b1e3b4e8e -->
+
+Head: 6d4dddd901b1892f08a38a060c6cbb6e8d153365
+Criteria sha256: d19e988e416490d3339372190e99a8b555959b0593e8f83da53cd6d863f87a15
+
+- reviewer: dubtitlerr-reviewer; review_sha 6d4dddd901b1892f08a38a060c6cbb6e8d153365; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-title-names/reviewer-6d4dddd.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52662932459/job/162975519268 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52662932459/job/162975518831 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52662932459/job/162975519084 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/162975788872                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52662935245/job/162975521900 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52662935332/job/162975522902 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52662935332/job/162975522455 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52662935332/job/162975522836 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52662935332/job/162975522883 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52662935332/job/162975522898 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52662935332/job/162975522726 |
+
+<!-- close-gate:end -->
 
 ## Result
 
