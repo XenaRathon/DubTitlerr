@@ -70,11 +70,26 @@ _SRT_TIMES = re.compile(r"\s*(\d+):(\d\d):(\d\d)[,.](\d{1,3})\s*-->\s*(\d+):(\d\
 # The layouts pysubs2 assumes. A player follows the Format line, so any other one would show
 # something these checks did not read.
 _FORMATS = {
-    "events": "Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text",
-    "v4+ styles": "Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,"
+    "[Events]": "Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text",
+    "[V4+ Styles]": "Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,"
     "StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding",
 }
-_OTHER_STYLE_SECTIONS = ("v4 styles", "v4++ styles")
+# The only section headers accepted, exactly as written: readers disagree about near misses, so a
+# header one of them skips could hide a layout from these checks. Fonts and Graphics are
+# recognised to be refused by name.
+_HEADERS = frozenset(
+    {
+        "[Script Info]",
+        "[V4+ Styles]",
+        "[Events]",
+        "[Aegisub Project Garbage]",
+        "[Aegisub Extradata]",
+        "[Fonts]",
+        "[Graphics]",
+    }
+)
+# The section each kind of line belongs in.
+_PLACED = {"Style:": "[V4+ Styles]", "Dialogue:": "[Events]", "Comment:": "[Events]"}
 _LOCAL_PATH = re.compile(
     r"(?<![A-Za-z])[A-Za-z]:[\\/](?=[^\\/\s])|\\\\[\w.-]{1,253}\\|(?<![\w.])/(?:home|Users|mnt|media|srv|root|var|tmp)/"
 )
@@ -225,30 +240,45 @@ def _strip_sections(data: bytes) -> tuple:
     return ("".join(kept).encode("utf-8") if stripped else data), stripped, embedded
 
 
+def _ass_events(lines: list) -> int:
+    """The number of event lines, refusing a layout two readers could take differently: each
+    of [V4+ Styles] and [Events] once, with its one standard Format line ahead of its entries."""
+    section, seen, formatted, events = "", Counter(), Counter(), 0
+    for line in lines:
+        bare = line.lstrip("\ufeff").strip()
+        if bare.startswith("["):
+            section = line.lstrip("\ufeff").rstrip(" \t")
+            if section not in _HEADERS:
+                raise _refuse("bad_format", f"the .ass has an unknown section line: {section[:60]!r}")
+            seen[section] += 1
+            continue
+        keyword = bare.partition(":")[0] + ":"
+        if _PLACED.get(keyword, section) != section:
+            raise _refuse("bad_format", f"the .ass has a {keyword} line outside {_PLACED[keyword]}")
+        if section not in _FORMATS:
+            continue
+        if keyword == "Format:":
+            fields = ",".join(field.strip() for field in bare.partition(":")[2].split(","))
+            if fields != _FORMATS[section]:
+                raise _refuse("bad_format", f"the .ass {section} section has a non-standard Format line")
+            formatted[section] += 1
+        elif keyword in _PLACED:
+            if not formatted[section]:
+                raise _refuse("bad_format", f"the .ass {section} section has no Format line before its entries")
+            if section == "[Events]":
+                if not _EVENT.match(line):
+                    raise _refuse("bad_format", "the .ass has a malformed event line")
+                events += 1
+    for name in _FORMATS:
+        if seen[name] != 1 or formatted[name] != 1:
+            raise _refuse("bad_format", f"the .ass needs one {name} section with one Format line")
+    return events
+
+
 def _parse(kind: str, text: str):
     """The parsed file, refusing one pysubs2 would read as something else or with cues missing."""
     lines = text.split("\n")
-    if kind == "srt":
-        expected = sum("-->" in line for line in lines)
-    else:
-        name = ""
-        expected = 0
-        for line in lines:
-            section = _SECTION.match(line)
-            if section:
-                name = section.group(1).strip().casefold()
-                if name in _OTHER_STYLE_SECTIONS:
-                    raise _refuse("bad_format", "the .ass styles are not in the [V4+ Styles] layout")
-            elif line.lstrip().startswith("Format:") and name in _FORMATS:
-                fields = ",".join(field.strip() for field in line.split(":", 1)[1].split(","))
-                if fields != _FORMATS[name]:
-                    raise _refuse("bad_format", f"the .ass [{name}] section has a non-standard Format line")
-            elif name == "events" and line.lstrip().startswith(("Dialogue:", "Comment:")):
-                if not _EVENT.match(line):
-                    raise _refuse("bad_format", "the .ass has a malformed event line")
-                expected += 1
-        if "[Events]" not in text:
-            raise _refuse("bad_format", "the .ass has no [Events] section")
+    expected = sum("-->" in line for line in lines) if kind == "srt" else _ass_events(lines)
     try:
         subs = pysubs2.SSAFile.from_string(text, format_=kind)
         if len(subs) != expected:
@@ -421,6 +451,11 @@ def _on_screen(items: list, windows: list) -> Counter:
     return Counter(item for item in items if visible(item))
 
 
+def _style_lines(data: bytes) -> dict:
+    lines = (line.strip() for line in _text_of(data).split("\n"))
+    return {line.partition(":")[2].split(",")[0].strip(): line for line in lines if line.startswith("Style:")}
+
+
 def _screen_changed(kind: str, old: bytes | None, new: bytes, checked: list) -> bool:
     """True when what a viewer sees during a checked line differs in this format. A format not
     published before may only show the checked lines themselves at those times."""
@@ -435,9 +470,12 @@ def _screen_changed(kind: str, old: bytes | None, new: bytes, checked: list) -> 
     old_items, prior = _timed_items(kind, old)
     if _on_screen(old_items, windows) != _on_screen(items, windows):
         return True
-    return kind == "ass" and (
-        any(fresh.styles.get(name) != style for name, style in prior.styles.items())
-        or any(prior.info.get(name) != fresh.info.get(name) for name in _LAYOUT_INFO)
+    if kind != "ass":
+        return False
+    # Styles as written: pysubs2 puts a default in place of a value it cannot read.
+    written = _style_lines(new)
+    return any(written.get(name) != line for name, line in _style_lines(old).items()) or any(
+        prior.info.get(name) != fresh.info.get(name) for name in _LAYOUT_INFO
     )
 
 

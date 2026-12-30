@@ -492,3 +492,47 @@ def test_the_published_state_is_not_modified():
 def test_an_ass_the_exporter_cannot_recognise_is_a_format_fault():
     header = "; a long comment\n" * 1000
     assert codes(cc.check_contribution(submission({"ass": ass(header=header)}))) == {"bad_format"}
+
+
+_EVENT_FORMAT = b"Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+_REORDERED = b"Format: Layer, Start, End, Text, Style, Name, MarginL, MarginR, MarginV, Effect\n"
+
+
+def _disguised(cards=CARDS):
+    """Files a player lays out differently from what a lenient reader takes from them."""
+    plain = ass(cards)
+    styles = plain.replace(
+        b"[V4+ Styles]\nFormat: Name, Fontname, Fontsize,", b"[V4+ Styles] x\nFormat: Name, Fontsize, Fontname,"
+    )
+    events = plain.replace(b"[Events]\n" + _EVENT_FORMAT, b"[Events] x\n" + _REORDERED + b"[Events]\n")
+    return {
+        "styles-header": styles,
+        "events-header": events,
+        "fonts-header": ass(cards, header="\n[Fonts] x\nfontname: x.ttf\nAAAA\n"),
+        "nbsp-header": plain.replace(b"[Events]", b"\xc2\xa0[Events]"),
+        "no-event-format": plain.replace(_EVENT_FORMAT, b""),
+        "late-event-format": plain.replace(_EVENT_FORMAT, b"") + _EVENT_FORMAT,
+        "two-event-formats": plain.replace(_EVENT_FORMAT, _EVENT_FORMAT * 2),
+        "two-style-sections": plain.replace(b"[Events]", b"[V4+ Styles]\n[Events]"),
+        "style-outside-styles": plain + b"Style: Dubtitles,Arial,1\n",
+        "event-outside-events": ass(cards, header="Dialogue: 0,0:00:30.00,0:00:31.00,Sign,,0,0,0,,x\n"),
+    }
+
+
+@pytest.mark.parametrize("name", _disguised())
+def test_a_new_ass_with_a_disguised_layout_is_refused(name):
+    assert _disguised()[name] != ass()
+    verdict = cc.check_contribution(submission({"ass": _disguised()[name]}))
+    assert "bad_format" in codes(verdict), verdict.reasons
+
+
+@pytest.mark.parametrize("name", _disguised())
+def test_a_disguised_layout_cannot_replace_a_checked_file(name):
+    verdict = replacement(checked(0), files={"ass": _disguised(reworded(3))[name], "srt": srt(reworded(3))})
+    assert not verdict.accepted
+
+
+def test_a_style_value_a_reader_replaces_with_a_default_is_still_a_change():
+    state = checked(0)
+    spoiled = ass(reworded(3)).replace(b"&H00FFFFFF", b"nonsense", 1)
+    assert codes(replacement(state, files={"ass": spoiled, "srt": srt(reworded(3))})) == {"needs_second_install"}
