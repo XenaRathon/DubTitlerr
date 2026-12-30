@@ -1,6 +1,6 @@
 # fix(repair): repair can write a wrong name form over an already wrong word
 
-Status: open
+Status: closed 2026-12-30
 Created: 2026-12-30
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer)
@@ -14,11 +14,37 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-b482, branch fix/repair-name-form
 
 ## Acceptance criteria
 
-- [ ] A test with invented names fails before the fix and passes after: a misheard word is never replaced by a spelling that is not a known name form.
-- [ ] A test shows a correct name repair still applies.
-- [ ] `procoder check` has no blocking finding and the suite passes.
+- [x] A test with invented names fails before the fix and passes after: a misheard word is never replaced by a spelling that is not a known name form.
+- [x] A test shows a correct name repair still applies.
+- [x] `procoder check` has no blocking finding and the suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=4a3e38297e3accfee198dc3cbd8893cceb8de649b48a1dcdd43d16494f7f2c0a -->
+
+Head: d9eb34ce8728f5159804f8307667bae7f6490446
+Criteria sha256: 52ec1c89cb92660982738cf2c4a1c50e46c3bbb7b4aa4ccfe3f70eee2812ac0f
+
+- reviewer: dubtitlerr-reviewer; review_sha 72823ecdc16f01dc3c940c77c22c21772a9b2c07; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-repair-name-form/reviewer-72823ec.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52862001844/job/163645648241 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52862001844/job/163645648662 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52862001844/job/163645648611 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163646060256                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52862005057/job/163645654267 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52862005057/job/163645654581 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52862005057/job/163645654648 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52862005057/job/163645654841 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52862005057/job/163645654826 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52862005057/job/163645654668 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -52,4 +78,5 @@ Done: repair now refuses the reported kind of wrong name form. Verified locally,
 
 72823ec reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261230-repair-name-form/reviewer-72823ec.json
 criteria 3/3 met
+
 1. [rival-used-elsewhere-in-line-treated-as-unused] `repair.py:1053` — nit: Rival exclusion only sees the current diff opcode's new tokens: _sounds_like receives fresh[j1:j2] as new and computes rivals.difference(new) (line 974), rather than the whole proposal fresh, although the Result and docstring describe the rival as 'unused in the proposal'. Failure scenario (invented names from the tests, verified by running rejecting_guard): with a reference naming nobody, orig 'Mire and Mirei are here.' -> new 'Mire and Mireko are here.' is refused as 'added_name' even when Mireko was the name spoken, because rival 'mire' is unchanged in the line and therefore absent from the opcode slice ['mireko']; the symmetric 'Mireko and Mirei are here.' -> 'Mireko and Mire are here.' returns None. Impact is conservative (the proposal is left unrepaired, never a wrong overwrite), so non-blocking; excluding rivals against set(fresh) at the caller would match the stated rule.
