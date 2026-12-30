@@ -328,3 +328,32 @@ def test_the_rebuilt_srt_is_the_one_the_exporter_would_publish(tmp_path):
 
     subs = pysubs2.SSAFile.from_string(ass, format_="ass")
     assert srt.read_text() == ex._srt_from_events(ex._dialogue_events(subs))
+
+
+# The reviewer's F1 and F2 on 9a9d8b0f. The fix belongs in the exporter's shared keep-check, not in this tool.
+AWAITING_SHARED_RULE = "--apply drops published cues and reports success until the exporter's replacement keep-check lands"
+
+
+@pytest.mark.xfail(strict=True, reason=AWAITING_SHARED_RULE)
+def test_f1_a_tail_lying_under_a_song_is_not_dropped(tmp_path, capsys):
+    cues = _cues(20)
+    events = [_dub(s, e, t) for s, e, t in cues[:10]]
+    events.append(_dub(cues[10][0], cues[-1][1], "sung", style="ED1-English"))
+    _publish(tmp_path, _ass(events), _srt(cues))
+    before = _tree(tmp_path)
+
+    derive.main(["--repo", str(tmp_path), "--apply"])
+
+    assert _tree(tmp_path) == before
+    assert f": {SHOW}/{SEASON}/{TITLE}" in capsys.readouterr().out
+
+
+@pytest.mark.xfail(strict=True, reason=AWAITING_SHARED_RULE)
+def test_f2_a_last_cue_overlapping_the_only_line_is_not_dropped(tmp_path, capsys):
+    _publish(tmp_path, _ass([_dub(0, 1000, "Line 0")]), _srt([(0, 1000, "Line 0"), (900, 2000, "Line 1")]))
+    before = _tree(tmp_path)
+
+    derive.main(["--repo", str(tmp_path), "--apply"])
+
+    assert _tree(tmp_path) == before
+    assert f": {SHOW}/{SEASON}/{TITLE}" in capsys.readouterr().out
