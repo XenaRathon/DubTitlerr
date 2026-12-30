@@ -1,7 +1,8 @@
 """Pure validation, merge and share-copy helpers for community glossaries.
 
 No network I/O: validates untrusted shared JSON with the editor's term rules and the verifier's wiki
-URL guards, merges additively with local data winning, and prepares a review-state-free share copy.
+URL guards, merges additively with local data winning, prepares a review-state-free share copy and cleans
+ordinary words out of glossaries that are published as is.
 """
 
 from __future__ import annotations
@@ -455,35 +456,56 @@ def merge_into(local, shared):
     return merged, {"added": added, "skipped": skipped, "conflicts": conflicts}
 
 
-def _shareable_names(names, curated, verified):
-    if not isinstance(names, list):
-        return names, 0
-    kept, dropped = [], 0
+def _split_ordinary(local):
+    """``(kept, removed)`` over ``local["names"]``. Removed: ordinary single words, unless the file is curated or the
+    word is verified. The one rule for share copies and for cleaning published files (#230)."""
+    names = local["names"]
+    if not isinstance(names, list) or local.get("_curated"):
+        return names, []
+    raw_verified = local.get("verified")
+    verified = (
+        {_fold(term.strip()) for term in raw_verified if isinstance(term, str)} if isinstance(raw_verified, list) else set()
+    )
+    kept, removed = [], []
     for item in names:
-        if isinstance(item, str) and not curated:
+        if isinstance(item, str):
             clean = unicodedata.normalize("NFC", item.strip())
             single_word = bool(clean) and not any(char.isspace() for char in clean)
             if single_word and glossary.is_ordinary_word(clean) and _fold(clean) not in verified:
-                dropped += 1
+                removed.append(clean)
                 continue
         kept.append(item)
-    return kept, dropped
+    return kept, removed
+
+
+def clean_glossary(doc):
+    """Return ``(cleaned_copy, removed_names)`` for a glossary file that is published as is.
+
+    Unlike ``share_copy`` it keeps every other key: ``verified`` and ``_curated`` are what protect names on the next run."""
+    if not isinstance(doc, dict):
+        raise ValueError("glossary must be a JSON object")
+    cleaned = copy.deepcopy(doc)
+    if "names" not in cleaned:
+        return cleaned, []
+    if not isinstance(cleaned["names"], list):
+        raise ValueError("names must be a list")
+    cleaned["names"], removed = _split_ordinary(cleaned)
+    if removed and isinstance(cleaned.get("exact_only"), list):
+        gone = {_fold(term) for term in removed}
+        cleaned["exact_only"] = [t for t in cleaned["exact_only"] if not (isinstance(t, str) and _fold(t.strip()) in gone)]
+    return cleaned, removed
 
 
 def share_copy(local):
     """Return ``(shareable_dict, dropped_names_count)``; drops ordinary single words unless verified/curated."""
     if not isinstance(local, dict):
         raise ValueError("local must be a JSON object")
-    curated = bool(local.get("_curated"))
-    raw_verified = local.get("verified")
-    verified = (
-        {_fold(term.strip()) for term in raw_verified if isinstance(term, str)} if isinstance(raw_verified, list) else set()
-    )
     own_keys = ("names", "exact_only")
     candidate = {key: copy.deepcopy(local[key]) for key in SHAREABLE_KEYS if key not in own_keys and key in local}
     dropped = 0
     if "names" in local:
-        candidate["names"], dropped = _shareable_names(local["names"], curated, verified)
+        candidate["names"], removed = _split_ordinary(local)
+        dropped = len(removed)
     marks = glossary.exact_only_names(local.get("exact_only"), local.get("show", ""))
     if marks:
         candidate["exact_only"] = marks
