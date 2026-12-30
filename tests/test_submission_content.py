@@ -291,7 +291,9 @@ def test_a_correction_to_a_merged_ass_keeps_its_signs(repo):
     (base / f"{TITLE}.ass.xz").write_bytes(export_subtitles.compress_ass(ass))
     srt = (base / f"{TITLE}.srt").read_bytes()
     record = rr.new_record(
-        KEY, export_subtitles._subtitle_hashes(ass, srt), [dict(zip(("start_ms", "end_ms", "text"), c)) for c in CARDS]
+        KEY,
+        export_subtitles._subtitle_hashes(ass, srt),
+        [dict(zip(("start_ms", "end_ms", "text"), c, strict=True)) for c in CARDS],
     )
     data, pointer = export_subtitles._record_file(KEY, record)
     (base / f"{TITLE}.review.json").write_bytes(data)
@@ -355,7 +357,10 @@ def test_a_new_show_glossary_is_created(glossaries):
 
 def test_glossary_with_nothing_new_is_refused(glossaries):
     before = tree(glossaries)
-    assert refused(sc.apply_glossary, glossaries, glossary_payload(["vell", "lantern"])) == {"nothing_new"}
+    assert refused(sc.apply_glossary, glossaries, glossary_payload(["vell", "lantern"])) == {
+        "nothing_new",
+        "ordinary words not added",
+    }
     assert tree(glossaries) == before
 
 
