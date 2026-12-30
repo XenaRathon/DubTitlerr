@@ -1,6 +1,6 @@
 # fix: repair keeps a name fix on a dense card and offers the relevant names (#452, #451)
 
-Status: open
+Status: closed 2026-12-30
 Created: 2026-12-29
 Type: code
 Review: full
@@ -17,11 +17,39 @@ GitHub issue #451: the names sent to the repair model are capped at 1000 charact
 
 ## Acceptance criteria
 
-- [ ] A test fails without the #452 fix, and no other wording change gets through the exception.
-- [ ] A test fails without the #451 fix.
-- [ ] Both are measured on the saved replies.
+- [x] A test fails without the #452 fix, and no other wording change gets through the exception.
+- [x] A test fails without the #451 fix.
+- [x] Both are measured on the saved replies.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=64bca49dffdfd74f4e02bc13d2d91c11d783969a2831cdf0fac135d60a5e9f20 -->
+
+Head: a0a043d3fb857b6af1d1db1542c4518f83c40f5d
+Criteria sha256: 767688258cb2a5d654f84398465d83912c54180b6fc1ca377bb70f52aa7ff1a2
+
+- reviewer: dubtitlerr-reviewer; review_sha a0a043d3fb857b6af1d1db1542c4518f83c40f5d; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-repair-name-limits/reviewer-a0a043d.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: dubtitlerr-critic; review_sha a0a043d3fb857b6af1d1db1542c4518f83c40f5d; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-repair-name-limits/critic-a0a043d.json; findings: 0 blocker, 0 should-fix, 0 nit, 3 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52693555774/job/163075842401 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52693555774/job/163075841950 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52693555774/job/163075842403 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163076028549                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52693557382/job/163084481004 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52693557320/job/163075841789 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52693557320/job/163075842133 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52693557320/job/163075842346 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52693557320/job/163075842391 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52693557320/job/163075842214 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52693557320/job/163075842347 |
+
+<!-- close-gate:end -->
 
 ## Result
 
