@@ -1,6 +1,6 @@
 # feat: complete the glossaries of shows that already have one
 
-Status: open
+Status: closed 2026-12-30
 Created: 2026-12-29
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,12 +14,39 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-gnames, branch feat/glossary-name
 
 ## Acceptance criteria
 
-- [ ] Every existing glossary has been checked against a named general source and missing names added.
-- [ ] The glossary audit reports no finding except entries listed in Result as real names it wrongly flags, each with its source; `procoder check` over the repository has no blocking finding.
+- [x] Every existing glossary has been checked against a named general source and missing names added.
+- [x] The glossary audit reports no finding except entries listed in Result as real names it wrongly flags, each with its source; `procoder check` over the repository has no blocking finding.
 
 Criterion corrected by the lead 2026-12-29: the first wording required a clean audit exit, which cannot be met without deleting real names the audit flags.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=20306f98805b0feed640b56f53ef047d009e46e3f73a2bc6c2362f77cbaa494b -->
+
+Head: 4397c55f6d793f64cc964a67312649c169cf0d8f
+Criteria sha256: 2efe2f29bb6b0674c59f8088027ae7da61860fca49b971bd7275563375afff11
+
+- reviewer: dubtitlerr-reviewer; review_sha 4397c55f6d793f64cc964a67312649c169cf0d8f; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-glossary-names/reviewer-4397c55.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+- critic: dubtitlerr-critic; review_sha 4397c55f6d793f64cc964a67312649c169cf0d8f; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-glossary-names/critic-4397c55.json; findings: 0 blocker, 0 should-fix, 2 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52643674151/job/162911446774 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52643674151/job/162911447211 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52643674151/job/162911447099 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/162911690302                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52643678392/job/162911455570 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52643678392/job/162911456083 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52643678392/job/162911456001 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52643678392/job/162911455819 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52643678392/job/162911455921 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52643678392/job/162911455963 |
+
+<!-- close-gate:end -->
 
 ## Result
 
