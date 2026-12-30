@@ -8,7 +8,7 @@ import pytest
 import settings_registry as reg
 
 FIRST_WAVE = {
-    "general": ["REVIEW_PORT", "REVIEW_BIND"],
+    "general": ["REVIEW_PORT", "REVIEW_BIND", "FEEDBACK_PROMPT"],
     "library": ["REQUIRE_ENG", "SKIP_IF_SRT", "KEEP_LANGS", "SUB_LANGS", "MIN_FREE_GB", "REMOTE_PATH_MAPPINGS"],
     "transcription": [
         "WHISPER_MODEL",

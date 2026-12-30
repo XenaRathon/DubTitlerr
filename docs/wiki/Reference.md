@@ -536,6 +536,7 @@ The gate also fails a subtitle whose first cue starts after 290 seconds, and one
 | ----------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `REVIEW_PORT`           | `8842`                 | Listen port. Editable in Settings > General; requires container restart                                                                           |
 | `REVIEW_BIND`           | `0.0.0.0`              | Listen address. Editable in Settings > General; requires container restart                                                                        |
+| `FEEDBACK_PROMPT`       | `true`                 | Show the feedback card once per minor release, from 0.6.0. Editable in Settings > General; requires restart                                       |
 | `REVIEW_TOKEN`          | _(retired for web UI)_ | Retired for browser access. On initial startup without an API key file, an existing value is imported once into `/config/apikey` and then retired |
 | `REVIEW_AUTH`           | _(unset)_              | Set to `off` to disable authentication entirely (see Authentication)                                                                              |
 | `REVIEW_MAX_CONCURRENT` | `16`                   | Concurrent request cap                                                                                                                            |
@@ -866,6 +867,8 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 | Method | Path                      | Role      | Purpose                                                                                                      |
 | ------ | ------------------------- | --------- | ------------------------------------------------------------------------------------------------------------ |
 | GET    | `/healthz`                | `public`  | Health probe: 200 `{"ok": true}`, or 503 with `reasons`. See [Health and run status](#health-and-run-status) |
+| GET    | `/api/feedback`           | `admin`   | Whether to show the feedback card, and its GitHub issue link                                                 |
+| POST   | `/api/feedback`           | `admin`   | Dismiss the feedback card: `later` or `never`                                                                |
 | GET    | `/api/auth-mode`          | `public`  | Return setup_required and accounts_ok status                                                                 |
 | POST   | `/api/login`              | `public`  | Authenticate with username and password; sets session cookie                                                 |
 | POST   | `/api/setup`              | `public`  | Create initial administrator account (409 if already set up)                                                 |

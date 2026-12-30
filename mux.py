@@ -58,6 +58,7 @@ import tempfile
 import time
 
 import decisions
+import feedback_prompt
 import publish_gate
 import unresolved
 from common import (
@@ -925,6 +926,7 @@ def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
             _move_into_place(src, dest)  # atomic; a copy first when src is under OUTPUT_ROOT on another filesystem
         _store_delivered_copy(stem, dest)
         write_stamp(stamp, orig, stages=stages, mode="sidecar", sidecar=os.path.basename(dest))
+        feedback_prompt.note_processed()
         # One English sidecar, never two: what the last delivery left under another name or extension (.ass -> .srt, a changed
         # OUTPUT_SUFFIX) is out of date now.
         _remove_old_deliveries(stem, previous, keep=dest)
@@ -1650,6 +1652,7 @@ def process(orig, apply, redeliver=False):
             previous = read_stamp(stamp)  # a sidecar delivery's file is removed below: the embedded track replaces it
             write_stamp(stamp, out, stages=_stages_ran(stem, src), mode="mux")
             stamped = True
+            feedback_prompt.note_processed()
         except OSError as e:
             # The stamp is the ONLY record that a file is done (the ffprobe backstop is
             # gone), so don't install an unstamped mkv: that would re-mux every sweep.

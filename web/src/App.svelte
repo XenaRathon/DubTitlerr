@@ -33,6 +33,7 @@
   import Login from './pages/Login.svelte';
   import Setup from './pages/Setup.svelte';
   import AccountMenu from './lib/AccountMenu.svelte';
+  import FeedbackCard from './lib/FeedbackCard.svelte';
   import { apiFetch, logout as endSession, me as fetchMe } from './lib/session.js';
   import { canonicalHash, hashFor, parseHash, parseSettingsCategory } from './lib/route.js';
   import { isSaveShortcut } from './lib/settingsModel.js';
@@ -1070,6 +1071,7 @@
           category={settingsCategory}
         />
       {:else}
+        {#if view === 'inbox' && account.role === 'admin'}<FeedbackCard />{/if}
         <header class="page-header">
           <div>
             {#if view === 'inbox' && selected}<div class="page-eyebrow">

@@ -1,0 +1,27 @@
+name: Feedback
+description: What you use DubTitlerr for, what works, what doesn't, and what you'd like next.
+labels: ["feedback"]
+body:
+  - type: textarea
+    id: usage
+    attributes:
+      label: What you use DubTitlerr for
+      description: For example the size of your library and the languages involved.
+  - type: textarea
+    id: works
+    attributes:
+      label: What works
+  - type: textarea
+    id: broken
+    attributes:
+      label: What doesn't
+  - type: textarea
+    id: wanted
+    attributes:
+      label: What you'd like next
+      description: Features you want in your workflow.
+  - type: input
+    id: version
+    attributes:
+      label: DubTitlerr version
+      description: Optional. Delete it if you'd rather not say.
