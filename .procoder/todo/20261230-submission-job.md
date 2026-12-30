@@ -32,7 +32,7 @@ The job is built, committed on `feat/submission-job` and not pushed. All three a
 - `tests/test_submission_content.py`, `tests/test_submission_job.py`, `tests/fixtures/glossary_repo/`: fake intake on 127.0.0.1, fake GitHub over local bare repositories, fake alert.
 - `docs/submission-job.md` (setup), `docs/AGENT-GUIDE.md` (file map), `changelog.d/submission-job.md`.
 
-### Evidence
+### Checks
 
 | Criterion                    | Where checked                                                                                                                |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
