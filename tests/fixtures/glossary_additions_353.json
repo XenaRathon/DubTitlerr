@@ -1,0 +1,453 @@
+{
+  "Cowboy Bebop (1998) {tvdb-76885}.json": {
+    "wiki": "https://cowboybebop.fandom.com/api.php",
+    "names": {
+      "Ein": "Ein",
+      "Lin": "Lin",
+      "Mao": "Mao Yenrai",
+      "Annie": "Annie -> Anastasia",
+      "Rocco": "Rocco Bonnaro -> Roco Bonnaro",
+      "Asimov": "Asimov Solensan",
+      "Katerina": "Katerina Solensan",
+      "Ovirowa": "Elektra Ovirowa",
+      "Vincent": "Vincent Volaju",
+      "Tongpu": "Tongpu -> Mad Pierrot",
+      "Tharsis": "Tharsis",
+      "Judy": "Judy -> Big Shot",
+      "Appledelhi": "Appledelhi Siniz Hesap Lütfen",
+      "Chessmaster": "Chessmaster Hex"
+    },
+    "phrases": {
+      "Mao Yenrai": "Mao Yenrai",
+      "Elektra Ovirowa": "Elektra Ovirowa",
+      "Vincent Volaju": "Vincent Volaju"
+    }
+  },
+  "Cyberpunk Edgerunners (2022) {tvdb-384541}.json": {
+    "wiki": "https://cyberpunk.fandom.com/api.php",
+    "names": {
+      "Wakako": "Wakako -> Wakako Okada",
+      "Okada": "Wakako Okada",
+      "Kurosaki": "Jimmy Kurosaki",
+      "Amendiares": "Rogue Amendiares",
+      "Sasha": "Sasha Yakovleva",
+      "Julio": "Julio",
+      "Gunnarsdottir": "Dorio Gunnarsdóttir",
+      "Konpeki": "Konpeki Plaza",
+      "Pacifica": "Pacifica Pier",
+      "Heywood": "Heywood (RED)",
+      "Westbrook": "New Westbrook",
+      "Sandevistan": "Sandevistan",
+      "braindance": "Braindance",
+      "Biotechnica": "Biotechnica"
+    },
+    "phrases": {
+      "David Martinez": "David Martinez",
+      "Gloria Martinez": "Gloria Martinez",
+      "Adam Smasher": "Adam Smasher",
+      "Katsuo Tanaka": "Katsuo Tanaka",
+      "Santo Domingo": "Santo Domingo -> Santo Domingo (2077)",
+      "Lucyna Kushinada": "Lucyna Kushinada"
+    }
+  },
+  "Darker Than Black (2007) {tvdb-80042}.json": {
+    "wiki": "https://darkerthanblack.fandom.com/api.php",
+    "names": {
+      "Hei": "Hei",
+      "Saito": "Saito -> Yūsuke Saitō",
+      "Kouno": "Kouno -> Yutaka Kōno",
+      "Matsumoto": "Matsumoto -> Kunio Matsumoto",
+      "Otsuka": "Otsuka -> Mayu Ōtsuka",
+      "Itzhak": "Itzhak",
+      "Hoshimi": "Hoshimi",
+      "Kanami": "Kanami -> Kanami Ishizaki",
+      "Ishizaki": "Ishizaki -> Kanami Ishizaki",
+      "Wei": "Wei -> Wei Zhijun",
+      "Zhijun": "Zhijun -> Wei Zhijun",
+      "Hillman": "Nick Hillman",
+      "Eelis": "Eelis -> Eelis Kastinen",
+      "Mayu": "Mayu -> Mayu Ōtsuka",
+      "Amagiri": "Amagiri",
+      "Kiko": "Kiko -> Kiko Kayanuma",
+      "Kayanuma": "Kayanuma -> Kiko Kayanuma",
+      "Shihoko": "Shihoko -> Shihoko Kishida",
+      "Yoshimitsu": "Yoshimitsu -> Yoshimitsu Horai",
+      "Wiegenlied": "Wiegenlied",
+      "Schroeder": "Schroeder -> Robert Schroeder",
+      "Yuka": "Yuka",
+      "Nakazawa": "Nakazawa Doll"
+    },
+    "phrases": {
+      "Misaki Kirihara": "Misaki Kirihara",
+      "Wei Zhijun": "Wei Zhijun",
+      "Alice Wang": "Alice Wang",
+      "Eric Nishijima": "Eric Nishijima",
+      "Kiko Kayanuma": "Kiko Kayanuma",
+      "Shihoko Kishida": "Kishida -> Shihoko Kishida"
+    }
+  },
+  "Delicious in Dungeon (2024) {tvdb-423257}.json": {
+    "wiki": "https://delicious-in-dungeon.fandom.com/api.php",
+    "names": {
+      "Izutsumi": "Izutsumi",
+      "Asebi": "Asebi -> Izutsumi",
+      "Kensuke": "Kensuke",
+      "Delgal": "Delgal",
+      "Yaad": "Yaad",
+      "Nakamoto": "Toshitsugu Nakamoto",
+      "Hien": "Hien",
+      "Benichidori": "Benichidori",
+      "Tade": "Tade",
+      "Pattadol": "Pattadol",
+      "Otta": "Otta",
+      "Cithis": "Cithis",
+      "Flamela": "Flamela",
+      "Milsiril": "Milsiril",
+      "Kuro": "Kuro",
+      "Mickbell": "Mickbell",
+      "Rin": "Rin",
+      "Daya": "Daya",
+      "Kaka": "Kaka -> Kaka and Kiki",
+      "Kiki": "Kiki -> Kaka and Kiki",
+      "Zon": "Zon",
+      "Dullahan": "Dullahan",
+      "Utaya": "Utaya"
+    },
+    "phrases": {
+      "Falin Touden": "Falin Touden"
+    }
+  },
+  "Fire Force (2019) {tvdb-355480}.json": {
+    "wiki": "https://fireforce.fandom.com/api.php",
+    "names": {
+      "Hibana": "Hibana",
+      "Sagamiya": "Konro Sagamiya",
+      "Hikage": "Hikage",
+      "Lisa": "Lisa -> Lisa Isaribi",
+      "Isaribi": "Lisa Isaribi",
+      "Rekka": "Rekka -> Rekka Hoshimiya",
+      "Hoshimiya": "Rekka Hoshimiya",
+      "Ogun": "Ogun -> Ogun Montgomery",
+      "Montgomery": "Ogun Montgomery",
+      "Haumea": "Haumea",
+      "Kasugatani": "Inca Kasugatani",
+      "Yona": "Yona",
+      "Miyamoto": "Setsuo Miyamoto",
+      "Takigi": "Takigi -> Takigi Oze",
+      "Obi": "Akitaru Ōbi",
+      "Daikoku": "Daikoku Oguru",
+      "Yuichiro": "Yūichirō Kurono",
+      "Nataku": "Nataku -> Nataku Son"
+    },
+    "phrases": {
+      "Shinra Kusakabe": "Shinra Kusakabe",
+      "Viktor Licht": "Viktor Licht",
+      "Vulcan Joseph": "Vulcan Joseph",
+      "Karim Flam": "Karim Flam",
+      "Konro Sagamiya": "Konro Sagamiya",
+      "Daikoku Oguru": "Daikoku Oguru",
+      "Ogun Montgomery": "Ogun Montgomery",
+      "Rekka Hoshimiya": "Rekka Hoshimiya",
+      "Kayoko Huang": "Kayoko Huang",
+      "Inca Kasugatani": "Inca -> Inca Kasugatani",
+      "Amon Hajiki": "Hajiki -> Amon Hajiki",
+      "Setsuo Miyamoto": "Setsuo -> Setsuo Miyamoto",
+      "Danrou Oze": "Danrou Oze",
+      "Madoka Oze": "Madoka Oze"
+    }
+  },
+  "Frieren Beyond Journey's End (2023) {tvdb-424536}.json": {
+    "wiki": "https://frieren.fandom.com/api.php",
+    "names": {
+      "Genau": "Genau",
+      "Lawine": "Lawine",
+      "Kanne": "Kanne",
+      "Ehre": "Ehre",
+      "Lernen": "Lernen",
+      "Richter": "Richter",
+      "Blei": "Blei",
+      "Qual": "Qual",
+      "Lugner": "Lügner",
+      "Linie": "Linie",
+      "Scharf": "Scharf",
+      "Fass": "Fass",
+      "Zoltraak": "Zoltraak",
+      "Ende": "Ende",
+      "Schwer": "Schwer Mountains",
+      "Falsch": "Falsch",
+      "Edel": "Edel",
+      "Lehrer": "Lehrer",
+      "Voll": "Voll"
+    },
+    "phrases": {
+      "Graf Granat": "Graf Granat",
+      "Graf Dach": "Graf Dach"
+    }
+  },
+  "JUJUTSU KAISEN (2020) {tvdb-377543}.json": {
+    "wiki": "https://jujutsu-kaisen.fandom.com/api.php",
+    "names": {
+      "Ijichi": "Kiyotaka Ijichi",
+      "Ieiri": "Shoko Ieiri",
+      "Junpei": "Junpei Yoshino",
+      "Miwa": "Kasumi Miwa",
+      "Muta": "Kokichi Muta",
+      "Mechamaru": "Mechamaru -> Ultimate Mechamaru",
+      "Toji": "Toji Fushiguro",
+      "Tsumiki": "Tsumiki Fushiguro",
+      "Tsukumo": "Yuki Tsukumo",
+      "Noritoshi": "Noritoshi Kamo",
+      "Kamo": "Noritoshi Kamo",
+      "Utahime": "Utahime Iori",
+      "Eso": "Eso",
+      "Naoya": "Naoya Zenin"
+    },
+    "phrases": {
+      "Toji Fushiguro": "Toji Fushiguro",
+      "Ryomen Sukuna": "Ryomen Sukuna -> Sukuna",
+      "Junpei Yoshino": "Junpei Yoshino",
+      "Shoko Ieiri": "Shoko Ieiri",
+      "Kiyotaka Ijichi": "Kiyotaka Ijichi",
+      "Yuki Tsukumo": "Yuki Tsukumo",
+      "Mei Mei": "Mei Mei",
+      "Kasumi Miwa": "Kasumi Miwa",
+      "Kokichi Muta": "Kokichi Muta",
+      "Noritoshi Kamo": "Noritoshi Kamo",
+      "Utahime Iori": "Utahime Iori",
+      "Kinji Hakari": "Kinji Hakari",
+      "Tsumiki Fushiguro": "Tsumiki Fushiguro",
+      "Naobito Zenin": "Naobito Zenin"
+    }
+  },
+  "My Hero Academia Vigilantes (2025) {tvdb-458058}.json": {
+    "wiki": "https://myheroacademia.fandom.com/api.php",
+    "names": {
+      "Tsukauchi": "Makoto Tsukauchi",
+      "Kuin": "Kuin Hachisuka",
+      "Hachisuka": "Kuin Hachisuka",
+      "Soga": "Soga Kugisaki",
+      "Kugisaki": "Soga Kugisaki",
+      "Teruo": "Teruo Hazukashi",
+      "Unagisawa": "Teruo Unagisawa",
+      "Tochi": "Moyuru Tochi",
+      "Iwao": "Iwao Oguro",
+      "Tamao": "Tamao",
+      "Kaniyashiki": "Monika Kaniyashiki",
+      "Miu": "Miu",
+      "Eizo": "Eizo Tanuma",
+      "Eiji": "Eiji Okameda",
+      "Okameda": "Eiji Okameda",
+      "Rikiya": "Rikiya Eno",
+      "Eno": "Rikiya Eno",
+      "Kirihito": "Kirihito Kamachi",
+      "Noborizaka": "Fumiko Noborizaka",
+      "Shirakumo": "Oboro Shirakumo",
+      "Oboro": "Oboro Shirakumo",
+      "Aizawa": "Shota Aizawa"
+    },
+    "phrases": {
+      "Kuin Hachisuka": "Kuin Hachisuka",
+      "Soga Kugisaki": "Soga Kugisaki",
+      "Oboro Shirakumo": "Oboro Shirakumo",
+      "Makoto Tsukauchi": "Makoto Tsukauchi",
+      "Moyuru Tochi": "Moyuru Tochi",
+      "Iwao Oguro": "Iwao Oguro",
+      "Monika Kaniyashiki": "Monika Kaniyashiki",
+      "Kirihito Kamachi": "Kirihito Kamachi"
+    }
+  },
+  "My Hero Academia {tvdb-305074}.json": {
+    "wiki": "https://myheroacademia.fandom.com/api.php",
+    "names": {
+      "Kaminari": "Denki Kaminari",
+      "Jiro": "Mika Jiro",
+      "Sero": "Hanta Sero",
+      "Hagakure": "Toru Hagakure",
+      "Ojiro": "Mashirao Ojiro",
+      "Shoji": "Mezo Shoji",
+      "Koda": "Koji Koda",
+      "Aoyama": "Yuga Aoyama",
+      "Sato": "Rikido Sato",
+      "Hatsume": "Mei Hatsume",
+      "Nezu": "Nezu",
+      "Yagi": "Toshie Yagi",
+      "Kurogiri": "Kurogiri",
+      "Eri": "Eri",
+      "Amajiki": "Tamaki Amajiki",
+      "Hado": "Nejire Hado",
+      "Nighteye": "Nighteye Agency",
+      "Keigo": "Keigo Takami",
+      "Mina": "Mina Ashido",
+      "Toru": "Toru Hagakure",
+      "Gigantomachia": "Gigantomachia"
+    },
+    "phrases": {
+      "Gran Torino": "Gran Torino -> Sorahiko Torino",
+      "Mirio Togata": "Mirio Togata",
+      "Shie Hassaikai": "Shie Hassaikai",
+      "Toshinori Yagi": "Toshinori Yagi",
+      "Nejire Hado": "Nejire Hado",
+      "Tamaki Amajiki": "Tamaki Amajiki",
+      "Denki Kaminari": "Denki Kaminari",
+      "Kyoka Jiro": "Kyoka Jiro",
+      "Mina Ashido": "Mina Ashido",
+      "Momo Yaoyorozu": "Momo Yaoyorozu",
+      "Hitoshi Shinso": "Hitoshi Shinso",
+      "Enji Todoroki": "Enji Todoroki",
+      "Inko Midoriya": "Inko Midoriya"
+    }
+  },
+  "One Pace.json": {
+    "wiki": "https://onepiece.fandom.com/api.php",
+    "names": {
+      "Koby": "Koby"
+    },
+    "phrases": {}
+  },
+  "Reborn as a Vending Machine, I Now Wander the Dungeon (2023) {tvdb-423121}.json": {
+    "wiki": "https://reborn-as-a-vending-machine.fandom.com/api.php",
+    "names": {
+      "Acowi": "Acowi",
+      "Fia": "Fia",
+      "Filmina": "Filmina",
+      "Gocguy": "Gocguy",
+      "Hayachi": "Hayachi",
+      "Hevee": "Hevee",
+      "Kayolings": "Kayolings",
+      "Kikoyu": "Kikoyu",
+      "Mikene": "Mikene",
+      "Munami": "Munami",
+      "Qyoehkotek": "Qyoehkotek",
+      "Yumite": "Shimelai and Yumite",
+      "Shiro": "Shiro",
+      "Sulream": "Sulream",
+      "Suori": "Suori",
+      "Jessica": "Jessica",
+      "Kuroyata": "Botan and Kuroyata"
+    },
+    "phrases": {}
+  },
+  "SPY x FAMILY (2022) {tvdb-405920}.json": {
+    "wiki": "https://spy-x-family.fandom.com/api.php",
+    "names": {
+      "Yor": "Yor Forger",
+      "Sherwood": "Sylvia Sherwood",
+      "Fiona": "Fiona Frost",
+      "Elman": "Emile Elman",
+      "Ewen": "Ewen Egeburg",
+      "Egeburg": "Ewen Egeburg",
+      "Watkins": "Bill Watkins",
+      "Martha": "Martha Marriott",
+      "Millie": "Millie Myers",
+      "Melinda": "Melinda Desmond",
+      "Demetrius": "Demetrius Desmond",
+      "Keith": "Keith Kepler",
+      "Frigis": "Frigis",
+      "Septevia": "Septevia -> World",
+      "Aaron": "Aaron",
+      "Snidel": "Snidel",
+      "Murdoch": "Murdoch Swan"
+    },
+    "phrases": {
+      "Anya Forger": "Anya Forger",
+      "Yor Forger": "Yor Forger",
+      "Bond Forger": "Bond Forger",
+      "Damian Desmond": "Damian Desmond",
+      "Becky Blackbell": "Becky Blackbell",
+      "Sylvia Sherwood": "Sylvia Sherwood",
+      "Franky Franklin": "Franky Franklin",
+      "Thorn Princess": "Thorn Princess -> Yor Forger",
+      "Emile Elman": "Emile Elman",
+      "Martha Marriott": "Martha Marriott",
+      "Keith Kepler": "Keith Kepler",
+      "Olka Gretcher": "Olka Gretcher"
+    }
+  },
+  "Serial Experiments Lain (1998) {tvdb-78814}.json": {
+    "wiki": "https://lain.fandom.com/api.php",
+    "names": {
+      "Chisa": "Chisa Yomoda",
+      "Yomoda": "Chisa Yomoda",
+      "Yasuo": "Yasuo Iwakura",
+      "Miho": "Miho Iwakura",
+      "Reika": "Reika Yamamoto",
+      "Yamamoto": "Reika Yamamoto",
+      "Kato": "Kato Juri",
+      "Juri": "Kato Juri",
+      "Myu-Myu": "Myu-Myu",
+      "Nezumi": "Nezumi",
+      "Cheshire": "Cheshire Cat",
+      "Tachibana": "Tachibana General Laboratories"
+    },
+    "phrases": {
+      "Alice Mizuki": "Alice Mizuki",
+      "Chisa Yomoda": "Chisa Yomoda",
+      "Lain Iwakura": "Lain Iwakura",
+      "Yasuo Iwakura": "Yasuo Iwakura",
+      "Miho Iwakura": "Miho Iwakura",
+      "Mika Iwakura": "Mika Iwakura",
+      "Masami Eiri": "Masami Eiri",
+      "Protocol 7": "Protocol 7"
+    }
+  },
+  "TRIGUN STAMPEDE (2023) {tvdb-421378}.json": {
+    "wiki": "https://trigun.fandom.com/api.php",
+    "names": {
+      "Zazie": "Zazie -> Zazie the Beast",
+      "Bluesummers": "Legato Bluesummers",
+      "Conrad": "William Conrad",
+      "Livio": "Livio -> Livio the Double Fang",
+      "Elendira": "Elendira -> Elendira the Crimsonnail",
+      "Monev": "Monev -> Monev the Gale",
+      "Nebraska": "Kanta Nebraska",
+      "Gofsef": "Gofsef -> Gofsef Nebraska",
+      "Octovern": "Octovern",
+      "Augusta": "Augusta",
+      "Rosa": "Rosa"
+    },
+    "phrases": {
+      "Meryl Stryfe": "Meryl Stryfe",
+      "Millions Knives": "Millions Knives",
+      "Rem Saverem": "Rem Saverem",
+      "Roberto De Niro": "Roberto De Niro",
+      "William Conrad": "William Conrad"
+    }
+  },
+  "Trigun (1998) {tvdb-77680}.json": {
+    "wiki": "https://trigun.fandom.com/api.php",
+    "names": {
+      "Rem": "Rem -> Rem Saverem",
+      "Saverem": "Rem Saverem",
+      "Monev": "Monev -> Monev the Gale",
+      "Hornfreak": "Midvalley the Hornfreak",
+      "Hoppered": "Hoppered -> Hoppered the Gauntlet",
+      "Caine": "Caine -> Caine the Longshot",
+      "Zazie": "Zazie -> Zazie the Beast",
+      "Leonof": "Leonof -> Leonof the Puppet-Master",
+      "Ninelives": "Gray the Ninelives",
+      "Rai-Dei": "Rai-Dei -> Rai-Dei the Blade",
+      "Descartes": "Descartes",
+      "Nebraska": "Kanta Nebraska",
+      "Gofsef": "Gofsef -> Gofsef Nebraska",
+      "Tonkichi": "Tonkichi -> Tonkichi Nebraska",
+      "Kaite": "Kaite Trevisick",
+      "Trevisick": "Kaite Trevisick",
+      "Stefany": "Stefany Bostok",
+      "Bostok": "Dick Bostok",
+      "Schezar": "Cliff Schezar",
+      "Beauregard": "Balzac Beauregard",
+      "Badwick": "Badwick",
+      "Elizabeth": "Elizabeth",
+      "Augusta": "Augusta",
+      "Felnarl": "Felnarl"
+    },
+    "phrases": {
+      "Meryl Stryfe": "Meryl Stryfe",
+      "Milly Thompson": "Milly Thompson",
+      "Millions Knives": "Millions Knives",
+      "Legato Bluesummers": "Legato Bluesummers",
+      "Rem Saverem": "Rem Saverem",
+      "Marilyn Nebraska": "Marilyn -> Marilyn Nebraska"
+    }
+  }
+}

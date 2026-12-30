@@ -3354,10 +3354,9 @@ def test_two_episodes_rule_differently_on_the_same_pair_and_each_ships_its_own_w
     assert "B human text" in srt_b and "A human text" not in srt_b and "Spandine" not in srt_b
 
 
-def test_a_third_unreviewed_episode_gets_the_newest_pair_ruling_like_origin_main(tmp_path, monkeypatch):
-    """B3: two episodes rule one pair differently; a third episode with no ruling of its
-    own, whose model returns the exact pair, ships the newest ruling's outcome -- what
-    origin/main's pair-wide replace left behind."""
+def test_a_third_unreviewed_episode_gets_neither_of_two_other_episodes_rulings(tmp_path, monkeypatch):
+    """#361: two episodes rule one pair differently; a third episode with no ruling of its
+    own takes neither, and its model's proposal is judged as usual."""
     orig, old_prop = "I saw spondum", "I saw Spandam"
     stem_c, conf_c = _one_target(tmp_path, "ep_third_unruled")
     ep_a = "/media/Show/Season 1/E01"
@@ -3374,9 +3373,9 @@ def test_a_third_unreviewed_episode_gets_the_newest_pair_ruling_like_origin_main
 
     assert repair.process(conf_c) == "repaired"
     srt = open(stem_c + repair.SRT_SUFFIX).read()
-    assert orig in srt and "A episode wording" not in srt and old_prop not in srt
+    assert old_prop in srt and "A episode wording" not in srt
     summary = json.load(open(stem_c + ".dubtitles.repair-summary.json"))
-    assert summary["verdict_reject"] == 1
+    assert summary["verdict_reject"] == 0
 
 
 def test_an_older_ruling_uses_its_episode_queue_pair_not_the_newest_showwide_ruling(tmp_path, monkeypatch):

@@ -223,68 +223,14 @@ def test_a_missing_decisions_dir_yields_an_empty_store_not_an_error(tmp_path):
     assert show == "One Pace"
 
 
-def test_promote_writes_a_hard_fix_without_touching_the_caller_s_glossary():
-    """Breaks if promote() mutates its argument instead of deep-copying.
-
-    Every write path in glossary_acquire.py deep-copies first -- apply_proposals:672,
-    record_decision:783, revert:727 -- and says why: "so curated hard_fixes, names and
-    initial_prompt survive untouched." A promotion that mutates in place would edit a
-    glossary another caller is still holding."""
-    gloss = {"hard_fixes": {}}
-    out, applied = decisions.promote(gloss, {"hard_fix": {"Samadai": "Samurai"}})
-    assert out["hard_fixes"]["Samadai"] == "Samurai"
-    assert applied == {"Samadai": "Samurai"}
-    assert gloss["hard_fixes"] == {}, "promote() mutated the caller's glossary"
-
-
-def test_a_promotion_is_marked_as_a_humans_decision():
-    """Breaks if promote() stops stamping run == "review".
-
-    That marker is this repo's trust anchor for human curation: glossary_acquire.revert
-    refuses to delete an entry carrying it (R4, glossary_acquire.py:730). Without it, an
-    automated --revert sweep could quietly undo a call the owner made by hand."""
-    out, _ = decisions.promote({}, {"hard_fix": {"Samadai": "Samurai"}})
-    assert out["acquired"]["Samadai"]["run"] == "review"
-    assert out["acquired"]["Samadai"]["canonical"] == "Samurai"
-
-
-def test_promote_never_overwrites_an_entry_already_in_the_glossary():
-    """Breaks if promote() clobbers a curated fix. A human's glossary outranks a
-    promotion: the glossary is hand-maintained and committed, the promotion is one
-    reviewer's call on one line."""
-    gloss = {"hard_fixes": {"Samadai": "Samurai Warrior"}}
-    out, applied = decisions.promote(gloss, {"hard_fix": {"Samadai": "Samurai"}})
-    assert out["hard_fixes"]["Samadai"] == "Samurai Warrior"
-    assert applied == {}, "a refused promotion must report that it applied nothing"
-
-
-def test_the_existing_entry_check_is_case_insensitive():
-    """Breaks if promote() compares keys case-sensitively.
-
-    glossary.load_dict lowercases every hard_fixes key at load (glossary.py:70-72), so
-    `samadai` and `Samadai` are ONE fix downstream. Comparing with case would let a
-    promotion write a second key that silently shadows or contradicts the curated one."""
-    gloss = {"hard_fixes": {"samadai": "Samurai Warrior"}}
-    out, applied = decisions.promote(gloss, {"hard_fix": {"Samadai": "Samurai"}})
-    assert applied == {}
-    assert out["hard_fixes"] == {"samadai": "Samurai Warrior"}
-
-
-def test_a_decision_records_what_actually_promoted_not_what_was_asked():
-    """Breaks if record() stops carrying `promoted` through, or starts recording a
-    promotion that was refused.
-
-    The audit trail has to say what LANDED. A decision claiming it promoted `Samadai`
-    when the curated glossary refused the write would send the next reader looking for a
-    hard_fix that is not there."""
-    gloss = {"hard_fixes": {"Samadai": "Samurai Warrior"}}
-    _, refused = decisions.promote(gloss, {"hard_fix": {"Samadai": "Samurai"}})
+def test_a_decision_stores_promoted_only_when_something_was_promoted():
+    """Breaks if record() stops carrying `promoted` through, or stores an empty one: the audit trail
+    would name a hard_fix that is not there."""
     args = ("my fellow Samadai,", "my fellow Samadai.", "correct")
-    store = decisions.record({}, *args, text="my fellow Samurai.", promoted=refused)
+    store = decisions.record({}, *args, text="my fellow Samurai.", promoted={})
     assert "promoted" not in store["decisions"][0]
 
-    _, applied = decisions.promote({}, {"hard_fix": {"Samadai": "Samurai"}})
-    store = decisions.record({}, *args, text="my fellow Samurai.", promoted=applied)
+    store = decisions.record({}, *args, text="my fellow Samurai.", promoted={"Samadai": "Samurai"})
     assert store["decisions"][0]["promoted"] == {"Samadai": "Samurai"}
 
 

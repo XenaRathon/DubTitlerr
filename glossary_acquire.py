@@ -837,7 +837,7 @@ def _is_curated(g: dict, term: str) -> bool:
     """True when a person owns the hard_fix for `term` (case-insensitive), so acquire may not pop or overwrite it.
 
     Curated = no `acquired` record (hand-written), OR run == "review" (a human approved it through
-    record_decision / decisions.promote, the same marker revert() honours), OR its value no longer
+    record_decision, the same marker revert() honours), OR its value no longer
     matches the canonical acquire recorded (hand-edited since, as revert() also leaves alone).
     Debt: a fix an OLDER acquire wrote without an `acquired` record counts as curated forever; there
     is no way to tell it from a hand-written one."""
@@ -1218,6 +1218,8 @@ def _write_json(path: str, obj) -> None:
     Japanese names, can raise mid-write under a locale-derived encoding -- either way the
     curated glossary is gone. The tmp+replace dance means a failed write leaves the
     original untouched; explicit encoding='utf-8' removes the locale dependency."""
+    if isinstance(obj, dict):
+        glossary.clean_exact_only(obj)
     tmp = path + ".tmp"
     try:
         mode = os.stat(path).st_mode & 0o777

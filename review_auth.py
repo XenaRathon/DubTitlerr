@@ -113,10 +113,6 @@ class Invalid(AuthError):
     status = 400
 
 
-class Forbidden(AuthError):
-    status = 403
-
-
 class NotFound(AuthError):
     status = 404
 

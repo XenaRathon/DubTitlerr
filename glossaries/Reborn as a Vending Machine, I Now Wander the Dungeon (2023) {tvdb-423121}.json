@@ -2,19 +2,34 @@
   "show": "Reborn as a Vending Machine",
   "initial_prompt": "This is Reborn as a Vending Machine, I Now Wander the Dungeon. Spell names correctly: Boxxo, Lammis, Hulemy, Shui, Mishel, Kerrioll, Clearflow Lake, Hunters Association.",
   "names": [
-    "Association",
     "Boxxo",
     "Clearflow",
     "Dungeon",
     "Hulemy",
-    "Hunters",
     "Kerioyl",
     "Kerrioll",
     "Lammis",
     "Mishel",
     "Mishuel",
     "Shui",
-    "dungeon"
+    "dungeon",
+    "Acowi",
+    "Fia",
+    "Filmina",
+    "Gocguy",
+    "Hayachi",
+    "Hevee",
+    "Kayolings",
+    "Kikoyu",
+    "Mikene",
+    "Munami",
+    "Qyoehkotek",
+    "Yumite",
+    "Shiro",
+    "Sulream",
+    "Suori",
+    "Jessica",
+    "Kuroyata"
   ],
   "hard_fixes": {},
   "_curated": true,
@@ -37,7 +52,27 @@
   ],
   "flagged": {
     "Clearflow": "no-match",
-    "Hunters": "no-match"
+    "Hunters": "no-match",
+    "Association": "common-word"
   },
-  "wiki": "https://reborn-as-a-vending-machine.fandom.com/api.php"
+  "wiki": "https://reborn-as-a-vending-machine.fandom.com/api.php",
+  "exact_only": [
+    "Acowi",
+    "Fia",
+    "Filmina",
+    "Gocguy",
+    "Hayachi",
+    "Hevee",
+    "Kayolings",
+    "Kikoyu",
+    "Mikene",
+    "Munami",
+    "Qyoehkotek",
+    "Yumite",
+    "Shiro",
+    "Sulream",
+    "Suori",
+    "Jessica",
+    "Kuroyata"
+  ]
 }

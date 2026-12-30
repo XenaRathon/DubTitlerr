@@ -41,7 +41,7 @@ def _muxed(tmp_path, name, rows, ass=False):
     with open(stem + CONF, "w") as f:
         json.dump(rows, f)
     with open(stem + STAMP, "w") as f:
-        json.dump({"muxed": True, "version": 7}, f)
+        json.dump({"muxed": True, "version": 7, "size": 1, "mtime": 1.0}, f)
     if ass:  # a signs-bearing episode caught between merge and mux
         with open(stem + ASS, "w") as f:
             f.write("[Events]\nDialogue: 0,0:00:00.00,0:00:02.00,Dubtitles,,0,0,0,,I saw Spandam\n")
@@ -776,7 +776,7 @@ def test_apply_episode_reopens_an_episode_in_a_symlinked_season_folder(tmp_path)
     with open(stem + CONF, "w") as f:
         json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
     with open(stem + STAMP, "w") as f:
-        json.dump({"muxed": True, "version": 7}, f)
+        json.dump({"muxed": True, "version": 7, "size": 1, "mtime": 1.0}, f)
     video = stem + ".mkv"
     open(video, "w").close()
     os.utime(video, (1000, 1000))

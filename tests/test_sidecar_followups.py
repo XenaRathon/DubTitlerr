@@ -233,9 +233,9 @@ def test_clear_stage_without_output_root_is_unchanged(no_output_root):
         assert json.load(f).keys() == {"repair"}
 
 
-# round 2: parked_sidecars / drop_parked_sidecars find and drop what park_stale_sidecars parked ---------------------------
+# round 2: drop_parked_sidecars drops what park_stale_sidecars parked ---------------------------
 @pytest.mark.parametrize("suffix", PARKED)
-def test_park_find_and_drop_agree_under_output_root(roots, suffix):
+def test_park_and_drop_agree_under_output_root(roots, suffix):
     media, _ = roots
     stem = str(media / "Show" / "Season 1" / "ep10")
     _stamp(stem)
@@ -243,13 +243,11 @@ def test_park_find_and_drop_agree_under_output_root(roots, suffix):
     generate.park_stale_sidecars(stem)
     assert os.path.exists(at_writer + generate.STALE_SUFFIX)
 
-    assert generate.parked_sidecars(stem) == [os.path.basename(stem + suffix + generate.STALE_SUFFIX)]
     generate.drop_parked_sidecars(stem)
     assert not os.path.exists(at_writer + generate.STALE_SUFFIX), f"{suffix} parked copy never dropped"
-    assert generate.parked_sidecars(stem) == []
 
 
-def test_find_and_drop_cover_a_raw_leftover_and_list_each_name_once_under_output_root(roots):
+def test_park_and_drop_cover_a_raw_leftover_under_output_root(roots):
     media, _ = roots
     stem = str(media / "Show" / "ep11")
     _stamp(stem)
@@ -257,9 +255,8 @@ def test_find_and_drop_cover_a_raw_leftover_and_list_each_name_once_under_output
     redirected = _write(common.out_for(stem + generate.QC_SUFFIX), mtime=OLD)
     srt = _write(common.out_for(stem + ".eng.dubtitles.srt"), mtime=OLD)
     generate.park_stale_sidecars(stem)
-    assert generate.parked_sidecars(stem) == sorted(
-        ["ep11.dubtitles.qc.json" + generate.STALE_SUFFIX, "ep11.eng.dubtitles.srt" + generate.STALE_SUFFIX]
-    )
+    for p in (raw, redirected, srt):
+        assert os.path.exists(p + generate.STALE_SUFFIX)
     generate.drop_parked_sidecars(stem)
     for p in (raw, redirected, srt):
         assert not os.path.exists(p + generate.STALE_SUFFIX)
@@ -279,12 +276,11 @@ def test_drop_leaves_this_runs_own_output_under_output_root(roots):
 
 
 @pytest.mark.parametrize("suffix", PARKED)
-def test_park_find_and_drop_without_output_root_is_unchanged(no_output_root, suffix):
+def test_park_and_drop_without_output_root_is_unchanged(no_output_root, suffix):
     stem = str(no_output_root / "Show" / "ep13")
     _stamp(stem)
     _write(stem + suffix, mtime=OLD)
     generate.park_stale_sidecars(stem)
-    assert generate.parked_sidecars(stem) == [os.path.basename(stem + suffix + generate.STALE_SUFFIX)]
+    assert os.path.exists(stem + suffix + generate.STALE_SUFFIX)
     generate.drop_parked_sidecars(stem)
-    assert generate.parked_sidecars(stem) == []
     assert sorted(os.listdir(no_output_root / "Show")) == ["ep13" + common.STAMP_SUFFIX]

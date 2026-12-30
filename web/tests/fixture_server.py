@@ -153,6 +153,8 @@ def main():
                 timeout=15,
                 stdin=subprocess.DEVNULL,
             )
+            # A real episode with cards has a delivery identity; without one Apply refuses (#363).
+            common.write_pending(stem, stem + ".mkv")
 
         # The "nothing to review" episode is created only when a review-all-lines test asks for it, so
         # the dashboard fixture stays its four documented episodes.
@@ -241,6 +243,7 @@ def main():
                             ".dubtitles.delivered",
                         ):
                             Path(stem + suffix).unlink(missing_ok=True)
+                        common.write_pending(stem, stem + ".mkv")
                     Path(empty_stem + rs.CONF_SUFFIX).unlink(missing_ok=True)
                     Path(empty_stem + ".mkv").unlink(missing_ok=True)
                     for suffix in (

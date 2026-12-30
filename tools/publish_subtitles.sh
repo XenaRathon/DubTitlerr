@@ -35,7 +35,27 @@
 #   DECISIONS_DIR  decision stores, for the reviewed/unreviewed status field
 #   SHOWS          newline-separated show directory names (default: all)
 #   PUBLISH_APPLY  set to 1 to commit and push; unset = dry run
+#
+# Usage: publish_subtitles.sh [--backfill]
+#   --backfill  opt-in one-time backfill of unstamped episodes. With PUBLISH_APPLY unset
+#               it only prints the list (show, episode, why, status it would get) and
+#               changes nothing on disk or in git; with PUBLISH_APPLY=1 it publishes that
+#               list. The scheduled unit invokes the script with no argument.
 set -eu
+
+backfill=0
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--backfill)
+		backfill=1
+		;;
+	*)
+		echo "publish: unknown argument $1" >&2
+		exit 2
+		;;
+	esac
+	shift
+done
 
 APP="${APP_DIR:-/app}"
 MEDIA_ROOT="${MEDIA_ROOT:-/media/Anime Library}"
@@ -111,11 +131,43 @@ while IFS= read -r show; do
 	fi
 done <"$shows_file"
 
+# The one-time backfill is its own opt-in mode. Its dry run is read-only: no exporter
+# write, no README render, no temp sweep and no git config change; the user reads the list
+# before any real run (--backfill with PUBLISH_APPLY=1).
+if [ "$backfill" = "1" ] && [ "${PUBLISH_APPLY:-}" != "1" ]; then
+	list_failed=0
+	while IFS= read -r show; do
+		[ -n "$show" ] || continue
+		out=$(python3 "$APP/tools/export_subtitles.py" \
+			--backfill-list \
+			--show "$show" \
+			--media-root "$MEDIA_ROOT" \
+			--out "$SUBS_REPO/subtitles" \
+			--manifest "$SUBS_REPO/manifest/$show.json" \
+			--decisions-dir "$DECISIONS_DIR" </dev/null 2>&1) || {
+			echo "publish: FAILED to list backfill for $show — $out" >&2
+			list_failed=1
+			continue
+		}
+		printf '%s\n' "$out"
+	done <"$shows_file"
+	# A list with a show missing must not read as complete.
+	exit "$list_failed"
+fi
+
 # The checkout is a bind mount into a container that runs as root, so the repository is
 # owned by the HOST user and git refuses it as "dubious ownership". That default is right
 # in general and wrong here: this mount is precisely the repository we were told to
 # publish. Verified on vm102 -- without this line every scheduled run dies at `git status`.
 git config --global --add safe.directory "$SUBS_REPO" >/dev/null 2>&1 || true
+
+export_show() {
+	if [ "$backfill" = "1" ]; then
+		python3 "$APP/tools/export_subtitles.py" --backfill "$@" </dev/null 2>&1
+	else
+		python3 "$APP/tools/export_subtitles.py" "$@" </dev/null 2>&1
+	fi
+}
 
 branch=$(git -C "$SUBS_REPO" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
 if [ -z "$branch" ]; then
@@ -184,7 +236,7 @@ restore_worktree_paths() {
 
 while IFS= read -r show; do
 	[ -n "$show" ] || continue
-	if ! out=$(python3 "$APP/tools/export_subtitles.py" \
+	if ! out=$(export_show \
 		--show "$show" \
 		--media-root "$MEDIA_ROOT" \
 		--out "$worktree/subtitles" \

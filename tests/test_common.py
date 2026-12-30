@@ -658,45 +658,6 @@ def test_stamp_valid_rejects_an_uninterpretable_version(tmp_path):
         assert not common.stamp_valid({"size": st.st_size, "mtime": st.st_mtime, "muxed": True, "version": bad}, str(v))
 
 
-# --- stale_version_stamp(): "this file, and its sidecars, are last version's output" ---
-
-
-def _stamp_for(video, version):
-    st = os.stat(video)
-    return {"size": st.st_size, "mtime": st.st_mtime, "muxed": True, "version": version}
-
-
-def test_stale_version_stamp_true_for_our_own_older_output(tmp_path, monkeypatch):
-    v = str(tmp_path / "ep.mkv")
-    open(v, "wb").write(b"x" * 100)
-    stamp = _stamp_for(v, common.TEXT_VERSION)
-    monkeypatch.setattr(common, "TEXT_VERSION", common.TEXT_VERSION + 1)
-    assert common.stale_version_stamp(stamp, v)
-
-
-def test_stale_version_stamp_false_for_current_version(tmp_path):
-    v = str(tmp_path / "ep.mkv")
-    open(v, "wb").write(b"x" * 100)
-    assert not common.stale_version_stamp(_stamp_for(v, common.TEXT_VERSION), v)
-
-
-def test_stale_version_stamp_false_when_the_file_no_longer_matches(tmp_path, monkeypatch):
-    """A replaced download is NOT "our old output" -- the stamp describes a different file,
-    so nothing beside it can be attributed to a superseded pipeline run."""
-    v = str(tmp_path / "ep.mkv")
-    open(v, "wb").write(b"x" * 100)
-    stamp = _stamp_for(v, common.TEXT_VERSION)
-    open(v, "wb").write(b"y" * 250)
-    monkeypatch.setattr(common, "TEXT_VERSION", common.TEXT_VERSION + 1)
-    assert not common.stale_version_stamp(stamp, v)
-
-
-def test_stale_version_stamp_false_for_no_stamp(tmp_path):
-    v = str(tmp_path / "ep.mkv")
-    open(v, "wb").write(b"x" * 100)
-    assert not common.stale_version_stamp(None, v)
-
-
 # --- signs_sub_streams(): prefer a dedicated signs/songs track ----------------
 #
 # 39 of the library's 79 releases ship more than one English ASS track, and the
