@@ -92,6 +92,29 @@ Effects for the lead:
 - A removal is excused only when it still matches its conf.json card; after a re-transcription it may not, and the episode is kept back.
 - `uncovered_cues` now returns missing cues from the whole timeline, not only after the last line. coder4's `tools/derive_published_srt.py` needs to expect this.
 
+### Fixes after the reviewer's 8ac3208 REJECT (R1, R2)
+
+Done: one coverage rule now decides whether a published file may be replaced (`d549d1d5`, not pushed). It supersedes the earlier statements above about song exemptions, the line-count and end-time checks, the 50 ms overlap and the "10 of 1785" count.
+
+- `uncovered_cues(subs, cues)` (same signature, for the repair tool): a published cue is held only when the union of the new track's dialogue covers at least half of the cue's own duration. It has no song or sign exemption.
+- Every published file (`.srt`, `.ass.xz`, `.ass`) is compared with it. A published file that cannot be read or has no dialogue refuses. Lines a reviewer removed are still excused.
+- Deleted: `_covers`, `MIN_COVER_MS`, `SAME_END_MS`, the line-count and end-time checks, and the candidate's song exemption in the published comparison.
+- `changelog.d/export-srt-from-track.md` and `tests/test_export_srt_source.py` follow.
+
+Evidence:
+
+- TDD (verified): 11 tests failed before the change, among them R1 with and without conf.json, R2, and the over-long song published first and then a cut track. Unchanged and text-corrected re-exports are accepted.
+- Suite (verified): `python -m pytest -n auto` with 8 workers, using `../DubTitlerr-b475/.venv` (this checkout has none): 8808 passed, 2 skipped.
+- Gate (verified): `procoder check --paths-from` on the three changed files: 3 clean, 0 unformatted, 0 blocking.
+- Published set (verified, read-only, ab67fdc, real functions): 40 of 1785 pairs would be kept back on re-export of the same `.ass`, and 1 has no dialogue.
+
+Judgement calls for the lead:
+
+- 30 of those 40 are kept back only because the published `.srt` has cues under songs that its `.ass` does not carry as dialogue (measured in a side script: with published song spans excused, 10 remain). They include Sword Art Online S01E01-E14 and E25, One Piece S17 and S27 episodes, and JoJo S01E14. Excusing them would let an over-long published song mask the next cut track, so they are refused. They need the repair task or a manual decision.
+- The conf.json check still needs to know which cards are sung. It takes this from the published `.ass`; on a first publish, when nothing is published, it takes it from the new track. So a first publish with an over-long song event can still publish a cut track, but cannot overwrite anything.
+- Removed test `test_a_dropped_line_between_contiguous_neighbours_is_noticed`: under the half-coverage rule, a neighbouring line stretched over a lost line's time passes. Time coverage cannot tell it from a legitimate merge.
+- coder4's `tools/derive_published_srt.py` (outside `Owns:`) imports `uncovered_cues`, so it will now skip episodes whose `.srt` has sung cues.
+
 ## Review
 
 e1e2ea0 reviewer @ dubtitlerr-reviewer: REJECT, verdict file reviews/20261230-export-srt-source/reviewer-e1e2ea0.json
