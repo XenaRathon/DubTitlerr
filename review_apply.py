@@ -603,7 +603,11 @@ def _accept_glossary(stem: str, verdict):
     show = decisions.show_for(stem, decisions.GLOSSARY_DIR)
     if not show:
         return None
-    return _show_glossary(stem, decisions.GLOSSARY_DIR, os.path.getmtime(os.path.join(decisions.GLOSSARY_DIR, show + ".json")))
+    try:
+        stamp = os.path.getmtime(os.path.join(decisions.GLOSSARY_DIR, show + ".json"))
+    except OSError:
+        return None  # no glossary to read: the ruling gets the full profile, as with no show
+    return _show_glossary(stem, decisions.GLOSSARY_DIR, stamp)
 
 
 def episode_store(store: dict, stem: str) -> dict:

@@ -371,7 +371,9 @@ def _by_relevance(terms, line, ref, seen):
             if score >= PHONETIC_MIN:
                 tier = 1
             else:
-                tier, score = (2 if seen.intersection(keys) else 3), 0.0
+                # A phrase made only of ordinary words ('Devil Fruit') has no key of its own: all of it must have been seen.
+                elsewhere = seen.intersection(keys) if keys else words and seen.issuperset(words)
+                tier, score = (2 if elsewhere else 3), 0.0
         ranked.append((tier, -score, at, term))
     return [term for *_order, term in sorted(ranked)]
 

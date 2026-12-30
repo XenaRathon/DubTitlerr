@@ -77,3 +77,36 @@ Reviewer F1 fixed in `ec2a8a10`: `docs/wiki/Reference.md` was reformatted with t
 - `procoder check --paths-from` the branch-changed files: 8 clean, 0 unformatted, 0 blocking.
 - Full suite, `PYTEST_XDIST_AUTO_NUM_WORKERS=8 python -m pytest -q`: exit 0 (known `test_repair_transport_retry.py` thread warning from an untouched test).
 - Committed with the hooks enabled; not pushed.
+
+### Result (critic fix round, on `9fc8f5d6`)
+
+All eight findings are fixed. The measured gain is unchanged on the saved replies: 21 fixed, 76 missed, with both admitted name fixes kept.
+
+C1 to C3 had one cause: eligibility was judged per glossary entry, not per changed word. `card_fit.name_only_fix` now judges each changed word and refuses when in doubt:
+
+- **Replaced word:** capitalised, at least 4 characters, not an English word, contraction or informal spelling ("Gonna", "Dont"), and not a name the glossary knows. A word with an apostrophe is replaced only by a name that has one.
+- **New word:** capitalised. A one-word entry of `names` is trusted. In phrases, hard-fix values and longer names, only a word that is not English counts.
+
+| Finding | Fix                                                                                                                   |
+| ------- | --------------------------------------------------------------------------------------------------------------------- |
+| C1      | Contractions are never replaced. A sweep of contractions against every name in every shipped glossary admits none     |
+| C2      | `guinea pigs` (hard fix, phrase or name) is ordinary wording and is refused                                           |
+| C3      | The ordinary word of a phrase no longer counts. This reverses part of `075bc57f`, see below                           |
+| C4      | A glossary that vanishes before `getmtime` gives the full profile                                                     |
+| C5      | Both `Reference.md` passages name the exception                                                                       |
+| C6      | The name check is skipped when reading speed is already waived                                                        |
+| C7      | A phrase of only ordinary words counts as seen when all its words were seen                                           |
+| C8      | `REPAIR_PHONETIC_MIN` outside (0, 1], or not a number, falls back to 0.75 and prints that it did                      |
+
+**Behaviour now refused:** `Nico Robn` -> `Nico Robin` is admitted only when `Robin` is itself a listed name, because it looks exactly like `Captin Kuro` -> `Captain Kuro`. A name heard as a lowercase word, a dictionary word or a word under 4 characters also stays refused on an over-limit card.
+
+**Remaining risk:** the informal-speech list is hand-written, so an informal spelling it lacks is stopped only by the other rules.
+
+Evidence (verified):
+
+- The new tests failed before the change; they cover the critic's cases on the shipped glossaries.
+- `python -m pytest -q`, 8 workers, project venv on `PATH`: exit 0. Without the venv on `PATH`, three `publish_backfill` tests fail because the shell script's `python3` lacks `pysubs2`.
+- `procoder check --paths-from` the 7 branch-changed code and doc files: 7 clean, 0 unformatted, 0 blocking. `ruff check .`: clean.
+- Replay of name-run-6 with Debian `wamerican`: 19 -> 21 fixed, 78 -> 76 missed, 0 broken; newly admitted `Kana` -> `Kanne` and `Hinoa's` -> `Hinawa's`. Bundled list: unchanged. #451 coverage: 9 -> 10, as before.
+
+Not pushed.

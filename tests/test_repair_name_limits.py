@@ -1,7 +1,10 @@
 """#452: a name-only correction is kept on a card already over the reading-speed limit.
 #451: the names offered to the repair model are the relevant ones when the list is capped. No network."""
 
+import glob
 import json
+import math
+import os
 
 import pytest
 
@@ -19,8 +22,11 @@ DUR = 1.0  # every line below is far over 17 cps on it
 
 @pytest.fixture(autouse=True)
 def _word_list(monkeypatch):
-    """A readable word list whatever the machine has installed: these are its ordinary words."""
-    monkeypatch.setattr(glossary, "_ORDINARY", {"shin", "that", "friend"})
+    """A readable word list whatever the machine has installed: these are its words."""
+    words = {"shin", "that", "friend", "we", "lost", "in", "the", "crowd", "robin", "devil", "fruit", "guinea", "pigs"}
+    words |= {"captain", "company", "pirate", "hunter", "arrived", "at", "dock", "demon"}
+    monkeypatch.setattr(glossary, "_WORDS", words)
+    monkeypatch.setattr(glossary, "_ORDINARY", words)
     monkeypatch.setattr(glossary, "_ORDINARY_STATUS", "ok")
 
 
@@ -42,7 +48,6 @@ def guard(orig, new, ref="", dur=DUR):
         ("That is Hinoa's old room over there.", "That is Hinawa's old room over there."),
         ("That is Hinoa\u2019s old room over there.", "That is Hinawa's old room over there."),
         ("Adora, we must go back to Adora now.", "Adolla, we must go back to Adolla now."),
-        ("We lost Niko Robn in the crowd.", "We lost Nico Robin in the crowd."),
     ],
 )
 def test_a_name_only_correction_is_admitted_on_an_over_cps_card(orig, new):
@@ -87,14 +92,105 @@ def test_these_are_not_name_only_fixes(orig, new):
     assert not card_fit.name_only_fix(orig, new, gl())
 
 
-def test_a_phrase_word_the_word_list_knows_is_still_part_of_the_name(monkeypatch):
-    """The production word list holds 'robin': in the listed 'Nico Robin' it is still the name."""
-    monkeypatch.setattr(glossary, "_WORDS", {"robin", "we", "lost", "in", "the", "crowd"})
-    assert guard("We lost Nico Robn in the crowd.", "We lost Nico Robin in the crowd.") is None
+def test_an_english_word_of_a_phrase_counts_only_when_it_is_also_a_listed_name():
+    """'Robn' -> 'Robin' looks exactly like 'Captin' -> 'Captain', so only a listed 'Robin' says it is a name."""
+    orig, new = "We lost Niko Robn in the crowd.", "We lost Nico Robin in the crowd."
+    assert repair.rejecting_guard(orig, new, "", DUR, gl()) == "fits_card"
+    listed = glossary.load_dict({"names": ["Robin"], "phrases": PHRASES})
+    assert repair.rejecting_guard(orig, new, "", DUR, listed) is None
+
+
+@pytest.mark.parametrize(
+    "phrase, orig, new",
+    [
+        ("Captain Kuro", "Captin Kuro arrived at the dock!", "Captain Kuro arrived at the dock!"),
+        ("Company 8", "We lost Compny 8 in the crowd.", "We lost Company 8 in the crowd."),
+        ("Pirate Hunter Zoro", "We lost Pirate Huner Zoro in the crowd.", "We lost Pirate Hunter Zoro in the crowd."),
+    ],
+)
+def test_a_typo_fix_on_the_ordinary_word_of_a_phrase_is_not_a_name_fix(phrase, orig, new):
+    g = glossary.load_dict({"names": ["Kuro", "Zoro"], "phrases": [phrase]})
+    assert not card_fit.name_only_fix(orig, new, g)
+
+
+@pytest.mark.parametrize("kind", ["hard_fixes", "phrases", "names"])
+def test_multi_word_ordinary_wording_is_not_a_name(kind):
+    cfg = {"hard_fixes": {"gunnypigs": "guinea pigs"}} if kind == "hard_fixes" else {kind: ["guinea pigs"]}
+    g = glossary.load_dict(cfg)
+    orig, new = "Wait for those gunea pigs right now!", "Wait for those guinea pigs right now!"
+    assert not card_fit.name_only_fix(orig, new, g)
+    assert not card_fit.fits_card(new, DUR, orig, name_gloss=g)
+
+
+@pytest.mark.parametrize(
+    "cfg, orig, new",
+    [
+        ({"hard_fixes": {"deamon": "demon"}}, "I saw a Deamon there.", "I saw a Demon there."),  # ordinary word fix
+        ({"names": ["demon"]}, "I saw a Demin there.", "I saw a demon there."),  # listed as a common noun
+        ({"names": ["Zoro"]}, "We met zolo at the gate.", "We met Zoro at the gate."),  # heard as a lowercase word
+        ({"names": ["Gonta"]}, "Gonna go there now.", "Gonta go there now."),  # informal speech
+        ({"names": ["Donta"]}, "Dont go there now.", "Donta go there now."),  # apostrophe dropped by the ASR
+        ({"names": ["Iva"]}, "Ive been there.", "Iva been there."),  # too short to judge
+    ],
+)
+def test_when_in_doubt_the_exception_refuses(cfg, orig, new):
+    assert not card_fit.name_only_fix(orig, new, glossary.load_dict(cfg))
+
+
+SHIPPED = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "glossaries")
+
+
+def shipped(show):
+    (path,) = glob.glob(os.path.join(SHIPPED, show + "*.json"))
+    return glossary.load(path)
+
+
+@pytest.mark.parametrize(
+    "show, orig, new",
+    [
+        ("JUJUTSU KAISEN", "I think it'd be fine right now!", "I think Itadori be fine right now!"),
+        ("TRIGUN STAMPEDE", "Yes, I've been there right now!", "Yes, Knives been there right now!"),
+        ("Trigun (", "Yes, I'll go there right now!", "Yes, Milly go there right now!"),
+        ("Serial Experiments Lain", "Thank you, ma'am, right now!", "Thank you, Masami, right now!"),
+        ("My Hero Academia {", "I think I'd be fine right now!", "I think Iida be fine right now!"),
+        ("My Hero Academia {", "I think I\u2019d be fine right now!", "I think Iida be fine right now!"),
+        ("One Pace", "Wait for those gunea pigs right now!", "Wait for those guinea pigs right now!"),
+    ],
+)
+def test_the_shipped_glossaries_admit_no_ordinary_wording(show, orig, new):
+    g = shipped(show)
+    assert not card_fit.name_only_fix(orig, new, g)
+    assert not card_fit.fits_card(new, DUR, orig, name_gloss=g)
+
+
+CONTRACTIONS = (
+    "I'm I've I'll I'd it'd it'll he'd he'll she'd she'll we'd we've we'll we're you'd you've you'll you're they'd they've "
+    "they'll they're don't didn't doesn't won't can't isn't wasn't aren't weren't hasn't haven't hadn't wouldn't couldn't "
+    "shouldn't mustn't ain't ma'am y'all o'er Dont Didnt Doesnt Cant Wont Isnt Wasnt Gonna Gotta Wanna Kinda Sorta Lemme "
+    "Gimme Dunno Yall"
+).split()
+
+
+def test_no_contraction_is_ever_replaced_by_any_shipped_name():
+    admitted = []
+    for path in glob.glob(os.path.join(SHIPPED, "*.json")):
+        g = glossary.load(path)
+        names = {w for term in repair._glossary_terms(g).split(", ") for w in term.split()}
+        names |= {w for n in g["names"] for w in n.split()}
+        for name in names:
+            for c in CONTRACTIONS:
+                for form in (c, c[0].upper() + c[1:], c.replace("'", "\u2019")):
+                    if card_fit.name_only_fix(f"Yes, {form} go there.", f"Yes, {name} go there.", g):
+                        admitted.append((os.path.basename(path), form, name))
+    assert admitted == []
+
+
+@pytest.mark.parametrize("orig", ["We met Kinemon here.", "We met Kin'emin here."])
+def test_a_name_with_an_apostrophe_is_still_admitted(orig):
+    assert card_fit.name_only_fix(orig, "We met Kin'emon here.", glossary.load_dict({"names": ["Kin'emon"]}))
 
 
 def test_a_phrase_of_ordinary_words_is_not_a_name(monkeypatch):
-    monkeypatch.setattr(glossary, "_WORDS", {"devil", "fruit", "he", "ate", "the"})
     g = glossary.load_dict({"phrases": ["Devil Fruit"]})
     assert repair.rejecting_guard("He ate the Devil Frut.", "He ate the Devil Fruit.", "", DUR, g) == "fits_card"
 
@@ -195,6 +291,28 @@ def test_review_apply_agrees_that_an_accepted_name_fix_fits(tmp_path, monkeypatc
     assert "Adolla" in open(stem + repair.SRT_SUFFIX).read()
 
 
+def test_accept_with_a_vanished_glossary_falls_back_to_the_full_profile(monkeypatch):
+    monkeypatch.setattr(decisions, "show_for", lambda *a, **k: "No Such Show")
+    assert review_apply._accept_glossary("/nowhere/ep", "accept") is None
+
+
+def test_a_human_wording_does_not_run_the_name_check(monkeypatch):
+    monkeypatch.setattr(card_fit, "name_only_fix", lambda *a: pytest.fail("not needed"))
+    assert card_fit.fits_card(FIXED, DUR, ORIG, allow_over_cps=True, name_gloss=gl())
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "1.5", "nan", "inf", "high", ""])
+def test_an_unusable_phonetic_floor_falls_back_and_says_so(raw, capsys):
+    assert card_fit._phonetic_min(raw) == 0.75
+    assert "REPAIR_PHONETIC_MIN" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("raw, want", [(None, 0.75), ("0.9", 0.9), ("1", 1.0)])
+def test_a_usable_phonetic_floor_is_taken(raw, want, capsys):
+    assert math.isclose(card_fit._phonetic_min(raw), want)
+    assert capsys.readouterr().out == ""
+
+
 # --- #451 --------------------------------------------------------------------
 
 FILLER = [f"Qxfiller{i:03d}" for i in range(200)]  # well past the 1000-character cap on its own
@@ -227,6 +345,13 @@ def test_names_seen_elsewhere_in_the_episode_come_after_the_lines_own():
     g = big("Doflamingo", "Vivi")
     names = offered(repair.build_prompt("I saw Dothamingo there", "", g, seen=repair.seen_words(["Vivi, run!"])))
     assert names[:2] == ["Doflamingo", "Vivi"]
+
+
+def test_a_multi_word_name_of_ordinary_words_counts_as_seen_when_all_its_words_were():
+    g = big("Devil Fruit", "Vivi")
+    seen = repair.seen_words(["the devil", "a fruit"])
+    assert offered(repair.build_prompt("we lost it", "", g, seen=seen))[0] == "Devil Fruit"
+    assert offered(repair.build_prompt("we lost it", "", g, seen=repair.seen_words(["the devil"])))[0] != "Devil Fruit"
 
 
 def test_the_cap_and_whole_terms_are_kept():
