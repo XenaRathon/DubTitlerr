@@ -25,6 +25,7 @@ def _word_list(monkeypatch):
     """A readable word list whatever the machine has installed: these are its words."""
     words = {"shin", "that", "friend", "we", "lost", "in", "the", "crowd", "robin", "devil", "fruit", "guinea", "pigs"}
     words |= {"captain", "company", "pirate", "hunter", "arrived", "at", "dock", "demon"}
+    words |= {"coming", "doing", "getting", "going", "looking", "nothing", "something", "talking"}
     monkeypatch.setattr(glossary, "_WORDS", words)
     monkeypatch.setattr(glossary, "_ORDINARY", words)
     monkeypatch.setattr(glossary, "_ORDINARY_STATUS", "ok")
@@ -125,7 +126,7 @@ def test_multi_word_ordinary_wording_is_not_a_name(kind):
 @pytest.mark.parametrize(
     "cfg, orig, new",
     [
-        ({"hard_fixes": {"deamon": "demon"}}, "I saw a Deamon there.", "I saw a Demon there."),  # ordinary word fix
+        ({"hard_fixes": {"deamon": "Demon"}}, "I saw a Deamon there.", "I saw a Demon there."),  # ordinary word fix
         ({"names": ["demon"]}, "I saw a Demin there.", "I saw a demon there."),  # listed as a common noun
         ({"names": ["Zoro"]}, "We met zolo at the gate.", "We met Zoro at the gate."),  # heard as a lowercase word
         ({"names": ["Gonta"]}, "Gonna go there now.", "Gonta go there now."),  # informal speech
@@ -167,7 +168,9 @@ CONTRACTIONS = (
     "I'm I've I'll I'd it'd it'll he'd he'll she'd she'll we'd we've we'll we're you'd you've you'll you're they'd they've "
     "they'll they're don't didn't doesn't won't can't isn't wasn't aren't weren't hasn't haven't hadn't wouldn't couldn't "
     "shouldn't mustn't ain't ma'am y'all o'er Dont Didnt Doesnt Cant Wont Isnt Wasnt Gonna Gotta Wanna Kinda Sorta Lemme "
-    "Gimme Dunno Yall"
+    "Gimme Dunno Yall Aight Aint Argh Betcha Cmon Coulda Dang Finna Gotcha Hafta Haha Heres Imma Itd Itll Lotta Musta Mustnt "
+    "Nuthin Oughta Outta Shoulda Thats Theres Tryna Whaddya Whatcha Whats Whos Woulda Comin Doin Gettin Goin Lookin Nothin "
+    "Somethin Talkin"
 ).split()
 
 

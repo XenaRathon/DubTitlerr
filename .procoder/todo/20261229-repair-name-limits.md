@@ -100,13 +100,17 @@ C1 to C3 had one cause: eligibility was judged per glossary entry, not per chang
 
 **Behaviour now refused:** `Nico Robn` -> `Nico Robin` is admitted only when `Robin` is itself a listed name, because it looks exactly like `Captin Kuro` -> `Captain Kuro`. A name heard as a lowercase word, a dictionary word or a word under 4 characters also stays refused on an over-limit card.
 
+**Informal speech:** contractions without their apostrophe, common informal spellings and dropped-g words ("Lookin") are never replaced. With Debian `wamerican`, a sweep of about 100 such words against every shipped glossary name admitted 72 changes before this and admits none now.
+
 **Remaining risk:** the informal-speech list is hand-written, so an informal spelling it lacks is stopped only by the other rules.
 
 Evidence (verified):
 
-- The new tests failed before the change; they cover the critic's cases on the shipped glossaries.
+- The tests for each fix failed before it, including the critic's cases on the shipped glossaries. The `phrases` case of the `guinea pigs` test and the two `Kin'emon` cases passed before too: they are regression guards. The `deamon` -> `Demon` case was first written so that it proved nothing; corrected, the `9fc8f5d6` code admits it and this code refuses it.
 - `python -m pytest -q`, 8 workers, project venv on `PATH`: exit 0. Without the venv on `PATH`, three `publish_backfill` tests fail because the shell script's `python3` lacks `pysubs2`.
 - `procoder check --paths-from` the 7 branch-changed code and doc files: 7 clean, 0 unformatted, 0 blocking. `ruff check .`: clean.
 - Replay of name-run-6 with Debian `wamerican`: 19 -> 21 fixed, 78 -> 76 missed, 0 broken; newly admitted `Kana` -> `Kanne` and `Hinoa's` -> `Hinawa's`. Bundled list: unchanged. #451 coverage: 9 -> 10, as before.
 
 Not pushed.
+
+Escalation: `docs/wiki/How-To-Guides.md` (outside `Owns:`) says "Machine proposals and `accept` still obey the reading-speed limit." Suggested wording: "Machine proposals and `accept` obey the reading-speed limit, except that a card already over it takes a change that only corrects a glossary name."

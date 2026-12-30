@@ -45,8 +45,10 @@ def _split(text):
 _CONTRACTION = re.compile(r"(?:n't|'(?:d|ll|ve|re|m|t|am|all|em))$", re.IGNORECASE)
 # Informal speech, and contractions heard without their apostrophe, that a word list does not hold.
 _INFORMAL = frozenset(
-    "arent cant couldnt didnt doesnt dont dunno gimme gonna gotta hadnt hasnt havent isnt kinda lemme shouldnt sorta wanna "
-    "wasnt werent wont wouldnt yall youd youll youre youve theyd theyll theyre theyve".split()
+    "aight aint arent argh betcha cant cmon couldnt coulda dang didnt doesnt dont dunno finna gimme gonna gotcha gotta hadnt "
+    "hafta haha hasnt havent heres imma isnt itd itll kinda lemme lotta musta mustnt nuthin oughta outta shouldnt shoulda sorta "
+    "thats theres theyd theyll theyre theyve tryna wanna wasnt werent whaddya whatcha whats whos wont woulda wouldnt yall youd "
+    "youll youre youve".split()
 )
 
 
@@ -59,6 +61,7 @@ def _may_be_mangled(word):
         and len(word) >= glossary.MIN_FUZZY_LEN
         and not _CONTRACTION.search(word)
         and low not in _INFORMAL
+        and not (low.endswith("in") and glossary.is_english(low + "g"))  # a dropped g: "lookin'", "doin'"
         and not glossary.is_english(low)
     )
 
