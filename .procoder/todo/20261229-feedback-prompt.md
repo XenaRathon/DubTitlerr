@@ -1,6 +1,6 @@
 # feat: one-time feedback prompt after updating to 0.6.0+ (#146)
 
-Status: open
+Status: closed 2026-12-30
 Created: 2026-12-29
 Type: code
 Review: single
@@ -18,13 +18,40 @@ The unmerged branch feat/split-editor-page also edits web/src/App.svelte, so the
 
 ## Acceptance criteria
 
-- [ ] The card is hidden below 0.6.0, on an install with no episode processed on the running minor version, and when `FEEDBACK_PROMPT` is off.
-- [ ] "Not now" and opening the feedback link hide the card until the next minor version; "Don't ask again" hides it for good.
-- [ ] The link opens the feedback issue form with only the version prefilled, and nothing leaves the app before the user clicks.
-- [ ] The issue form `feedback.yml` has the fields from #146 and the `feedback` label.
-- [ ] `procoder check`, the Python tests and the web checks pass.
+- [x] The card is hidden below 0.6.0, on an install with no episode processed on the running minor version, and when `FEEDBACK_PROMPT` is off.
+- [x] "Not now" and opening the feedback link hide the card until the next minor version; "Don't ask again" hides it for good.
+- [x] The link opens the feedback issue form with only the version prefilled, and nothing leaves the app before the user clicks.
+- [x] The issue form `feedback.yml` has the fields from #146 and the `feedback` label.
+- [x] `procoder check`, the Python tests and the web checks pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=7c51492d4083d9c87a272ec2619df0c2ca22cc03939d668a514b540cade58760 -->
+
+Head: 50ce13bfc9d35bd3db99f92402e40e270b429dce
+Criteria sha256: c41d61e6ba3f7a5fb9114d1b17cde648d3a6d904bdcc7d2345fbf857c25a56ff
+
+- reviewer: dubtitlerr-reviewer; review_sha 50ce13bfc9d35bd3db99f92402e40e270b429dce; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-feedback-prompt/reviewer-50ce13b.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52669057491/job/162995602059 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52669057491/job/162995602503 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52669057491/job/162995602507 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/162995868727                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52669060315/job/162995604494 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52669060393/job/162995604928 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52669060393/job/162995605215 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52669060393/job/162995605262 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52669060393/job/162995605222 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52669060393/job/162995605421 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52669060393/job/162995605406 |
+
+<!-- close-gate:end -->
 
 ## Result
 
