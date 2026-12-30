@@ -22,7 +22,7 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-b478, branch feat/derive-publishe
 
 ## Result
 
-Done, after the REJECT on `607b59dd`. Any uncovered trailing cue now keeps both files and reports the episode. A dry run would still rebuild 1,373 of 1,811 episodes and skip the same 11. No published file was changed. Code commit `b5e536d4` on `feat/derive-published-srt`, rebased onto `fix/export-srt-source` (`50e4905d`), not pushed.
+Done, after the REJECT on `607b59dd`. Any uncovered trailing cue now keeps both files and reports the episode. A dry run would still rebuild 1,373 of 1,811 episodes and skip the same 11. No published file was changed. Code commit `fff8550e` on `feat/derive-published-srt`, not pushed. The branch sits directly on `fix/export-srt-source` (`50e4905d`) with five commits of its own; it does not include #472, which arrives on merging with `main`.
 
 ### What changed
 
@@ -55,7 +55,7 @@ Done, after the REJECT on `607b59dd`. Any uncovered trailing cue now keeps both 
 
 Temporary clone of the subtitles repository at `3e916bd`, the same revision as before.
 
-`dry run: empty=1 matches=427 truncated=10 would-rebuild=1373` (exit 0)
+`dry run: empty=1 matches=427 truncated=10 would-rebuild=1373` (the tool's own exit code 0; `--apply` also 0)
 
 - No episode's outcome differs from the old tool's. The 11 skipped are the 11 in the #475 note.
 - `--apply` on a copy: 1,373 `.srt` changed, 0 bad hashes over 1,811 entries, 0 community-pack files changed. A second run: `matches=1800 truncated=10 empty=1`, nothing changed.
