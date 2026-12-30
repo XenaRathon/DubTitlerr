@@ -22,7 +22,7 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-b475x, branch fix/export-srt-sour
 
 ## Result
 
-Done: the published `.srt` now comes from the delivered `.ass`, and a truncated track no longer replaces published files. Committed on `fix/export-srt-source`, not pushed.
+Done: the published `.srt` now comes from the delivered `.ass`, and a truncated track no longer replaces published files. The reviewer's F1 and F2 on e1e2ea0 are fixed (`dd859ff3`, `61427627`). Committed on `fix/export-srt-source`, not pushed.
 
 ### What changed
 
@@ -45,5 +45,25 @@ Done: the published `.srt` now comes from the delivered `.ass`, and a truncated 
 
 - Published files change only when an episode's fingerprint changes, because `plan_export` skips unchanged ones. The mismatched `.srt` files and the 11 truncated episodes still need the separate repair task or a forced re-export.
 - A re-exported `reviewed` entry keeps its old files when the new `.srt` differs (keep-published rule); so does a `partially_reviewed` one with no line known to be checked.
-- With no usable conf.json the export continues and logs that completeness was not checked.
 - The dialogue-selection rule now exists in both `tools/export_subtitles.py` and `tools/recover_dub_srt.py:40-69`. The latter is outside `Owns:` and takes a path with format autodetection, so it was not reused.
+
+### Fixes after the e1e2ea0 review
+
+- F1 (verified): a conf.json that exists but cannot be read, or is not a list, refuses the export. Timed cards with blank text count as trailing cards. When conf.json cannot vouch for the track (absent, empty, or a card with no text or no usable time), the track is compared with every published file (`.ass.xz`, `.ass`, `.srt`) and refused if it has fewer lines or ends more than 1 s earlier than any of them, or one cannot be read.
+- F2 (verified): `_published_cards` selects lines with `_dialogue_events`, so the `.srt` and the checked-lines record hold the same lines.
+- TDD (verified): the first 12 new fix cases failed before `dd859ff3`; the 2 complete-`.srt`-beside-a-short-`.ass` cases failed before `61427627`.
+- Suite (verified): `pytest` gives 8761 passed, 2 skipped. One earlier run had `test_wiki_url_guard.py::test_a_real_redirect_to_ftp_is_never_attempted` fail once; it passed alone and on the full rerun.
+- Gate (verified): `procoder check` on the changed files reports 0 blocking.
+
+Effects to know:
+
+- When conf.json cannot vouch for a track, a healthy one can also be kept back: a rebuild that dropped a line, or an old `.srt` holding sung lines the `.ass` omits. This follows "never overwrite with a shorter one".
+- A delivered `.srt` sidecar is published as before, with no completeness check ("sidecar-mode delivery stays as is").
+- Escalation: `contribution_checks._cards` and `_dialogue_style` (branch of #474/#477, outside `Owns:`) copy the old `DIALOGUE_STYLE in subs.styles` rule. Once both branches merge they will disagree with the exporter; `_dialogue_events` is the rule to reuse.
+
+## Review
+
+e1e2ea0 reviewer @ dubtitlerr-reviewer: REJECT, verdict file reviews/20261230-export-srt-source/reviewer-e1e2ea0.json
+criteria 2/3 met; not met: 2 (Refused on a readable, well-populated conf.json (test_a_track_ending_far_before_conf_leaves_the_published_files_untouched passes), but a cut-short track still overwrites complete published files when conf.json is unreadable or its cards have blank text (finding F1).)
+1. [F1] `tools/export_subtitles.py:1058` — blocker: A cut-short track overwrites complete published files whenever _cards_after_track_end returns None (lines 387-389, 1058-1059) or skips the trailing cards (line 395). Failure scenario, reproduced via export_episode in mux mode with plan fingerprint change: first publish a 20-line track; then replace conf.json with truncated JSON ('{"cards": [{"start": 0') or a valid 20-item JSON list whose cards have text: "" (or missing text / end <= start), and re-export a track with only the first 4 dialogue lines ending at 11s. Both calls return an entry and overwrite the published .srt (now 4 cues, ending at 00:00:11,000) and .ass.xz, printing only 'no conf.json cards; completeness not checked' (or nothing) for the blank-text case. Unreadable-but-present conf.json should fail closed rather than skip the check, and timed cards with blank text should still count toward trailing cards.
+2. [F2] `tools/export_subtitles.py:375` — should-fix: _dialogue_events and _published_cards (line 753) disagree on which .ass events are dialogue. When 'Dubtitles' is declared in [V4+ Styles] (as in tests/ass_fixtures.py) but every event has style 'Default', _dialogue_events returns the Default events while _published_cards sets merged=True from 'DIALOGUE_STYLE in subs.styles' and filters them all out. Reproduced with ass((0.0, 1.0, 'Default', 'one'), (2.0, 3.0, 'Default', 'two')) (the input of test_a_track_whose_every_style_is_default_contributes_every_event): export_episode publishes a 2-cue .srt together with a .review.json containing 0 lines and _published_cards(ass, srt) == 0, so the checked-lines record and contribution line IDs built from the .ass do not match the published .srt. Share one dialogue-selection rule between _dialogue_events and _published_cards.
