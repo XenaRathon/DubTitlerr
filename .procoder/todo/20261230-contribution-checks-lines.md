@@ -1,6 +1,6 @@
 # feat(contribute): checks for lines-and-timings contributions
 
-Status: open
+Status: closed 2026-12-30
 Created: 2026-12-30
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -16,10 +16,38 @@ First merge origin/main (it conflicts). Then rework: the input is a structured l
 
 ## Acceptance criteria
 
-- [ ] Only lines and timings are accepted; anything else is refused with a reason; hostile text cannot add styling, extra cards or hidden characters to the rendered file (tested).
-- [ ] An unreviewed contribution never replaces a human-reviewed entry, and `procoder check` has no blocking finding.
+- [x] Only lines and timings are accepted; anything else is refused with a reason; hostile text cannot add styling, extra cards or hidden characters to the rendered file (tested).
+- [x] An unreviewed contribution never replaces a human-reviewed entry, and `procoder check` has no blocking finding.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=30325499564a5d94072d50f64ec43a3944c4b7d4ff8d79e4583ce59cb5395650 -->
+
+Head: 1790399ef7b06879a5b50286cb7c209e95bb351e
+Criteria sha256: fd26d13400feedac849fa8f347ac113ae2270223c1b225b2e7198b878cd8fa9e
+
+- reviewer: dubtitlerr-reviewer; review_sha 1790399ef7b06879a5b50286cb7c209e95bb351e; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-contribution-checks-lines/reviewer-1790399.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha 1790399ef7b06879a5b50286cb7c209e95bb351e; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-contribution-checks-lines/critic-1790399.json; findings: 0 blocker, 0 should-fix, 2 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52802368879/job/163442854395 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52802368879/job/163442854317 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52802368879/job/163442853900 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163443185801                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52802374584/job/163442866096 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52802367735/job/163453227504 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52802367735/job/163453226884 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52802367735/job/163453227745 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52802367735/job/163453227456 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52802367735/job/163453227651 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52802367735/job/163453227484 |
+
+<!-- close-gate:end -->
 
 ## Result
 
