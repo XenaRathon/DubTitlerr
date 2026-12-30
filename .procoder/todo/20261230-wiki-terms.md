@@ -21,7 +21,7 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-wikinames, branch feat/wiki-terms
 
 ## Result
 
-13 of the 15 shipped glossaries gained creature, place, item or technique terms from their wikis: 71 entries, all exact-only. One Pace and Reborn as a Vending Machine gained none. Commits `88efc0c9` and `ea8e26e9`, not pushed.
+13 of the 15 shipped glossaries gained creature, place, item or technique terms from their wikis: 66 entries, all exact-only. One Pace and Reborn as a Vending Machine gained none. Commits `88efc0c9` and `ea8e26e9`, not pushed.
 
 ### What changed
 
