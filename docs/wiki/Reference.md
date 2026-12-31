@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.5.5`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.5.6`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -82,6 +82,8 @@ All are written beside the video, sharing its basename, unless `OUTPUT_ROOT` is 
 | `<sidecar name>.bak`             | `mux.py`                                                     | you                                          | A different subtitle file that was already at the sidecar's destination, moved aside instead of overwritten                                                                                                                                                                                                                                                                      |
 | `.dubtitles.publish_gate.json`   | `publish_gate.py`                                            | `publish_gate.py`                            | What the publish gate found: its mode, the reasons, the thresholds and a checksum of the subtitle. An `enforce` refusal holds while these still match                                                                                                                                                                                                                            |
 | `.dubtitles.mux.log`             | `mux.py`                                                     | -                                            | Tracks dropped, defaults set                                                                                                                                                                                                                                                                                                                                                     |
+
+Two files the web UI writes are not per episode: `GLOSSARY_DIR/.flagged/<Show>.json` holds the glossary entries flagged as wrong on this install, and `contributions.jsonl` in the config folder lists what was sent with the Contribute buttons.
 
 Two status files are not per episode: `run-status-gen.json` and `run-status-merge.json` sit in the directory of
 `HEARTBEAT_PATH` (`/config` by default), and each loop rewrites only its own. See [Run status](#run-status).
@@ -534,17 +536,17 @@ The gate also fails a subtitle whose first cue starts after 290 seconds, and one
 
 ### Review server
 
-| Var                     | Default                | Meaning                                                                                                                                           |
-| ----------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `REVIEW_PORT`           | `8842`                 | Listen port. Editable in Settings > General; requires container restart                                                                           |
-| `REVIEW_BIND`           | `0.0.0.0`              | Listen address. Editable in Settings > General; requires container restart                                                                        |
-| `FEEDBACK_PROMPT`       | `true`                 | Show the feedback card once per minor release, from 0.6.0. Editable in Settings > General; requires restart                                       |
-| `CONTRIBUTE_URL`        | _(empty)_              | Intake address for the Contribute buttons (https only). Empty: not shown, nothing sent. Editable in Settings > Connect; requires restart          |
-| `REVIEW_TOKEN`          | _(retired for web UI)_ | Retired for browser access. On initial startup without an API key file, an existing value is imported once into `/config/apikey` and then retired |
-| `REVIEW_AUTH`           | _(unset)_              | Set to `off` to disable authentication entirely (see Authentication)                                                                              |
-| `REVIEW_MAX_CONCURRENT` | `16`                   | Concurrent request cap                                                                                                                            |
-| `REVIEW_STEMS_TTL`      | `30`                   | Seconds an episode listing is cached                                                                                                              |
-| `REVIEW_RESTART`        | `15`                   | Seconds before restarting the server after an exit                                                                                                |
+| Var                     | Default                | Meaning                                                                                                                                                        |
+| ----------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `REVIEW_PORT`           | `8842`                 | Listen port. Editable in Settings > General; requires container restart                                                                                        |
+| `REVIEW_BIND`           | `0.0.0.0`              | Listen address. Editable in Settings > General; requires container restart                                                                                     |
+| `FEEDBACK_PROMPT`       | `true`                 | Show the feedback card once per minor release, from 0.6.0. Editable in Settings > General; requires restart                                                    |
+| `CONTRIBUTE_URL`        | _(empty)_              | Intake address for the Contribute buttons (https only). Empty: not shown, nothing sent. No public intake yet. Editable in Settings > Connect; requires restart |
+| `REVIEW_TOKEN`          | _(retired for web UI)_ | Retired for browser access. On initial startup without an API key file, an existing value is imported once into `/config/apikey` and then retired              |
+| `REVIEW_AUTH`           | _(unset)_              | Set to `off` to disable authentication entirely (see Authentication)                                                                                           |
+| `REVIEW_MAX_CONCURRENT` | `16`                   | Concurrent request cap                                                                                                                                         |
+| `REVIEW_STEMS_TTL`      | `30`                   | Seconds an episode listing is cached                                                                                                                           |
+| `REVIEW_RESTART`        | `15`                   | Seconds before restarting the server after an exit                                                                                                             |
 
 ### Ordering and watch queue
 
@@ -725,9 +727,9 @@ It flags a name in `names` for one of two reasons, and says which: verify gave i
 from its `.dubtitles.done` stamp, not from the publisher's own `OUTPUT_MODE`:
 
 - `mode: mux` publishes the merged `.ass` extracted from the video's own `Dubtitles` track
-  plus the dialogue `.srt` rebuilt from `.dubtitles.conf.json`.
+  plus a dialogue `.srt` derived from that track's spoken lines.
 - `mode: sidecar` publishes the delivered sidecar the stamp owns (recorded name, size and
-  mtime). A delivered `.ass` also gets the rebuilt dialogue `.srt`; a delivered `.srt` is
+  mtime). A delivered `.ass` also gets a dialogue `.srt` derived from it; a delivered `.srt` is
   published as the `.srt` alone with `files.ass` null. A missing, replaced or foreign sidecar
   publishes nothing and never falls back to an older embedded track.
 
@@ -750,6 +752,33 @@ match the stamp's recorded size and mtime.
 Manifest entries whose published files still exist are retained even when the episode is
 skipped now. The `source` fingerprint includes the delivered sidecar's recorded identity so
 a correction republishes.
+
+The `.srt` is never rebuilt from `.dubtitles.conf.json`, which holds the text from before repair
+and review. Its cues are in time order, and a track with no dialogue publishes nothing.
+
+**A published file is replaced only by a complete track.** Any error ffmpeg reports while
+extracting counts as a failure. The new track's dialogue has to cover at least half of every
+published cue's duration, apart from lines a reviewer removed. A track with a transcribed line
+after its last dialogue line, or an unreadable `conf.json`, is also refused. In each case the
+episode is reported and the published files are kept.
+
+**Contributed files and takedowns.** A file the submission job published
+(`origin: "contributed"`) is replaced only by an export with more human-checked or corrected
+lines, and an episode on the subtitle repository's `blocklist.json` is not published again. Each
+skipped episode is reported with its reason.
+
+**A host that also runs the [submission job](https://github.com/XenaRathon/DubTitlerr/blob/main/docs/submission-job.md)**
+must pass `tools/publish_subtitles.sh --state-dir DIR`, the job's state directory, so the two take
+turns on the job's lock. For the publish unit, set `SUBMISSION_STATE_DIR` in
+`/etc/default/dubtitlerr-publish` (default empty: no lock).
+
+**Repairing files already published.** `tools/derive_published_srt.py --repo <checkout>` rebuilds
+each published `.srt` from the published `.ass.xz` and updates the manifest hashes. It only
+reports unless you add `--apply`; run it while the publisher is not running. An episode is left
+as it is, and listed with the reason, when it does not publish both an `.ass` and an `.srt`, the
+rebuild would lose a cue, the `.ass` has no dialogue or cannot be parsed, the `.srt` has no
+readable cues, the files do not match the manifest, it is reviewed or has a checked-lines record,
+or processing it raises an error.
 
 ### Checked-lines records and review status
 
@@ -781,7 +810,8 @@ A status is never lowered. The published files and entry are kept, and the run p
 
 An entry published before records existed has no `review` pointer and stays valid; it gets a
 record the next time it is exported, unless it is `reviewed`, which stays without one. An episode whose name the record format cannot express
-(for example one containing `#` or `?`) is published without a pointer. A manifest that exists
+(for example one containing `#`, `?`, or an invisible or private-use character such as an emoji
+variation selector) is published without a pointer. A manifest that exists
 but cannot be parsed stops that show, so nothing it protected is overwritten.
 
 ### One-time backfill
@@ -909,6 +939,9 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 | PUT    | `/api/me/password`        | `user`    | Self-service password change for currently signed-in user                                                    |
 | POST   | `/api/logout`             | `user`    | End session and revoke session token                                                                         |
 | POST   | `/api/glossary/wiki-test` | `admin`   | Probe MediaWiki siteinfo for a wiki URL override                                                             |
+| GET    | `/api/contribute`         | `admin`   | Whether the Contribute buttons are on (`CONTRIBUTE_URL` set)                                                 |
+| POST   | `/api/contribute/preview` | `admin`   | What would be sent for one episode, glossary or flag                                                         |
+| POST   | `/api/contribute/send`    | `admin`   | Send a previewed submission; needs the statement confirmed                                                   |
 | POST   | `/api/requests`           | `admin`   | Enqueue a new run request                                                                                    |
 | DELETE | `/api/requests/*`         | `admin`   | Remove a pending run request                                                                                 |
 | PUT    | `/api/schedule`           | `admin`   | Update schedule window settings                                                                              |
