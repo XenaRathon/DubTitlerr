@@ -353,3 +353,141 @@ def test_f2_a_last_cue_overlapping_the_only_line_is_not_dropped(tmp_path, capsys
 
     assert _tree(tmp_path) == before
     assert f": {SHOW}/{SEASON}/{TITLE}" in capsys.readouterr().out
+
+
+# --drop-uncovered: the one-time, listed-episodes-only override.
+
+KEY = f"{SHOW}/{SEASON}/{TITLE}"
+OTHER = "Show - S01E02 - Second"
+SUNG = _srt([(0, 1000, "la la\nsung words"), (2000, 3000, "Line 1"), (4000, 5000, "Line 2")])
+SPOKEN = _ass([_dub(2000, 3000, "Line 1."), _dub(4000, 5000, "Line 2")])
+
+
+def _list(tmp_path, *keys):
+    path = tmp_path / "episodes.txt"
+    path.write_text("".join(f"{k}\n" for k in keys), encoding="utf-8")
+    return str(path)
+
+
+def _override(repo, listing, *extra):
+    return derive.main(["--repo", str(repo), "--drop-uncovered", listing, *extra])
+
+
+def test_only_a_listed_episode_drops_its_uncovered_cues_and_each_is_printed(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    listed = _publish(repo, SPOKEN, SUNG)
+    unlisted = _publish(repo, SPOKEN, SUNG, title=OTHER)
+    listing = _list(tmp_path, "# approved", "", KEY)
+
+    assert _override(repo, listing, "--apply") == 0
+
+    assert [c.plaintext for c in pysubs2.load(str(listed), format_="srt")] == ["Line 1.", "Line 2"]
+    assert unlisted.read_text() == SUNG
+    out = capsys.readouterr().out
+    assert f"drop: {KEY}: 0.0-1.0s: la la sung words\n" in out
+    assert out.count("drop: ") == 1
+    assert f"incomplete: {SHOW}/{SEASON}/{OTHER}" in out
+
+
+def test_the_dry_run_with_a_list_prints_the_drops_and_writes_nothing(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    _publish(repo, SPOKEN, SUNG)
+    before = _tree(repo)
+
+    assert _override(repo, _list(tmp_path, KEY)) == 0
+
+    assert _tree(repo) == before
+    out = capsys.readouterr().out
+    assert f"drop: {KEY}: 0.0-1.0s: la la sung words" in out
+    assert "would-rebuild=1" in out
+
+
+def test_a_second_run_with_the_list_changes_nothing(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    _publish(repo, SPOKEN, SUNG)
+    listing = _list(tmp_path, KEY)
+    _override(repo, listing, "--apply")
+    after_first = _tree(repo)
+    capsys.readouterr()
+
+    assert _override(repo, listing, "--apply") == 0
+
+    assert _tree(repo) == after_first
+    assert "matches=1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "ass, srt",
+    [
+        # the track stops early
+        (_ass([_dub(s, e, t) for s, e, t in _cues(10)]), _srt(_cues(20))),
+        # the lost tail lies under a song event
+        (
+            _ass([*[_dub(s, e, t) for s, e, t in _cues(10)], _dub(20000, 39000, "sung", style="ED1-English")]),
+            _srt(_cues(20)),
+        ),
+        # the last cue overlaps the only line
+        (_ass([_dub(0, 1000, "Line 0")]), _srt([(0, 1000, "Line 0"), (900, 2000, "Line 1")])),
+        # the last cue abuts the line, hidden by centisecond rounding
+        (_ass([_dub(0, 10005, "Line 0")]), _srt([(0, 10005, "Line 0"), (10005, 12000, "Line 1")])),
+    ],
+    ids=["stops-early", "tail-under-a-song", "last-cue-overlaps", "abutting-rounding"],
+)
+def test_a_listed_episode_whose_track_is_cut_short_stays_refused(tmp_path, capsys, ass, srt):
+    repo = tmp_path / "repo"
+    _publish(repo, ass, srt)
+    before = _tree(repo)
+
+    assert _override(repo, _list(tmp_path, KEY), "--apply") == 0
+
+    assert _tree(repo) == before
+    out = capsys.readouterr().out
+    assert f"incomplete: {KEY}: " in out
+    assert "listed, but a lost cue ends after the last dialogue line" in out
+    assert "drop: " not in out
+
+
+@pytest.mark.parametrize(
+    "ass, srt, extra, outcome, status",
+    [
+        (_ass([_dub(0, 1000, "A sign", style="Signs")]), SUNG, {}, "empty", 0),
+        (SPOKEN, "not a subtitle file", {}, "unparseable", 1),
+        (SPOKEN, SUNG, {"status": "reviewed"}, "kept-reviewed", 0),
+        (SPOKEN, SUNG, {"sha256": "0" * 64}, "mismatch", 1),
+    ],
+    ids=["no-dialogue", "unreadable-srt", "reviewed", "hash-mismatch"],
+)
+def test_a_listed_episode_refused_for_another_reason_stays_refused(tmp_path, capsys, ass, srt, extra, outcome, status):
+    repo = tmp_path / "repo"
+    _publish(repo, ass, srt, **extra)
+    before = _tree(repo)
+
+    assert _override(repo, _list(tmp_path, KEY), "--apply") == status
+
+    assert _tree(repo) == before
+    out = capsys.readouterr().out
+    assert f"{outcome}: {KEY}" in out
+    assert "drop: " not in out
+
+
+@pytest.mark.parametrize("lines", [[], ["# nothing"], [SHOW], [f"{SHOW}/{SEASON}/*"], [KEY, f"{SHOW}/{SEASON}/{OTHER}"]])
+def test_a_list_that_is_empty_or_names_no_published_episode_stops_the_run(tmp_path, capsys, lines):
+    repo = tmp_path / "repo"
+    _publish(repo, SPOKEN, SUNG)
+    before = _tree(repo)
+
+    assert _override(repo, _list(tmp_path, *lines), "--apply") == 1
+
+    assert _tree(repo) == before
+    assert "error: " in capsys.readouterr().err
+
+
+def test_an_unreadable_list_stops_the_run(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    _publish(repo, SPOKEN, SUNG)
+    before = _tree(repo)
+
+    assert _override(repo, str(tmp_path / "missing.txt"), "--apply") == 1
+
+    assert _tree(repo) == before
+    assert "error: " in capsys.readouterr().err
