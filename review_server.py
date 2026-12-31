@@ -1389,6 +1389,12 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                             }
                         )
                         continue
+                    ends = {
+                        c.get("end")
+                        for c in _card_rows(ep)
+                        if decisions.key(c.get("text", "")) == decisions.key(orig)
+                        and decisions.removal_line_matches({"line_start": c.get("start")}, line_start)
+                    }
                     store = decisions.record(
                         store,
                         orig,
@@ -1398,6 +1404,7 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                         reason=reason,
                         episode=ep,
                         line_start=line_start,
+                        line_end=ends.pop() if len(ends) == 1 else None,
                     )
                     stored = next(
                         (
