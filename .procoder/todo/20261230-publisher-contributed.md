@@ -18,3 +18,54 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-pubgap, branch fix/publisher-cont
 - [ ] `procoder check` has no blocking finding and the suite passes.
 
 ## Evidence
+
+## Result
+
+All three gaps are closed and both acceptance criteria hold. Committed on `fix/publisher-contributed` (97fd9975, ba52b6e4), not pushed. **The lock does nothing in the current deployment** until escalation 1 is done.
+
+### What changed
+
+- `tools/export_subtitles.py`: a `contributed` file is replaced only by an export with more checked or corrected lines; blocklisted episodes are not published or backfilled; each is reported with its reason.
+- `tools/publish_subtitles.sh`: `--state-dir DIR` takes the job's `job.lock` before the fetch and holds it until exit, waiting up to 30 minutes. Without it the script says it takes no lock.
+- `tests/test_publisher_contributed.py`: 24 tests.
+- `changelog.d/publisher-contributed.md`: fix and contract change.
+
+The job's own rules are reused: its blocklist reader, its name folding, its count of a published file's checked or corrected lines, and its lock file. The keep-published-cues rule is unchanged.
+
+### Evidence
+
+| Criterion                           | Test                                                                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| more corrected lines, not replaced  | `test_a_contributed_file_with_as_many_or_more_corrected_lines_is_not_replaced` (also the tie)                      |
+| fewer, replaced                     | `test_a_contributed_file_with_fewer_corrected_lines_is_replaced`                                                   |
+| blocklisted, not published          | `test_a_blocklisted_episode_is_not_published` and the three blocklist tests after it                               |
+| waits for or refuses on a held lock | `test_the_publish_script_waits_for_the_jobs_lock`, `test_the_publish_script_refuses_without_the_lock_it_was_given` |
+
+- The tests failed before the code was written; the two added for the second commit failed on the first one.
+- Full suite, clean Python 3.13 environment, 8 workers: 9244 tests, 0 failures, 0 errors, 7 skipped.
+- `test_publisher_contributed.py`, `test_export_subtitles.py` and `test_submission_content.py` on Python 3.10, the oldest in CI: 370 passed.
+- `procoder check --paths-from` (this task's files): 0 blocking. `ruff check .` passed; `shellcheck tools/publish_subtitles.sh` clean.
+
+### Escalations
+
+Blocks going live (outside `Owns:`):
+
+1. `deploy/dubtitlerr-publish.service` neither mounts the job's state directory nor passes `--state-dir`, so the publisher takes no lock there.
+
+Outside `Owns:`:
+
+2. `docs/submission-job.md`, "Before going live", still lists the three gaps as open, and no doc yet tells the maintainer to pass `--state-dir`.
+3. The job does not wait for the lock: while a publish holds it, job runs and `remove` exit 1, so a takedown has to be run again.
+4. In the shared `DubTitlerr/.venv`, `test_hostile_or_oversize_input_is_refused_and_the_queue_moves_on` errors with `Argument list too long: 'git'`, also on the base commit. It did not happen in the clean environment. The likely cause is its very long test id (unverified).
+
+Judgement calls to confirm:
+
+5. A line counts for your own export only when a human verdict checks it, or when it is one of the contribution's corrected lines, unchanged. New machine wording counts for nothing.
+6. `--backfill` never replaces a contributed file, whatever your verdicts: backfilled records start with no checked line.
+7. A kept contributed episode is extracted and reported again on every run.
+
+Unverified or not covered:
+
+8. That the publisher image has `flock` is unverified. Without it a run given `--state-dir` refuses (exit 3).
+9. The `--backfill` list without `PUBLISH_APPLY` reads the local checkout, so it can miss a takedown or contribution not yet pulled. A real run reads the fetched branch.
+10. The publisher finds a contributed entry by exact name. A contribution whose name differs only in case from your file's would get a second copy beside it, not be replaced.
