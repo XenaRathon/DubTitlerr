@@ -61,6 +61,8 @@ All 372 lost cues in the 30 episodes overlap a song event in the `.ass`. That do
 | SAO S01E02  | 1332.1-1339.1s | "wait"          | Mostly before the ending song                      |
 | SAO S01E03  | 1335.7-1338.5s | "Let's go."     | Mostly before the ending song                      |
 
+Also under half inside a song event, and probably sung: One Pace S17E05 (60.7s), S17E06 (231.8s), S27E01 (30.3s), S27E02 (31.1s), S27E03 (30.0s, 143.9s), S27E05 (352.1s, 409.0s) and S27E06 (30.2s). They sit at the edges of or gaps between opening-song events, and similar lines recur across episodes.
+
 ### Escalations
 
 - **The 7 refused episodes (decision).** Each lost tail cue starts after the last dialogue line and lies around an ending song:
@@ -73,6 +75,6 @@ All 372 lost cues in the 30 episodes overlap a song event in the `.ass`. That do
   | One Pace S36E29, E31 | 1465.0s       | 1471.7-1556.2 | "Thank you."                                   |
   | One Pace S36E30, E32 | 1305.2s       | 1313.9-1401.0 | "No, I'm ready to go. Oh, my God." and similar |
 
-  The S36E30/E32 tail (1332-1401s) does not read clearly as lyrics and may hold speech. Should a listed episode also drop tail cues that overlap a song event? That would rebuild all 30. None of the 11 bad episodes has a lost cue under a song event, but a future cut track under an over-long song event would pass unnoticed for a listed episode.
+  The S36E30/E32 tail (1332-1401s) does not read clearly as lyrics and may hold speech. All lost cues of these 7 are in `/home/xena/work/dubtitlerr/.team/notes/sung-override-refused.txt` (lines under each `refused=True` episode). Should a listed episode also drop tail cues that overlap a song event? That should rebuild all 30 (unverified: the 7 have not been through the later hash and reviewed checks). None of the 10 cut-short episodes has a lost cue under a song event, and the 11th has no dialogue, so it is refused earlier. But a future cut track under an over-long song event would pass unnoticed for a listed episode.
 
 - **Duplicate publications (outside `Owns:`).** One Pace S36E29 "Bonney and Kuma" and S36E31 have the same source fingerprint and file hashes, as do S36E30 "The Buster Call" and S36E32. S36E29 and E30 also each have a second entry under another title ("The Future Bonney Chooses", "Kuma's Life"), so the older two look left over from a renumbering (inferred). The list holds all four held-back entries.
