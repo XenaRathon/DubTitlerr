@@ -55,20 +55,79 @@ if [ -f "$APP_DIR/shell/lib.sh" ]; then
 	. "$APP_DIR/shell/lib.sh"
 else # lib missing (misbuilt image): never stop, plain sleeps
 	stop_requested() { return 1; }
-	sleep_unless_stopped() { sleep "$1"; }
 fi
+
+# Plumbing for the two background loops. Each loop runs its unit of work as a background
+# child named by $child_pid and waits for it, so its TERM trap can kill and reap the child
+# itself. Signalling only the loop subshell would kill the shell and leave its foreground
+# child (a sleep, merge_pass.sh, the review server) orphaned in the process group, to be
+# reaped by PID 1 (or never, if PID 1 is a slow or absent reaper).
+child_pid=
+stop_now=0
+launching=0
+# shellcheck disable=SC2329 # called from the loop subshells' TERM traps, not by name in the script
+kill_child() {
+	if [ -n "$child_pid" ]; then
+		kill -TERM "$child_pid" 2>/dev/null
+		wait "$child_pid" 2>/dev/null
+		child_pid=
+	fi
+	exit 0
+}
+# shellcheck disable=SC2329 # called from the loop subshells' TERM traps, not by name in the script
+on_term() {
+	stop_now=1
+	# Between fork and the $! assignment a new child has no recorded pid yet: kill_child
+	# after the assignment sees stop_now and stops it, so no child slips through.
+	if [ "$launching" = 0 ]; then kill_child; fi
+}
+start_child() {
+	launching=1
+	"$@" &
+	child_pid=$!
+	launching=0
+	if [ "$stop_now" = 1 ]; then kill_child; fi
+}
+run_child() {
+	start_child "$@"
+	wait "$child_pid"
+	rc=$?
+	child_pid=
+	if [ "$stop_now" = 1 ]; then exit 0; fi
+	return "$rc"
+}
+# sleep_in_loop SECONDS — lib.sh's sleep_unless_stopped behaviour (5 s steps, returns early
+# once the stop flag exists, non-integer arguments passed to plain sleep) with the sleep
+# itself as the background child, so kill_child stops it without leaving a sleep behind.
+sleep_in_loop() {
+	case "${1:-}" in
+	'' | *[!0-9]*) # not whole seconds ("1.5", "6h"): let sleep parse it
+		run_child sleep "${1:-0}"
+		return 0
+		;;
+	esac
+	remaining="$1"
+	while [ "$remaining" -gt 0 ]; do
+		if stop_requested; then return 0; fi
+		if [ "$remaining" -gt 5 ]; then step=5; else step="$remaining"; fi
+		run_child sleep "$step"
+		remaining=$((remaining - step))
+	done
+	return 0
+}
 
 # merge loop in the background. It checks the flag at the top of each iteration; the merge
 # pass in flight finishes first (merge_pass.sh stops starting new stems on its own).
 (
+	trap on_term TERM
 	while :; do
 		if stop_requested; then break; fi
-		if [ -n "$MERGE_WINDOW" ] && ! python3 -c "import sys,time,common; t=time.localtime(); sys.exit(0 if common.within_window(sys.argv[1], t.tm_hour, t.tm_min) else 1)" "$MERGE_WINDOW" 2>/dev/null; then
+		if [ -n "$MERGE_WINDOW" ] && ! run_child python3 -c "import sys,time,common; t=time.localtime(); sys.exit(0 if common.within_window(sys.argv[1], t.tm_hour, t.tm_min) else 1)" "$MERGE_WINDOW" 2>/dev/null; then
 			echo "merge_pass: outside MERGE_WINDOW=$MERGE_WINDOW ($(date +%H:%M)) — skipping this sweep"
 		else
-			sh "$APP_DIR/merge_pass.sh" || echo "merge_pass error (continuing)"
+			run_child sh "$APP_DIR/merge_pass.sh" || echo "merge_pass error (continuing)"
 		fi
-		sleep_unless_stopped "$MERGE_INTERVAL"
+		sleep_in_loop "$MERGE_INTERVAL"
 	done
 ) &
 merge_pid=$!
@@ -86,6 +145,7 @@ merge_pid=$!
 # other processes (merge and generate loops, their children) never see them, and no DT_BOOT_ copy of a container secret is made:
 # --secrets-only prints only a 1/empty flag saying whether the container held a value of its own. Read again on every restart of
 # the server, so a restart picks up a changed secret. A missing or failing exporter leaves the container environment.
+# shellcheck disable=SC2329 # started in the background review loop below
 run_review_server() {
 	if [ -f "$APP_DIR/review_settings_write.py" ]; then
 		eval "$(python3 "$APP_DIR/review_settings_write.py" export --scope server --secrets-only 2>/dev/null)" || true
@@ -96,14 +156,17 @@ run_review_server() {
 (
 	while :; do
 		if stop_requested; then break; fi
-		# Installed before the server starts, so a TERM during launch cannot kill the
-		# subshell and orphan the server. $! is the just-started child in the trap.
-		trap 'kill -TERM "$!" 2>/dev/null; wait "$!" 2>/dev/null; exit 0' TERM
+		# Installed before the server starts, so a TERM during launch kills and reaps
+		# the server instead of orphaning it.
+		trap on_term TERM
+		launching=1
 		run_review_server &
-		c=$!
-		wait "$c" || echo "review_server exited (restarting in ${REVIEW_RESTART}s)"
-		if stop_requested; then break; fi
-		sleep_unless_stopped "$REVIEW_RESTART"
+		child_pid=$!
+		launching=0
+		if [ "$stop_now" = 1 ]; then kill_child; fi
+		wait "$child_pid" || echo "review_server exited (restarting in ${REVIEW_RESTART}s)"
+		child_pid=
+		sleep_in_loop "$REVIEW_RESTART"
 	done
 ) &
 review_pid=$!
@@ -144,5 +207,9 @@ if stop_requested; then
 fi
 
 # gen_loop died on its own: fail loud (container exits, the restart policy restarts it).
+# Wait for both loops to exit after their TERM traps have killed and reaped their children,
+# so nothing is left behind in the process group when this supervisor exits.
 kill "$merge_pid" "$review_pid" 2>/dev/null
+wait "$merge_pid" 2>/dev/null
+wait "$review_pid" 2>/dev/null
 exit "$rc"

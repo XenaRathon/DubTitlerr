@@ -5,6 +5,7 @@ generate.py or mux.py (a killed generate.py leaves a permanent .dubtitles.fail m
 The pieces: STOP_FLAG (a file) is the only signal. shell/lib.sh and common.py both expose
 stop_requested(); container_run.sh is the supervisor that touches the flag on SIGTERM."""
 
+import contextlib
 import os
 import re
 import signal
@@ -269,19 +270,45 @@ def test_supervisor_removes_a_stale_flag_and_soft_stops_on_sigterm(tmp_path):
         _reap(p)
 
 
-def test_supervisor_fails_loud_when_gen_loop_dies_on_its_own(tmp_path):
-    p, log, flag = _supervisor(tmp_path)
+@contextlib.contextmanager
+def _child_subreaper():
+    """Keep orphaned grandchildren in this process until they are reaped here.
+
+    Without this, a process the supervisor orphans is reparented to PID 1, and the check
+    below passes or fails on how fast PID 1 reaps it (a slow or absent reaper is what made
+    this test flaky)."""
     try:
-        assert _wait_for(log, "gen_loop started")
-        assert _wait_for(log, "review started")
-        (tmp_path / "die").write_text("")
-        out, _ = p.communicate(timeout=30)
-        assert p.returncode == 7, (p.returncode, out)
-        assert "soft stop complete" not in out
-        time.sleep(0.5)
-        assert not _pgroup_alive(p.pid), "merge/review loops must be killed too"
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        prev = ctypes.c_int(0)
+        if libc.prctl(37, ctypes.byref(prev), 0, 0, 0) != 0:  # PR_GET_CHILD_SUBREAPER
+            raise OSError
+        if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+            raise OSError
+    except (OSError, AttributeError):
+        yield
+        return
+    try:
+        yield
     finally:
-        _reap(p)
+        libc.prctl(36, prev.value, 0, 0, 0)
+
+
+def test_supervisor_fails_loud_when_gen_loop_dies_on_its_own(tmp_path):
+    with _child_subreaper():
+        p, log, flag = _supervisor(tmp_path)
+        try:
+            assert _wait_for(log, "gen_loop started")
+            assert _wait_for(log, "review started")
+            (tmp_path / "die").write_text("")
+            out, _ = p.communicate(timeout=30)
+            assert p.returncode == 7, (p.returncode, out)
+            assert "soft stop complete" not in out
+            time.sleep(0.5)
+            assert not _pgroup_alive(p.pid), "merge/review loops must be killed and reaped too"
+        finally:
+            _reap(p)
 
 
 # --- gen_loop.sh runtime: the per-show prep steps honour the stop flag ----------------------
@@ -361,8 +388,14 @@ def test_gen_loop_without_a_stop_runs_the_whole_sequence_for_both_shows(tmp_path
     res, calls = _gen_loop_run(tmp_path, stop_after="generate:Show2")
     assert res.returncode == 0, (res.stdout, res.stderr)
     assert calls == [
-        "mine Show1", "acquire Show1", "verify Show1", "generate Show1",
-        "mine Show2", "acquire Show2", "verify Show2", "generate Show2",
+        "mine Show1",
+        "acquire Show1",
+        "verify Show1",
+        "generate Show1",
+        "mine Show2",
+        "acquire Show2",
+        "verify Show2",
+        "generate Show2",
     ], calls
 
 
