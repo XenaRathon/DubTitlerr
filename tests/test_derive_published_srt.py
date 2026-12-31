@@ -360,7 +360,8 @@ def test_f2_a_last_cue_overlapping_the_only_line_is_not_dropped(tmp_path, capsys
 KEY = f"{SHOW}/{SEASON}/{TITLE}"
 OTHER = "Show - S01E02 - Second"
 SUNG = _srt([(0, 1000, "la la\nsung words"), (2000, 3000, "Line 1"), (4000, 5000, "Line 2")])
-SPOKEN = _ass([_dub(2000, 3000, "Line 1."), _dub(4000, 5000, "Line 2")])
+OPENING = _dub(0, 1000, "la", style="ED1-English")
+SPOKEN = _ass([OPENING, _dub(2000, 3000, "Line 1."), _dub(4000, 5000, "Line 2")])
 
 
 def _list(tmp_path, *keys):
@@ -443,8 +444,8 @@ def test_a_listed_episode_whose_track_is_cut_short_stays_refused(tmp_path, capsy
     assert _tree(repo) == before
     out = capsys.readouterr().out
     assert f"incomplete: {KEY}: " in out
-    assert "listed, but a lost cue ends after the last dialogue line" in out
-    assert "drop: " not in out
+    assert f"cannot drop: {KEY}: " in out
+    assert "\ndrop: " not in f"\n{out}"
 
 
 @pytest.mark.parametrize(
@@ -491,3 +492,51 @@ def test_an_unreadable_list_stops_the_run(tmp_path, capsys):
 
     assert _tree(repo) == before
     assert "error: " in capsys.readouterr().err
+
+
+def _kept(*indexes, extra=()):
+    """A .ass that keeps these cues of _cues(20), plus any extra events."""
+    return _ass([*[_dub(s, e, t) for i, (s, e, t) in enumerate(_cues(20)) if i in indexes], *extra])
+
+
+def _song(start, end):
+    return _dub(start, end, "sung", style="ED1-English")
+
+
+@pytest.mark.parametrize(
+    "ass, blocker",
+    [
+        (_kept(0, 19), "2.0-3.0s: Line 1 (not during a song event)"),
+        (_kept(*range(5), 19), "10.0-11.0s: Line 5 (not during a song event)"),
+        # one spoken cue among sung ones
+        (_kept(*range(3, 10), *range(11, 20), extra=[_song(0, 5000)]), "20.0-21.0s: Line 10 (not during a song event)"),
+        # less than half of the cue is inside the song
+        (_kept(*range(1, 20), extra=[_song(0, 400)]), "0.0-1.0s: Line 0 (not during a song event)"),
+        # a sign over the cue is not a song
+        (_kept(*range(1, 20), extra=[_dub(0, 1000, "A SIGN", style="Signs")]), "0.0-1.0s: Line 0 (not during a song event)"),
+        (_kept(*range(19)), "38.0-39.0s: Line 19 (after the last dialogue line, not during a song event)"),
+        (_kept(*range(19), extra=[_song(38000, 39000)]), "38.0-39.0s: Line 19 (after the last dialogue line)"),
+    ],
+    ids=["front-loss", "middle-loss", "one-spoken", "under-half", "sign-only", "tail", "sung-tail"],
+)
+def test_a_cue_that_may_not_be_dropped_refuses_the_episode_and_is_named(tmp_path, capsys, ass, blocker):
+    repo = tmp_path / "repo"
+    _publish(repo, ass, _srt(_cues(20)))
+    before = _tree(repo)
+
+    assert _override(repo, _list(tmp_path, KEY), "--apply") == 0
+
+    assert _tree(repo) == before
+    out = capsys.readouterr().out
+    assert f"incomplete: {KEY}: " in out
+    assert f"cannot drop: {KEY}: {blocker}\n" in out
+    assert "\ndrop: " not in f"\n{out}"
+
+
+def test_a_cue_half_inside_a_song_is_dropped(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    _publish(repo, _kept(*range(1, 20), extra=[_song(0, 500)]), _srt(_cues(20)))
+
+    assert _override(repo, _list(tmp_path, KEY)) == 0
+
+    assert f"drop: {KEY}: 0.0-1.0s: Line 0\n" in capsys.readouterr().out

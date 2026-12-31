@@ -19,9 +19,11 @@ without a record is rebuilt, keeps its status and is named.
 
 ``--drop-uncovered`` names a file of episodes, one ``<show>/<season>/<episode title>`` per line as this tool prints them
 (blank lines and lines starting with ``#`` are skipped; no patterns). Only those episodes may lose uncovered cues, and
-each such cue is printed as ``drop:``. A listed episode with an uncovered cue ending after its last dialogue line is
-still ``incomplete`` (a cut-short track), and every other refusal applies to it too. A list that cannot be read, is
-empty or names an episode that is not published stops the run before anything is written.
+only a cue that falls during a song event of the ``.ass`` (at least half of its duration inside one) and does not end
+after the last dialogue line (a cut-short track). Each dropped cue is printed as ``drop:``. An episode with any other
+uncovered cue keeps all of them, stays ``incomplete`` and names each as ``cannot drop:``. Every other refusal applies to
+listed episodes too. A list that cannot be read, is empty or names an episode that is not published stops the run before
+anything is written.
 
 The exit status is 1 when something was wrong (mismatch, unparseable, error).
 """
@@ -46,6 +48,7 @@ from tools.export_subtitles import (  # noqa: E402
     _remove_quietly,
     _safe_join_under,
     _sha256_bytes,
+    _song_spans,
     _srt_from_events,
     _write_temp_bytes,
     content_hash,
@@ -103,10 +106,32 @@ def published_keys(manifests: list) -> set:
     return keys
 
 
+def blocked_cues(subs, dialogue: list, cues: list) -> list:
+    """(cue, why) for each of these uncovered cues that may not be dropped: it ends after the last dialogue line, or
+    less than half of it (a cue of no duration: its instant) is inside the song events."""
+    last = max(ev.end for ev in dialogue)
+    songs = _song_spans(subs)
+    blocked = []
+    for cue in cues:
+        if cue.end > cue.start:
+            sung = 2 * sum(max(0, min(cue.end, e) - max(cue.start, s)) for s, e in songs) >= cue.end - cue.start
+        else:
+            sung = any(s <= cue.start <= e for s, e in songs)
+        why = ["after the last dialogue line"] if cue.end > last else []
+        why += [] if sung else ["not during a song event"]
+        if why:
+            blocked.append((cue, ", ".join(why)))
+    return blocked
+
+
+def cue_line(cue) -> str:
+    return f"{cue.start / 1000:.1f}-{cue.end / 1000:.1f}s: {' '.join(cue.plaintext.split())}"
+
+
 def plan_entry(repo: str, entry: dict, may_drop: bool = False) -> tuple:
     """(outcome, detail, write) for one manifest entry. ``write`` is None unless the outcome is
-    "rebuild", then (srt path, new bytes, updated entry, the .srt cues it drops). ``may_drop`` lets uncovered cues go,
-    except where one ends after the last dialogue line."""
+    "rebuild", then (srt path, new bytes, updated entry, the .srt cues it drops). ``may_drop`` lets uncovered cues go
+    when ``blocked_cues`` refuses none of them."""
     files = entry.get("files") or {}
     if not files.get("ass") or not files.get("srt"):
         return "no-pair", "it does not publish both an .ass and an .srt", None
@@ -133,12 +158,15 @@ def plan_entry(repo: str, entry: dict, may_drop: bool = False) -> tuple:
     old_cues = parse_srt(old)
     if not old_cues:
         return "unparseable", "the .srt has no readable cues, so the .ass cannot be checked against it", None
-    lost = uncovered_cues(subs, [(c.start, c.end) for c in old_cues])
-    last = max(ev.end for ev in dialogue)
-    if lost and (not may_drop or any(end > last for _, end in lost)):
-        detail = f"{len(lost)} of {len(old_cues)} .srt cues are not covered by the .ass dialogue"
-        why = "; listed, but a lost cue ends after the last dialogue line" if may_drop else ""
-        return "incomplete", f"{detail}, the first at {lost[0][0] / 1000:.1f}s{why}", None
+    lost = set(uncovered_cues(subs, [(c.start, c.end) for c in old_cues]))
+    dropped = [c for c in old_cues if (c.start, c.end) in lost]
+    blocked = blocked_cues(subs, dialogue, dropped) if may_drop else []
+    if dropped and (not may_drop or blocked):
+        detail = f"{len(dropped)} of {len(old_cues)} .srt cues are not covered by the .ass dialogue"
+        detail = f"{detail}, the first at {dropped[0].start / 1000:.1f}s"
+        for cue, why in blocked:
+            detail += f"\n  cannot drop: {episode_key(entry)}: {cue_line(cue)} ({why})"
+        return "incomplete", detail, None
 
     new = _srt_from_events(dialogue).encode("utf-8")
     srt_text = old.decode("utf-8", errors="replace")
@@ -156,7 +184,6 @@ def plan_entry(repo: str, entry: dict, may_drop: bool = False) -> tuple:
         sha256=content_hash(ass_text, new.decode("utf-8")),
         files=dict(files, srt=dict(files["srt"], sha256=_sha256_bytes(new))),
     )
-    dropped = [c for c in old_cues if (c.start, c.end) in set(lost)]
     return "rebuild", "", (srt_path, new, updated, dropped)
 
 
@@ -227,8 +254,7 @@ def main(argv=None) -> int:
                     srt_path, data, updated, dropped = write
                     outcome = "would-rebuild"
                     for cue in dropped:
-                        words = " ".join(cue.plaintext.split())
-                        print(f"drop: {name}: {cue.start / 1000:.1f}-{cue.end / 1000:.1f}s: {words}")
+                        print(f"drop: {name}: {cue_line(cue)}")
                     if args.apply:
                         current = [*entries[:index], updated, *entries[index + 1 :]]
                         apply_write(srt_path, data, manifest_path, current)
