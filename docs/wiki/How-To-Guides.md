@@ -837,6 +837,16 @@ Unusable payloads on any of the three routes return `200 ignored` with reason `u
 
 ---
 
+## Contribute a glossary or an episode's subtitles
+
+The Contribute buttons are shown to admins, and only when `CONTRIBUTE_URL` holds the https address of a submission intake (Settings > Connect, then restart). There is no default.
+
+1. Choose **Contribute glossary** on the Glossary page, or **Contribute subtitles** on an open episode in the Review inbox.
+2. Read what would be sent: the file it is taken from, every field, and the exact request body. Preparing an episode reads the public subtitle repository on GitHub, which tells GitHub which show you are looking at.
+3. Tick the statement and choose **Send**. Keep the link: it shows whether the submission is queued, published or refused. It is also appended to `contributions.jsonl` in the config folder.
+
+Sent: the episode key (show, season, episode), its length, and its spoken lines with their times; or the glossary's shareable terms. A submission with something that looks like a path, an address, an email or a key is refused before anything leaves. If no answer comes back, **Send again** sends the very same bytes.
+
 ## Share your glossaries and verdicts
 
 **Problem:** curated glossaries and reviewed seasons are trapped on one machine.

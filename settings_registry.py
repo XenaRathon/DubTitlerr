@@ -136,6 +136,7 @@ _wave('PLEX_TOKEN', 'connect', 'Plex token', 'Token the builder uses to refresh 
 _wave('PLEX_SECTION', 'connect', 'Plex library section', 'Plex library section id to refresh.', 'string', '7', ['gen', 'merge'], 'next_show', pattern=r"[A-Za-z0-9_-]{1,32}", pattern_help='must be a section id')
 _wave('WATCHSTATE_URL', 'connect', 'WatchState URL', 'Address of your WatchState server; tokens belong in a secret field.', 'url', '', 'gen', 'next_show')
 _wave('WATCHSTATE_API_KEY', 'connect', 'WatchState API key', 'API key for WatchState.', 'secret', None, 'gen', 'next_show')
+_wave('CONTRIBUTE_URL', 'connect', 'Contribution intake URL', 'Where the Contribute button sends a show\'s glossary or subtitle lines after you confirm (https only). Empty: the button is not shown and nothing is ever sent.', 'url', '', 'server', 'restart', pattern=r"|https://.*", pattern_help='must be an https URL')
 _wave('WEBHOOK_TOKEN', 'connect', 'Webhook token', 'Secret in the Sonarr and Radarr webhook URL.', 'secret', None, 'server', 'restart')
 # Read-only in v0.3.0 (not first wave per binding review fix)
 _add('ANIME_ORDER', 'schedule', 'Show order file', 'File listing the shows in the order the builder sweeps them.', 'string', '/config/anime_order.txt', 'gen', 'next_sweep', pattern=r"/[^\x00-\x1f]{0,500}", pattern_help='must be an absolute path')
