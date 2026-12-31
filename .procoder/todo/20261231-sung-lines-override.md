@@ -96,4 +96,4 @@ prior findings: F1 fixed, F2 fixed, F3 confirmed
 
 a766baa reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-sung-lines-override/reviewer-a766baa.json
 criteria 5/5 met
-1. [R1] `.procoder/todo/20261231-sung-lines-override.md:24` — info: The heading '## Acceptance criteria (addition)' makes `close-gate --criteria-hash` exit 2 ('more than one ## Acceptance criteria heading'), so the task cannot be closed by close-gate until the lead folds that criterion into the original criteria checklist (or renames the heading to h3). Not a code defect: the code itself is PASS. Evidence for criterion 5 cites close-gate --criteria-hash failing for the same reason.
+1. [R1] `.procoder/todo/20261231-sung-lines-override.md:24` — info: The heading 'Acceptance criteria (addition)' makes `close-gate --criteria-hash` exit 2 ('more than one ## Acceptance criteria heading'), so the task cannot be closed by close-gate until the lead folds that criterion into the original criteria checklist (or renames the heading to h3). Not a code defect: the code itself is PASS. Evidence for criterion 5 cites close-gate --criteria-hash failing for the same reason.
