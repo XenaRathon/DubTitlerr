@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: tools/derive_published_srt.py, its tests, docs/, changelog.d/, .procoder/todo/
 Review: full
-Route: liaison
+Route: none
 
 ## Description
 
@@ -102,3 +102,11 @@ a766baa critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-sung-lin
 criteria 5/5 met
 prior findings: R1 confirmed
 1. [N1] `tools/derive_published_srt.py:110` — info: read_approved() uses str.isdecimal() so non-ASCII Unicode digits parse to int (probe T6: Arabic-Indic 100 matched start_ms 100), and blocked_cues() matches (cue.start, cue_words(cue)) without end_ms (probe T4: same start+text with 60s end dropped). Neither violates the task spec (episode, start time, text); noting for completeness.
+
+3d944cd critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-sung-lines-override/critic-3d944cd.json
+criteria 5/5 met
+prior findings: R1 fixed
+1. [N1] `tools/derive_published_srt.py:110` — info: Unchanged from a766baa: read_approved() uses str.isdecimal() (accepting non-ASCII Unicode digits) and blocked_cues() matches (cue.start, cue_words(cue)) without end_ms, matching the task spec (episode, start time, text).
+
+3f395f9 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-sung-lines-override/reviewer-3f395f9.json
+criteria 5/5 met
