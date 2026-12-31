@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: app/, web/, the client code it needs, their tests, docs/, changelog.d/, .procoder/todo/
 Review: full
-Route: liaison
+Route: none
 
 ## Description
 
@@ -94,3 +94,10 @@ criteria 3/4 met; not met: 2 (Address gating, literal-True confirmation, double-
 4. [N3] `contribute.py:281` — nit: _fetch_published() returns None without inspecting subtitles/ when manifest/<show>.json does not exist. Probe with subtitles/<show.lower()>/<season>/<title>.srt present and no manifest/<show>.json: _fetch_published() returned None (preview proceeds with base_sha256=null), whereas submission_content.apply_lines() on that tree raises Refused('name_mismatch: ...'). Safe at publish time because the job checks subtitles/ itself, but the preview misses this refusal.
 5. [N4] `contribute.py:194` — nit: _PENDING eviction removes the oldest-inserted preview even when newer entries have already expired. Probe inserted 1 fresh entry and 19 expired entries; inserting a 21st evicted the fresh entry instead of an expired one. Dropping expired entries before evicting the oldest prevents unnecessary preview loss.
 6. [I1] `contribute.py:294` — info: Other verified edge cases and task escalations: (a) _fetch_published() fetches using the sender's season/title casing, so a case mismatch in an existing manifest entry fails closed as lookup_failed (HTTP 404) instead of name_mismatch; (b) preview_glossary() allows a wiki host on a local WIKI_HOST_ALLOW=* install (e.g. https://secret-wiki.tail12345.ts.net) — the job's own allowlist refuses it; (c) _keep() opens contributions.jsonl without os.O_NOFOLLOW in the operator-owned config dir; (d) preview_glossary(None|123|[]|{}) cleanly refuses with unknown_show; (e) coder's stated escalations (rights wording for user approval, Owns listing app/ vs root modules, pre-existing venv-dependent suite failures) are noted for lead/user.
+
+9271c70 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-contribute-send/reviewer-9271c70.json
+criteria 4/4 met
+
+9271c70 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-contribute-send/critic-9271c70.json
+criteria 4/4 met
+1. [I1] `contribute.py:65` — info: All critic findings from 244af20 (C1, N1-N4, I1a-c) are verified fixed at 9271c70 with passing regression tests and independent probes. Minor notes only: (a) _IPV6's (?<![\w:.]) lookbehind intentionally avoids false positives like 'Re:Zero::Season', so a colon-glued string like 'addr:2001:db8::1' is not flagged while whitespace/bracket/slash-delimited IPv6 forms are; (b) _receipt(reply, 'https://intake.test/') called directly with a trailing slash rejects valid URLs, though _address() strips trailing slashes on all production paths; (c) _mirror_names() doubles unauthenticated GitHub API calls per preview in an already-shared season (3 to 6, ~10 previews/hour before failing closed with lookup_failed), as already noted in Result; (d) coder's stated escalations (rights texts for user approval, Owns listing app/ vs root modules, pre-existing venv-dependent suite failures) remain for lead/user.
