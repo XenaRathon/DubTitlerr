@@ -93,3 +93,10 @@ criteria 3/4 met; not met: 3 (No-dialogue, unreadable-srt, reviewed, hash-mismat
 1. [F1] `tools/derive_published_srt.py:138` — should-fix: The cut-short/damage guard for listed episodes checks only any(end > last for _, end in lost), so a listed episode whose .ass lost dialogue before the final dialogue event (front or middle damage) has those spoken lines silently dropped even when there are zero song events. Verified live against derive.main(..., --drop-uncovered, --apply): (1) ATTACK 1: 100-cue .srt with .ass keeping only cue 0 (0-2s) and cue 99 (396-398s), no songs -> rc=0, applied: rebuilt=1, 98 spoken lines dropped, 2 cues remaining; (2) ATTACK 2: 100-cue .srt with .ass keeping cues 0-24 and cue 99, no songs -> rc=0, 74 spoken lines dropped, 26 cues remaining. Fix: also require dropped cues to overlap a song event (e.g., export_subtitles._song_spans) or refuse when non-song cues / a large share of cues are missing before last.
 2. [F2] `tools/derive_published_srt.py:138` — info: Because may_drop=True does not check song-event overlap, the dry run also drops the three doubtful cues the coder flagged (JoJo S01E14 149.2-155.3s 'I don't know.' over a 2.4s opening credit, SAO S01E02 1332.1-1339.1s 'wait', SAO S01E03 1335.7-1338.5s 'Let's go.'). A song-overlap requirement (see F1) would protect these too.
 3. [F3] `tools/derive_published_srt.py:225` — info: Verified unlisted-episode and sign protections: exact string match refuses case mismatches (ATTACK 5: rc=1, 3 cues kept), late Signs-style events do not advance last (ATTACK 3: refused, 2 cues kept), and 0 of the 302 drop: lines in sung-override-dryrun.txt belong to unlisted episodes.
+
+deee17e reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-sung-lines-override/reviewer-deee17e.json
+criteria 4/4 met
+
+deee17e critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-sung-lines-override/critic-deee17e.json
+criteria 4/4 met
+prior findings: F1 fixed, F2 fixed, F3 confirmed
