@@ -184,6 +184,8 @@ def test_extra_body_is_merged_but_cannot_replace_model_or_messages(monkeypatch, 
 def test_http_failures_return_empty_text_and_only_retryable_ones_are_retried(monkeypatch, capsys, status, retried):
     srv = FakeServer(lambda r: (status, {"error": f"echo of {r['auth']} and body"}))
     monkeypatch.setenv("TEST_PROVIDER_KEY", KEY)
+    waits = []
+    monkeypatch.setattr(common.time, "sleep", waits.append)  # record the backoff instead of serving it
     try:
         out = common.llm_chat("P", backend="openai", openai_url=srv.url, openai_key_env="TEST_PROVIDER_KEY", model="m")
         n = len(srv.requests)
@@ -191,6 +193,7 @@ def test_http_failures_return_empty_text_and_only_retryable_ones_are_retried(mon
         srv.close()
     shown = capsys.readouterr().out
     assert out == "" and (n == 3 if retried else n == 1)
+    assert len(waits) == n - 1 and all(w > 0 for w in waits)  # a real wait before every retry, none otherwise
     assert f"HTTP {status}" in shown and KEY not in shown and "echo of" not in shown  # the body may echo the key
 
 

@@ -5,6 +5,7 @@ term with the wiki title (or redirect) that carries its spelling. glossary_addit
 place, item and technique terms added after it (tools/wiki_terms.py); both are checked here as one set of additions.
 """
 
+import functools
 import json
 import re
 from pathlib import Path
@@ -62,6 +63,17 @@ def test_additions_change_nothing_across_the_wordlist(name, monkeypatch):
     assert glossary.jellyfish is not None  # without it the phonetic tier is off and this passes vacuously
     monkeypatch.setattr(glossary, "_WORDS", BUNDLED)
     g, base = _with_and_without_additions(name)
+    # correct() re-cleans the same fix maps and re-checks the same names for every word swept. Both are pure, so do each
+    # once; ``g`` and ``base`` hold the maps for the whole test, which keeps their ids unique.
+    cleaned, clean = {}, glossary._clean_fix_map
+
+    def clean_once(fixes):
+        if id(fixes) not in cleaned:
+            cleaned[id(fixes)] = clean(fixes)
+        return cleaned[id(fixes)]
+
+    monkeypatch.setattr(glossary, "_clean_fix_map", clean_once)
+    monkeypatch.setattr(glossary, "has_override_syntax", functools.lru_cache(maxsize=None)(glossary.has_override_syntax))
     added = {t.lower() for t in RECORD[name]["names"]}  # a word that IS an added name is left alone on purpose
     changed = [
         word
