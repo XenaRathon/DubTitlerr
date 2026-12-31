@@ -1,6 +1,6 @@
 # feat(app): contribute a show's glossary or subtitles from the app (#223)
 
-Status: open
+Status: closed 2026-12-31
 Created: 2026-12-31
 Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,12 +14,40 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-send, branch feat/contribute-send
 
 ## Acceptance criteria
 
-- [ ] The preview lists every file and field sent, and the request body matches it exactly (test).
-- [ ] Tests show no local path, key or personal data can be included, and nothing is sent without an address or confirmation.
-- [ ] A payload built by the app is accepted by the job's parser (test).
-- [ ] `procoder check` has no blocking finding and the suite passes.
+- [x] The preview lists every file and field sent, and the request body matches it exactly (test).
+- [x] Tests show no local path, key or personal data can be included, and nothing is sent without an address or confirmation.
+- [x] A payload built by the app is accepted by the job's parser (test).
+- [x] `procoder check` has no blocking finding and the suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=7626a75345e0e9449369229b41c9cbb07669a789c7437ed2b2badbde88ceb603 -->
+
+Head: 1c5fd864789b62a3f90e5a397bd0f2c002c3e59d
+Criteria sha256: 06d3ddd3abd541b0772c8dc3da2ada909bb6d9ea9dc476d0be673b12899495a2
+
+- reviewer: dubtitlerr-reviewer; review_sha 9271c70498a14f4dcacba848d423206c79b574dd; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-contribute-send/reviewer-9271c70.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha 9271c70498a14f4dcacba848d423206c79b574dd; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-contribute-send/critic-9271c70.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52911358919/job/163809340040 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52911358919/job/163809340448 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52911358919/job/163809340181 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163809552723                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52911361682/job/163809344285 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52911361800/job/163809344905 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52911361800/job/163809344897 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52911361800/job/163809344639 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52911361800/job/163809345107 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52911361800/job/163809345170 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52911361800/job/163809344929 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -100,4 +128,5 @@ criteria 4/4 met
 
 9271c70 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-contribute-send/critic-9271c70.json
 criteria 4/4 met
+
 1. [I1] `contribute.py:65` — info: All critic findings from 244af20 (C1, N1-N4, I1a-c) are verified fixed at 9271c70 with passing regression tests and independent probes. Minor notes only: (a) _IPV6's (?<![\w:.]) lookbehind intentionally avoids false positives like 'Re:Zero::Season', so a colon-glued string like 'addr:2001:db8::1' is not flagged while whitespace/bracket/slash-delimited IPv6 forms are; (b) _receipt(reply, 'https://intake.test/') called directly with a trailing slash rejects valid URLs, though _address() strips trailing slashes on all production paths; (c) _mirror_names() doubles unauthenticated GitHub API calls per preview in an already-shared season (3 to 6, ~10 previews/hour before failing closed with lookup_failed), as already noted in Result; (d) coder's stated escalations (rights texts for user approval, Owns listing app/ vs root modules, pre-existing venv-dependent suite failures) remain for lead/user.
