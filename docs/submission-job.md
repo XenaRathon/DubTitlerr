@@ -76,6 +76,19 @@ A network may add at most three new shows a day.
 
 ## Before going live
 
-- The publisher (`tools/publish_subtitles.sh`) can replace contributed files: it does not know `origin: "contributed"`. A new contributed episode is replaced the next time your own copy of it is exported, and a correction the next time your copy is re-muxed.
-- The publisher does not read `blocklist.json`, so it can publish a removed episode again.
-- The publisher does not take the job's lock. A clash makes one of the two fail its merge or push and try again; do not schedule them at the same moment.
+- A takedown does not delete queued submissions for the same episode ([issue #487](https://github.com/XenaRathon/DubTitlerr/issues/487)), so one of them can publish it again. Keep `--publish` off until that is fixed.
+- A publisher that runs too needs an image with the checks for contributed files and `blocklist.json`, and the job's state directory: see [The publisher on the same host](#the-publisher-on-the-same-host). An older image can replace a contributed file or publish a removed episode again, without an error.
+
+## The publisher on the same host
+
+`tools/publish_subtitles.sh` writes to the same subtitle repository. Where both run, give it the job's state directory, so that the two take turns. If you run the script yourself, pass `--state-dir DIR`. With the shipped `deploy/dubtitlerr-publish.service`, add one line to `/etc/default/dubtitlerr-publish`:
+
+```sh
+SUBMISSION_STATE_DIR=/home/you/submission-state
+```
+
+- Use the job's `--state-dir`, as a full path. The directory must exist before the publisher runs.
+- Install the current unit file and run `systemctl daemon-reload`.
+- The image in `DUBTITLERR_IMAGE` must have a `publish_subtitles.sh` that knows `--state-dir`. An older one stops with `unknown argument`.
+
+The publisher waits up to 30 minutes for a running job. The job does not wait: while a publish holds the lock, a job run or `remove` exits 1. Run `remove` again afterwards.

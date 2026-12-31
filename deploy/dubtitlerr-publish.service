@@ -31,22 +31,33 @@ Environment=GITHUB_PAT=
 # file overrides it. The image carries the app at /app (Dockerfile.builder COPYs it there), so
 # no source checkout is mounted: what publishes is the release, not whatever a checkout holds.
 Environment=DUBTITLERR_IMAGE=ghcr.io/xenarathon/dubtitlerr:latest
+# Only for a host that also runs the submission job (docs/submission-job.md): set
+# SUBMISSION_STATE_DIR in that file to the job's --state-dir and the publisher takes the job's
+# lock. Unset or empty, nothing is mounted and no lock is taken.
+Environment=SUBMISSION_STATE_DIR=
 EnvironmentFile=-/etc/default/dubtitlerr-publish
 # Name the image in the journal, so a run on the default (no override in the file) is visible.
 ExecStartPre=/usr/bin/echo "publish: image ${DUBTITLERR_IMAGE}"
-ExecStart=/usr/bin/docker run --rm \
+# A shell, because systemd cannot add arguments only when a variable is set. `$$` hands a `$` to
+# the shell, so values are expanded there, quoted, and never pasted into the script text.
+# The state directory is a --mount, not a -v: docker makes an empty directory for a missing -v
+# source, and a lock taken in it would not be the job's. It stays writable: the lock file may
+# have to be created.
+ExecStart=/bin/sh -c 'exec /usr/bin/docker run --rm \
     --name dubtitlerr-publish \
     -e "MEDIA_ROOT=/media/Anime Library" \
     -e DECISIONS_DIR=/config/decisions \
     -e SUBS_REPO=/subs \
-    -e PUBLISH_APPLY=${PUBLISH_APPLY} \
+    -e "PUBLISH_APPLY=$$PUBLISH_APPLY" \
     -e GITHUB_USER \
     -e GITHUB_PAT \
     -v "/mnt/r520-media-full/Anime Library:/media/Anime Library:ro" \
     -v /home/claude/dubtitle-config:/config:ro \
     -v /home/claude/DubTitlerr-subtitles:/subs \
+    $${SUBMISSION_STATE_DIR:+--mount "type=bind,source=$$SUBMISSION_STATE_DIR,target=/state"} \
     --entrypoint /bin/sh \
-    ${DUBTITLERR_IMAGE} /app/tools/publish_subtitles.sh
+    "$$DUBTITLERR_IMAGE" /app/tools/publish_subtitles.sh \
+    $${SUBMISSION_STATE_DIR:+--state-dir /state}'
 
 [Install]
 WantedBy=multi-user.target
