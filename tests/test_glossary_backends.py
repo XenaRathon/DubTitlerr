@@ -2,6 +2,8 @@
 
 Synthetic only; a fake 127.0.0.1 server stands in for the provider."""
 
+import threading
+
 import pytest
 from fake_servers import FakeServer, chat_reply
 
@@ -184,8 +186,12 @@ def test_extra_body_is_merged_but_cannot_replace_model_or_messages(monkeypatch, 
 def test_http_failures_return_empty_text_and_only_retryable_ones_are_retried(monkeypatch, capsys, status, retried):
     srv = FakeServer(lambda r: (status, {"error": f"echo of {r['auth']} and body"}))
     monkeypatch.setenv("TEST_PROVIDER_KEY", KEY)
-    waits = []
-    monkeypatch.setattr(common.time, "sleep", waits.append)  # record the backoff instead of serving it
+    waits, real_sleep, caller = [], common.time.sleep, threading.get_ident()
+
+    def record(seconds):  # record the backoff instead of serving it; any other thread still really sleeps
+        waits.append(seconds) if threading.get_ident() == caller else real_sleep(seconds)
+
+    monkeypatch.setattr(common.time, "sleep", record)
     try:
         out = common.llm_chat("P", backend="openai", openai_url=srv.url, openai_key_env="TEST_PROVIDER_KEY", model="m")
         n = len(srv.requests)

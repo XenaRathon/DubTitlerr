@@ -25,7 +25,7 @@ Serial suite time on Python 3.10 went from 542.97s to 336.97s, a 38% cut. No tes
 
 ### What changed
 
-- `tests/conftest.py` (new): in-process test servers check for `shutdown()` every 0.01s instead of the stdlib's 0.5s. This was about 110s of the baseline.
+- `tests/conftest.py` (new): in-process test servers check for `shutdown()` every 0.01s instead of the stdlib's 0.5s. This was about 110s of the baseline. It deliberately changes the default for the whole test process and is not restored; servers run in subprocesses are unaffected.
 - `tests/test_fast_server_shutdown.py` (new): one test for that setting; it failed before `tests/conftest.py` existed.
 - `tests/test_parallel_opt_in.py`: loads the root `conftest.py` by path, because the new `tests/conftest.py` takes the bare module name (two tests failed without this).
 - `tests/test_glossary_backends.py`: records the retry backoff instead of sleeping it, and now also asserts one positive wait per retry.
@@ -38,18 +38,19 @@ No changelog fragment: tests only, nothing user-visible.
 
 Before and after used the same machine and command: `python -m pytest -p no:cacheprovider --durations=0 --durations-min=0.005`, in a Python 3.10.22 venv holding only `pytest pysubs2 jellyfish` (what CI installs), no xdist. One run each.
 
-| | Time | Result |
-|---|---|---|
+|        | Time    | Result                 |
+| ------ | ------- | ---------------------- |
 | Before | 542.97s | 9227 passed, 7 skipped |
-| After | 336.97s | 9228 passed, 7 skipped |
+| After  | 336.97s | 9228 passed, 7 skipped |
 
-- **Criterion 1 (at least a quarter faster):** 38%. Load average was about 4 before the baseline and 2.4 before the gate step after it, so part of the gain could be a quieter machine; the margin over 25% is about 70s.
+- **Criterion 1 (at least a quarter faster):** 38%. Load average was about 4 just before the baseline run and 2.4 just before the after run, so part of the gain could be a quieter machine; the margin over 25% is about 70s.
 - **Criterion 2 (nothing removed, suite passes):** the sorted list of collected test IDs differs only by the one added test (9234 before, 9235 after). The diff against the base removes no `assert`.
 - **Gate:** `procoder check --paths-from <changed files>` with the 3.10 venv first on `PATH`: exit 0, 0 blocking. `ruff check .`: all checks passed.
+- **Parallel path (xdist), Python 3.13:** the full suite with default workers: 9233 passed, 2 skipped in 81s. The parallel opt-in, server shutdown, submission and glossary backend tests also pass with `-n 0`.
 - The 3.10 runs print `PytestUnhandledThreadExceptionWarning` from `tests/test_repair_transport_retry.py:267`, before the change (once) and after it (twice).
 - **Unverified:** CI time. CI runners are slower, and this machine has `ffmpeg`, which the CI test jobs may not. The CI workflow was not run.
 
 ### Escalations
 
-- With the system Python 3.14, 6 tests fail on the base commit too (run there, same 6): four in `tests/test_export_subtitles.py` (`publish_backfill` ×3, `ffmpeg_reads_stdin`) and one deeply-nested-JSON test each in `tests/test_community_glossary.py` and `tests/test_review_webhooks.py`. The three `publish_backfill` failures are a child interpreter not finding `pysubs2`; the other causes were not checked. Because of them, `procoder check` blocks when that Python is first on `PATH`.
+- With the system Python 3.14, 6 tests fail on the base commit too (run there, same 6): four in `tests/test_export_subtitles.py` (`publish_backfill` ×3, `ffmpeg_reads_stdin`) and one deeply-nested-JSON test each in `tests/test_community_glossary.py` and `tests/test_review_webhooks.py`. The four in `test_export_subtitles.py` are a child interpreter not finding `pysubs2`; the two nested-JSON failures were not diagnosed. Because of them, `procoder check` blocks when that Python is first on `PATH`.
 - Further speed-up is available in the shell-loop suites (`merge_pass`, `gen_loop`, `sidecar_output`, about 100s together), which was not needed for this target.
