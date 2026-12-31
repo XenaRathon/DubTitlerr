@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: tools/submission_content.py, tools/submission_job.py, the glossary clean tool it reuses, their tests, docs/, changelog.d/, .procoder/todo/
 Review: full
-Route: liaison
+Route: none
 
 ## Description
 
@@ -45,3 +45,12 @@ Escalations:
 
 1. Limit on criterion 2, lead's decision: share copies have `verified` stripped and the job does not trust a sender's claim. A contributor's real name that is also an ordinary word gets through only if the published glossary already lists it as `verified`; for an unpublished show it is always dropped and reported. Alternative, not implemented: also trust the app checkout's `glossaries/`.
 2. A single ordinary word can still arrive as a `hard_fixes` key or value. The clean tool does not cover those either, so extending the rule is a separate decision for both.
+
+## Review
+
+c46f85e reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-contrib-clean/reviewer-c46f85e.json
+criteria 4/4 met
+
+c46f85e critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-contrib-clean/critic-c46f85e.json
+criteria 4/4 met
+1. [I1] `tools/submission_content.py:442` — info: Adversarial probes confirmed: (a) published _curated=True does not shield a contributor's ordinary word; (b) sender-supplied verified/_curated are refused by validate_shared(); (c) duplicate/mixed-case ordinary words and their exact_only marks are all dropped and reported; (d) NFD ordinary words are dropped against an NFC word list and allowed when NFC-verified; (e) non-list published verified protects nothing; (f) _log_notes() logs the full ordinary-words note while redacting other notes to their code only. Coder's two stated escalations (unpublished shows cannot self-protect brand-new ordinary-word names; single ordinary words in hard_fixes are outside the clean tool's rule) are accurate and noted for lead/user.
