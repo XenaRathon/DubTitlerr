@@ -304,11 +304,14 @@ def test_a_store_with_nothing_to_score_is_an_error_not_a_table_of_zeros(tmp_path
     (tmp_path / "store.json").write_text(content)
     with pytest.raises(SystemExit) as e:
         verdict_bakeoff.main(args)
-    assert e.value.code and "secret" not in str(e.value.code).lower()
+    message = str(e.value.code)
+    assert str(tmp_path / "store.json") in message, "says which file, never what is in it"
+    assert "secretline" not in message
     assert capsys.readouterr().out == ""
 
 
-def test_a_model_run_needs_a_glossary(tmp_path):
+def test_a_model_run_needs_a_glossary(tmp_path, capsys):
     args = _files(tmp_path)[:2]
     with pytest.raises(SystemExit):
         verdict_bakeoff.main([*args, "--models", "m"])
+    assert "--models needs --glossary" in capsys.readouterr().err
