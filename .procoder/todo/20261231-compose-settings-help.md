@@ -40,5 +40,5 @@ Checks:
 - A value saved in Settings overrides the compose line: `review_settings_write.py`, `export_assignments` exports stored values over the container environment.
 - Settings tests with the compose and retired-admin tests: 291 passed.
 - Full suite, `python -m pytest -n auto`: 9529 passed, 2 skipped.
-- documentation-writer and humanize passes on the added lines.
+- documentation-writer and humanize passes: re-read the added lines after the first commit and reworded two `compose.yaml` comments. The 9529-test run came before that comment-only edit; the parsed comparison, the uncomment check and the settings tests were repeated after it.
 - `procoder check --paths-from` on the four changed files: 4 clean, 0 unformatted, 0 blocking (4 info hygiene findings, none on changed lines).

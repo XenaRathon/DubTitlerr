@@ -25,9 +25,9 @@
 
 services:
   dubtitlerr:
-    # Beta status: pin a release tag (DUBTITLERR_TAG=vX.Y.Z in .env, with a tag
-    # from the GitHub Releases page)
-    # instead of :latest if you want reproducible version stamps.
+    # Beta status: for reproducible version stamps, pin a release tag instead of
+    # :latest. Set DUBTITLERR_TAG=vX.Y.Z in .env, using a tag from the GitHub
+    # Releases page.
     image: ghcr.io/xenarathon/dubtitlerr:${DUBTITLERR_TAG:-latest}
     # Only used by `docker compose up --build` / `docker compose build`;
     # ignored when you pull the published image above.
@@ -75,7 +75,7 @@ services:
       # KEEP_LANGS: eng,en,und, # mux mode: languages kept. Add dut,nld,nl to keep Dutch tracks (0.3.0 kept them)
       # MUX_BACKUP_DAYS: "14" # mux mode: days to keep each original; "0" deletes it once the mux is verified
       # MUX_BACKUP_MIN_FREE_PCT: "10" # mux mode: free-space floor in percent; "0" turns the floor off
-      # DUB_FANSUB_LOOK: "1" # "0": when the fansub font is used, keep the default bold, italic and size. Settings only shows this one
+      # DUB_FANSUB_LOOK: "1" # "0": when the fansub font is used, keep the default bold, italic and size. Settings shows it but cannot change it, so set it here
 
       # --- stage switches (both on by default). A value saved in Settings wins over the line here. ---
       # VERIFY: "1" # "0": skip the per-show glossary check; unchecked names stay pending (arc tagging has its own switch)
