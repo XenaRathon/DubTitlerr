@@ -1,0 +1,446 @@
+"""What the submission job does to a repository tree (tools/submission_content.py, #223, #224): strangers' bytes
+become files in the shared subtitle and glossary repositories, or a refusal. Invented shows and dialogue."""
+
+import json
+import lzma
+import shutil
+from pathlib import Path
+
+import pytest
+
+import contribution_checks as cc
+import glossary
+import review_record as rr
+from tools import export_subtitles
+from tools import submission_content as sc
+
+SHOW, SEASON, TITLE = "Maple Harbor Chronicles", "Season 01", "Maple Harbor Chronicles - S01E01"
+KEY = f"{SHOW}/{SEASON}/{TITLE}"
+CARDS = [(1000 + 8000 * n, 3000 + 8000 * n, f"The ferry leaves from pier {n}.") for n in range(7)]
+CARDS.append((56000, 58000, "Bring the lantern."))
+
+
+def lines(cards=CARDS):
+    return [{"start_ms": a, "end_ms": b, "text": t} for a, b, t in cards]
+
+
+def changed(cards, **texts):
+    """`cards` with the text of line `l<index>` replaced."""
+    out = list(cards)
+    for name, text in texts.items():
+        index = int(name[1:])
+        out[index] = (out[index][0], out[index][1], text)
+    return out
+
+
+def payload(cards=CARDS, **over):
+    base = {"episode_key": KEY, "rights_confirmed": True, "duration_seconds": 60.0, "base_sha256": None, "lines": lines(cards)}
+    base.update(over)
+    return base
+
+
+def body(kind, content, **over):
+    envelope = {"schema": 1, "kind": kind, "app_version": "0.6.0", "rights_text_version": 1, "payload": content}
+    envelope.update(over)
+    return json.dumps(envelope).encode("utf-8")
+
+
+def tree(root: Path) -> dict:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def entries(root: Path, show=SHOW) -> list:
+    return json.loads((root / "manifest" / f"{show}.json").read_text(encoding="utf-8"))
+
+
+def refused(call, *args) -> set:
+    with pytest.raises(sc.Refused) as exc:
+        call(*args)
+    assert exc.value.reasons
+    return {reason.split(":")[0] for reason in exc.value.reasons}
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "subs"
+    root.mkdir()
+    return root
+
+
+def publish(repo, cards=CARDS, **over):
+    base = entries(repo)[0]["sha256"] if (repo / "manifest" / f"{SHOW}.json").exists() else None
+    return sc.apply_lines(repo, payload(cards, base_sha256=base, **over))
+
+
+def published_state(repo):
+    """What the next run reads back, as contribution_checks wants it."""
+    entry = entries(repo)[0]
+    base = repo / "subtitles" / SHOW / SEASON
+    files = {"ass": None, "srt": None}
+    if entry["files"]["srt"]:
+        files["srt"] = (base / f"{TITLE}.srt").read_bytes()
+    if entry["files"]["ass"]:
+        files["ass"] = lzma.decompress((base / f"{TITLE}.ass.xz").read_bytes())
+    return {"entry": entry, "record": (base / f"{TITLE}.review.json").read_bytes(), "files": files}
+
+
+# --- the envelope -------------------------------------------------------------------------
+
+
+def test_parse_returns_kind_and_payload():
+    assert sc.parse(body("lines", payload())) == ("lines", payload())
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        b"\xff\xfe",
+        b"[1]",
+        b'{"schema":1,"schema":1}',
+        b'{"schema": NaN}',
+        b'{"a":' * 100000 + b"1" + b"}" * 100000,
+        b'{"schema": ' + b"9" * 10000 + b"}",
+        body("lines", payload(), schema=2),
+        body("lines", payload(), schema=True),
+        body("lines", payload(), extra=1),
+        body("lines", "not an object"),
+        body(["lines"], payload()),
+    ],
+)
+def test_malformed_envelope_is_refused(data):
+    refused(sc.parse, data)
+
+
+def test_review_kind_is_refused_until_it_has_checks():
+    assert refused(sc.parse, body("review", {})) == {"unsupported_kind"}
+
+
+def test_oversize_body_is_refused():
+    assert refused(sc.parse, b"{" + b" " * sc.MAX_BODY_BYTES + b"}") == {"too_large"}
+
+
+# --- lines ---------------------------------------------------------------------------------
+
+
+def test_accepted_new_episode_is_written_with_record_and_manifest(repo):
+    change = publish(repo)
+    assert change.new_show
+    entry = entries(repo)[0]
+    assert (entry["show"], entry["season"], entry["episode_title"]) == (SHOW, SEASON, TITLE)
+    assert entry["origin"] == "contributed" and entry["status"] == "unreviewed" and entry["source"] is None
+    assert entry["files"]["srt"]["path"] == f"subtitles/{KEY}.srt"
+    assert "Bring the lantern." in (repo / entry["files"]["srt"]["path"]).read_text()
+    assert entry["review"]["path"] == f"subtitles/{KEY}.review.json"
+
+
+def test_what_was_written_verifies_as_published(repo):
+    """The publisher's manifest format and the checks agree: the same lines again are `unchanged`."""
+    publish(repo)
+    state = published_state(repo)
+    verdict = cc.check_contribution(payload(base_sha256=state["entry"]["sha256"]), state)
+    assert [r.code for r in verdict.reasons] == ["unchanged"]
+
+
+def test_refused_by_a_check_writes_nothing(repo):
+    assert "markup" in refused(sc.apply_lines, repo, payload(changed(CARDS, l0="<b>loud</b>")))
+    assert tree(repo) == {}
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "../evil/Season 01/x",
+        "show/../x",
+        "/etc/passwd/x",
+        "show/Season 01/..",
+        "show\\Season 01\\x",
+        ".git/hooks/post-checkout",
+        "git~1/Season 01/x",
+        "show/GIT~1/x",
+        "show/.git/x",
+        "show/Season 01/.hidden",
+        f"show/Season 01/{'é' * 150}",
+        f"{'a' * 250}/Season 01/x",
+        "show/Season 01",
+        "show/Season 01/x\x00",
+        "show/Season 01/x\ud800",
+        None,
+        7,
+    ],
+)
+def test_hostile_episode_key_is_refused_and_writes_nothing(repo, key):
+    assert "bad_episode_key" in refused(sc.apply_lines, repo, payload(episode_key=key))
+    assert tree(repo) == {}
+    assert sorted(p.name for p in repo.parent.iterdir()) == ["subs"]
+
+
+def test_a_symlinked_show_directory_is_not_written_through(repo, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repo / "subtitles").mkdir()
+    (repo / "subtitles" / SHOW).symlink_to(outside)
+    with pytest.raises((sc.Refused, sc.RepoError)):
+        sc.apply_lines(repo, payload())
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "key",
+    [f"{SHOW.upper()}/{SEASON}/{TITLE}", f"{SHOW}/season 01/{TITLE}", f"{SHOW}/{SEASON}/{TITLE.lower()}"],
+)
+def test_a_name_that_differs_only_in_case_is_refused(repo, key):
+    publish(repo)
+    before = tree(repo)
+    assert refused(sc.apply_lines, repo, payload(episode_key=key)) == {"name_mismatch"}
+    assert tree(repo) == before
+
+
+def test_files_without_a_manifest_entry_are_not_overwritten(repo):
+    path = repo / "subtitles" / f"{KEY}.srt"
+    path.parent.mkdir(parents=True)
+    path.write_text("someone's work")
+    assert refused(sc.apply_lines, repo, payload()) == {"unlisted_files"}
+    assert path.read_text() == "someone's work"
+
+
+@pytest.mark.parametrize("content", ["not json", "{}", '[{"no": "title"}]'])
+def test_a_damaged_manifest_stops_instead_of_reading_as_empty(repo, content):
+    (repo / "manifest").mkdir()
+    (repo / "manifest" / f"{SHOW}.json").write_text(content)
+    with pytest.raises(sc.RepoError):
+        sc.apply_lines(repo, payload())
+    assert tree(repo) == {f"manifest/{SHOW}.json": content.encode()}
+
+
+def test_a_blocklisted_episode_is_refused(repo):
+    (repo / "blocklist.json").write_text(json.dumps([KEY.upper()]))
+    assert refused(sc.apply_lines, repo, payload()) == {"removed"}
+
+
+def test_a_damaged_blocklist_stops(repo):
+    (repo / "blocklist.json").write_text("{")
+    with pytest.raises(sc.RepoError):
+        sc.apply_lines(repo, payload())
+
+
+# --- the more-corrected rule ------------------------------------------------------------------
+
+
+def test_a_correction_replaces_an_uncorrected_file_and_is_counted(repo):
+    publish(repo)
+    change = publish(repo, changed(CARDS, l1="The ferry leaves from the north pier."))
+    assert not change.new_show
+    assert "north pier" in (repo / "subtitles" / f"{KEY}.srt").read_text()
+    assert len(entries(repo)[0]["corrections"]["lines"]) == 1
+    assert len(entries(repo)) == 1
+
+
+def test_as_many_corrected_lines_keeps_the_published_file(repo):
+    """Undoing one earlier correction while making another is a tie, not a gain."""
+    publish(repo)
+    two = changed(CARDS, l1="Corrected one.", l2="Corrected two.")
+    publish(repo, two)
+    before = tree(repo)
+    swapped = changed(two, l1=CARDS[1][2], l3="Corrected three.")
+    with pytest.raises(sc.Refused) as exc:
+        publish(repo, swapped)
+    assert [r.split(":")[0] for r in exc.value.reasons] == ["not_more_corrected"]
+    assert tree(repo) == before
+
+
+def test_more_corrected_lines_wins_and_earlier_ones_still_count(repo):
+    publish(repo)
+    publish(repo, changed(CARDS, l1="Corrected one."))
+    publish(repo, changed(CARDS, l1="Corrected one.", l2="Corrected two."))
+    assert len(entries(repo)[0]["corrections"]["lines"]) == 2
+
+
+def test_checked_lines_count_toward_the_published_file(repo):
+    publish(repo)
+    entry = entries(repo)[0]
+    path = repo / entry["review"]["path"]
+    record = rr.load_record(path.read_bytes())
+    record = rr.set_checked(record, [line["id"] for line in record["lines"][:2]])
+    data, pointer = export_subtitles._record_file(KEY, record)
+    path.write_bytes(data)
+    entry.update(review=pointer, status="partially_reviewed")
+    export_subtitles.write_manifest(str(repo / "manifest" / f"{SHOW}.json"), [entry])
+    # One new correction: 2 checked + 1 corrected beats 2 checked.
+    publish(repo, changed(CARDS, l4="Corrected."))
+    assert entries(repo)[0]["status"] == "partially_reviewed"
+
+
+def test_a_correction_keeps_the_entry_source(repo):
+    publish(repo)
+    entry = dict(entries(repo)[0], source="123:456.0")
+    export_subtitles.write_manifest(str(repo / "manifest" / f"{SHOW}.json"), [entry])
+    publish(repo, changed(CARDS, l1="Corrected."))
+    assert entries(repo)[0]["source"] == "123:456.0"
+
+
+def test_a_correction_to_a_merged_ass_keeps_its_signs(repo):
+    publish(repo)
+    head = (
+        "[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\n"
+        "Style: Dubtitles,Arial,48\nStyle: Sign,Arial,48\n\n[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 1,0:00:00.50,0:00:59.00,Sign,,0,0,0,,HARBOR OFFICE\n"
+    )
+    rows = [f"Dialogue: 0,0:00:{a / 1000:05.2f},0:00:{b / 1000:05.2f},Dubtitles,,0,0,0,,{t}" for a, b, t in CARDS]
+    ass = (head + "\n".join(rows) + "\n").encode()
+    base = repo / "subtitles" / SHOW / SEASON
+    (base / f"{TITLE}.ass.xz").write_bytes(export_subtitles.compress_ass(ass))
+    srt = (base / f"{TITLE}.srt").read_bytes()
+    record = rr.new_record(
+        KEY,
+        export_subtitles._subtitle_hashes(ass, srt),
+        [dict(zip(("start_ms", "end_ms", "text"), c, strict=True)) for c in CARDS],
+    )
+    data, pointer = export_subtitles._record_file(KEY, record)
+    (base / f"{TITLE}.review.json").write_bytes(data)
+    entry = entries(repo)[0]
+    entry.update(review=pointer, sha256=export_subtitles.content_hash(ass.decode(), srt.decode()))
+    entry["files"]["ass"] = {
+        "path": f"subtitles/{KEY}.ass.xz",
+        "sha256": export_subtitles._sha256_bytes(export_subtitles.compress_ass(ass)),
+        "uncompressed_sha256": export_subtitles._sha256_bytes(ass),
+    }
+    export_subtitles.write_manifest(str(repo / "manifest" / f"{SHOW}.json"), [entry])
+
+    publish(repo, changed(CARDS, l1="Corrected."))
+    written = published_state(repo)["files"]["ass"].decode()
+    assert "HARBOR OFFICE" in written and "Corrected." in written
+
+
+# --- glossaries ------------------------------------------------------------------------------
+
+SHOW_FILE = "Maple Harbor (2024) {tvdb-1}.json"
+
+
+def word_list(monkeypatch, path):
+    """Point the ordinary-word rule at `path` for one test."""
+    monkeypatch.setattr(glossary, "WORDLIST_PATH", str(path))
+    monkeypatch.setattr(glossary, "_ORDINARY", None)
+    monkeypatch.setattr(glossary, "_ORDINARY_STATUS", None)
+
+
+@pytest.fixture
+def glossaries(tmp_path, monkeypatch):
+    words = tmp_path / "words"
+    words.write_text("lantern\n")
+    word_list(monkeypatch, words)
+    root = tmp_path / "gloss"
+    (root / "scripts").mkdir(parents=True)
+    for name in ("check_glossaries.py", "build_index.py"):
+        shutil.copy(Path(__file__).parent / "fixtures" / "glossary_repo" / name, root / "scripts" / name)
+    (root / "index.json").write_text("stale")
+    (root / SHOW_FILE).write_text(json.dumps({"show": "Maple Harbor", "names": ["Vell"], "_curated": True}, indent=2) + "\n")
+    return root
+
+
+def glossary_payload(names, filename=SHOW_FILE, **extra):
+    return {"rights_confirmed": True, "show_file": filename, "glossary": {"show": "Maple Harbor", "names": names, **extra}}
+
+
+def test_glossary_names_are_added_and_ordinary_words_dropped_from_the_new_ones(glossaries):
+    change = sc.apply_glossary(glossaries, glossary_payload(["Quorra", "lantern"]))
+    doc = json.loads((glossaries / SHOW_FILE).read_text())
+    assert doc["names"] == ["Vell", "Quorra"] and doc["_curated"] is True
+    assert "lantern" in " ".join(change.notes)
+    assert (glossaries / "index.json").read_text() == "indexed\n"
+
+
+def test_a_new_show_glossary_is_created(glossaries):
+    name = "Tin Orchard (2025) {tvdb-2}.json"
+    change = sc.apply_glossary(glossaries, glossary_payload(["Quorra"], filename=name))
+    assert change.new_show and json.loads((glossaries / name).read_text())["names"] == ["Quorra"]
+
+
+def test_glossary_with_nothing_new_is_refused(glossaries):
+    before = tree(glossaries)
+    assert refused(sc.apply_glossary, glossaries, glossary_payload(["vell", "lantern"])) == {
+        "nothing_new",
+        "ordinary words not added",
+    }
+    assert tree(glossaries) == before
+
+
+@pytest.mark.parametrize(
+    "filename",
+    ["../x.json", "a/b.json", ".x.json", "-x.json", "index.json", "x.txt", "é" * 150 + ".json", "x\n.json", "x\ud800.json", 3],
+)
+def test_hostile_glossary_filename_is_refused(glossaries, filename):
+    before = tree(glossaries)
+    assert refused(sc.apply_glossary, glossaries, glossary_payload(["Quorra"], filename=filename)) == {"bad_filename"}
+    assert tree(glossaries) == before
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        glossary_payload(["Quorra"], verified=["lantern"]),
+        glossary_payload(["Quorra"], wiki="http://127.0.0.1/api.php"),
+        glossary_payload(["x" * 70000]),
+        {"rights_confirmed": False, "show_file": SHOW_FILE, "glossary": {"names": ["Quorra"]}},
+        {"rights_confirmed": True, "show_file": SHOW_FILE, "glossary": []},
+        {"rights_confirmed": True, "show_file": SHOW_FILE},
+    ],
+)
+def test_invalid_glossary_is_refused(glossaries, content):
+    before = tree(glossaries)
+    refused(sc.apply_glossary, glossaries, content)
+    assert tree(glossaries) == before
+
+
+def test_glossary_the_repository_check_rejects_is_refused(glossaries):
+    refused_names = glossary_payload(["REPOREJECT"])
+    assert refused(sc.apply_glossary, glossaries, refused_names) == {"glossary_check"}
+
+
+def test_a_repository_that_already_fails_its_check_stops(glossaries):
+    (glossaries / "Bad.json").write_text("REPOREJECT")
+    with pytest.raises(sc.RepoError):
+        sc.apply_glossary(glossaries, glossary_payload(["Quorra"]))
+
+
+def test_repository_scripts_never_see_the_job_secrets(glossaries, monkeypatch):
+    monkeypatch.setenv("SUBMIT_GITHUB_TOKEN", "made-up")
+    (glossaries / "scripts" / "build_index.py").write_text(
+        "import os, pathlib\n"
+        "assert not any(n.startswith(('SUBMIT_', 'DISCORD_')) for n in os.environ)\n"
+        "pathlib.Path(__file__).parents[1].joinpath('index.json').write_text('indexed\\n')\n"
+    )
+    sc.apply_glossary(glossaries, glossary_payload(["Quorra"]))
+
+
+def test_without_the_word_list_no_glossary_is_merged(glossaries, monkeypatch, tmp_path):
+    word_list(monkeypatch, tmp_path / "absent")
+    before = tree(glossaries)
+    with pytest.raises(sc.RepoError):
+        sc.apply_glossary(glossaries, glossary_payload(["Quorra"]))
+    assert tree(glossaries) == before
+
+
+# --- takedown ----------------------------------------------------------------------------------
+
+
+def test_takedown_removes_files_record_entry_and_blocks_the_episode(repo):
+    publish(repo)
+    change = sc.apply_takedown(repo, KEY)
+    assert change.changed
+    assert sorted(tree(repo)) == ["blocklist.json", f"manifest/{SHOW}.json"]
+    assert entries(repo) == []
+    assert refused(sc.apply_lines, repo, payload()) == {"removed"}
+
+
+def test_takedown_again_changes_nothing(repo):
+    publish(repo)
+    sc.apply_takedown(repo, KEY)
+    before = tree(repo)
+    assert not sc.apply_takedown(repo, KEY).changed
+    assert tree(repo) == before
+
+
+def test_takedown_of_a_hostile_key_is_refused(repo):
+    assert refused(sc.apply_takedown, repo, "../x/y") == {"bad_episode_key"}
