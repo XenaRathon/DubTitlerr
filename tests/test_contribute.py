@@ -497,3 +497,14 @@ def test_the_routes_answer(monkeypatch, fake, stem):
     status, answer = handler[("POST", "/api/contribute/send")]({"token": shown["token"], "confirmed": True, "body": "x"})
     assert answer["state"] == "sent"
     assert fake.posts[0][2] == shown["body"].encode("utf-8")
+
+
+@pytest.mark.parametrize("name", ["settings.json", "secrets.json"])
+def test_secrets_that_cannot_be_read_refuse_instead_of_passing(fake, stem, config, name):
+    (config / name).write_text("{ damaged")
+    (config / name).chmod(0o600)
+
+    answer = preview(stem)
+
+    assert answer["state"] == "refused", answer
+    assert fake.posts == [] and fake.gets == []

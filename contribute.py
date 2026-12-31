@@ -1,9 +1,10 @@
 """The Contribute action (#223): show exactly what would be sent, then send that to the intake.
 
 A preview builds the request body once and keeps its bytes here; a send names the preview and posts those bytes, so
-the browser cannot change them. Before it is shown, a submission is checked the way the receiving job checks it
+the browser cannot change them. Before it is shown, an episode is checked the way the receiving job checks it
 (`tools/submission_content.py`), against what the shared repository holds now. Nothing is sent without an intake
-address (`CONTRIBUTE_URL`, no default) and a confirmation, and nothing is retried.
+address (`CONTRIBUTE_URL`, no default) and a confirmation, and nothing is retried. A glossary is checked against the
+shared format only, not against the published glossary, so the job may still answer that it adds nothing.
 
 Building a preview reads the public shared subtitle repository on GitHub, which tells GitHub which show is looked at.
 """
@@ -130,6 +131,10 @@ def _strings(value):
 def _own_values() -> set:
     """This install's secrets and folder names."""
     state = settings_store.load()
+    if state.error or state.secrets_error:
+        raise submission_content.Refused(
+            "settings_unreadable: this install's settings or secrets cannot be read, so private data cannot be ruled out"
+        )
     values = {*state.secret_values.values(), *state.conn_keys.values()}
     values |= {value for name, value in os.environ.items() if _SECRET_NAME.search(name)}
     out = {value for value in values if len(value) >= 8}

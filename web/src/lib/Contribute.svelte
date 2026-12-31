@@ -96,7 +96,9 @@
     <div class="panel-title"><h2 id="contribute-title">{label}</h2></div>
     {#if busy === 'preview'}
       <p role="status"><LoaderCircle size={16} class="spin" /> Preparing what would be sent…</p>
-      <p>This reads the public shared repository on GitHub. Nothing is sent to the intake.</p>
+      {#if target.kind === 'lines'}
+        <p>This reads the public shared repository on GitHub. Nothing is sent to the intake.</p>
+      {/if}
     {:else if answer?.state === 'sent'}
       <p class="notice success" role="status">Sent. It is checked before anything is published.</p>
       <p>
