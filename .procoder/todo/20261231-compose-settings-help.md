@@ -41,4 +41,4 @@ Checks:
 - Settings tests with the compose and retired-admin tests: 291 passed.
 - Full suite, `python -m pytest -n auto`: 9529 passed, 2 skipped.
 - documentation-writer and humanize passes: re-read the added lines after the first commit and reworded two `compose.yaml` comments. The 9529-test run came before that comment-only edit; the parsed comparison, the uncomment check and the settings tests were repeated after it.
-- `procoder check --paths-from` on the four changed files: 4 clean, 0 unformatted, 0 blocking (4 info hygiene findings, none on changed lines).
+- `procoder check --paths-from` on the four changed files: 4 clean, 0 unformatted, 0 blocking (info findings only: four in files or lines this task did not change, plus two commit subjects over 72 characters).
