@@ -2,6 +2,7 @@
 leaves without an intake address and a confirmation. One local server stands in for GitHub and for the intake; invented
 shows and dialogue."""
 
+import hashlib
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,6 +28,10 @@ INTAKE = "https://intake.test"
 ITEM = "a" * 48
 SUBS = "/repos/XenaRathon/DubTitlerr-subtitles"
 GLOSS = "/repos/XenaRathon/DubTitlerr-glossaries"
+
+
+def tree_sha(folder):
+    return MANIFEST_SHA if folder == "manifest" else hashlib.sha1(folder.encode()).hexdigest()
 
 
 class Fake:
@@ -78,16 +83,24 @@ class Fake:
     def read(self, path):
         if path == f"{SUBS}/git/ref/heads/master":
             return 200, json.dumps({"object": {"sha": SHA}}).encode()
-        if path == f"{SUBS}/git/trees/{SHA}":
-            names = {p.split("/")[0] for p in self.published} | {"README.md"}
-            rows = [{"path": n, "type": "tree", "sha": MANIFEST_SHA if n == "manifest" else "e" * 40} for n in sorted(names)]
-            return 200, json.dumps({"tree": rows, "truncated": False}).encode()
-        if path == f"{SUBS}/git/trees/{MANIFEST_SHA}":
-            rows = [{"path": p[9:], "type": "blob", "sha": "f" * 40} for p in self.published if p.startswith("manifest/")]
-            return 200, json.dumps({"tree": rows, "truncated": False}).encode()
+        if path.startswith(f"{SUBS}/git/trees/"):
+            return self.tree(path.rsplit("/", 1)[1])
         raw = f"/XenaRathon/DubTitlerr-subtitles/{SHA}/"
         if path.startswith(raw) and path[len(raw) :] in self.published:
             return 200, self.published[path[len(raw) :]]
+        return 404, b"not found"
+
+    def tree(self, sha):
+        """One directory of the published files; the branch's commit names the root."""
+        paths = [*self.published, "README.md"]
+        folders = {"/".join(p.split("/")[:n]) for p in paths for n in range(1, p.count("/") + 1)}
+        for folder in ["", *folders]:
+            if sha != (tree_sha(folder) if folder else SHA):
+                continue
+            prefix = f"{folder}/" if folder else ""
+            names = sorted({p[len(prefix) :].split("/")[0] for p in paths if p.startswith(prefix)})
+            rows = [{"path": n, "type": "tree", "sha": tree_sha(prefix + n)} for n in names]
+            return 200, json.dumps({"tree": rows, "truncated": False}).encode()
         return 404, b"not found"
 
     def close(self):
@@ -508,3 +521,110 @@ def test_secrets_that_cannot_be_read_refuse_instead_of_passing(fake, stem, confi
 
     assert answer["state"] == "refused", answer
     assert fake.posts == [] and fake.gets == []
+
+
+# --- review findings ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name,value,text",
+    [
+        ("GITHUB_PAT", "opaque-value-0123456789", "opaque-value-0123456789"),
+        ("my_api_key", "lowercase-value-0123456789", "lowercase-value-0123456789"),
+        ("MEDIA_ROOT", "/custom-media-library", "/custom-media-library/Show/ep1.mkv"),
+        ("MUX_ROOTS", "/a-library:/b-library", "/b-library/Show"),
+        ("CONFIG_ROOT", "/pool/dubtitlerr-config", "/pool/dubtitlerr-config/x"),
+        ("REQUESTS_DIR", "/pool/requests", "/pool/requests/1.json"),
+        ("WIKI_CACHE_DIR", "/pool/wiki", "/pool/wiki/a"),
+        ("REMOTE_PATH_MAPPINGS", "/nas-tv=/pool/tv", "/nas-tv/Show"),
+    ],
+)
+def test_every_registered_secret_and_folder_of_this_install_is_private(monkeypatch, name, value, text):
+    monkeypatch.setenv(name, value)
+
+    assert contribute._private({"text": f"see {text} there"})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "::1",
+        "http://[::1]:8090",
+        "fd00:1234:5678::1",
+        "fe80::1ff:fe23:4567:890a",
+        "2001:db8::1",
+        "file:///opt",
+        "ssh://admin@mybox",
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+        "-----BEGIN RSA PRIVATE KEY-----",
+        "AKIAIOSFODNN7EXAMPLE",
+        "/etc/passwd",
+        "/usr/local/bin/foo",
+        "mybox.tail12345.ts.net",
+    ],
+)
+def test_more_private_shapes_are_refused(text):
+    assert contribute._private({"text": f"at {text} now"})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It is 00:12:34 now.",
+        "Ratio 3:2:1!",
+        "Wait :: what?",
+        "Std::add it",
+        "Time: ten",
+        "and/or etc.",
+        "https://x.fandom.com/usr/a",
+    ],
+)
+def test_ordinary_dialogue_is_not_taken_for_private(text):
+    assert contribute._private({"text": text}) == []
+
+
+@pytest.mark.parametrize("address,path", [("", "/evil"), ("", "/"), ("/sub", "/other"), ("/sub", "")])
+def test_the_link_must_be_the_intakes_exact_page(address, path):
+    reply = json.dumps({"id": ITEM, "status_url": f"{INTAKE}{path}/v1/submissions/{ITEM}"}).encode()
+
+    assert contribute._receipt(reply, INTAKE + address) is None
+
+
+@pytest.mark.parametrize(
+    "published,code",
+    [
+        (f"subtitles/{SHOW.lower()}/{SEASON}/{TITLE}.srt", "name_mismatch"),
+        (f"subtitles/{SHOW}/{SEASON.lower()}/other.srt", "name_mismatch"),
+        (f"subtitles/{SHOW}/{SEASON}/{TITLE}.srt", "unlisted_files"),
+    ],
+)
+def test_files_without_a_manifest_are_refused_as_the_job_would(fake, stem, published, code):
+    fake.published = {published: b"x"}
+
+    assert code in reasons(preview(stem))
+
+
+def test_an_entry_under_another_case_is_a_name_mismatch(tmp_path, fake, stem):
+    fake.published = published_repo(tmp_path, TEXTS)
+    name = f"manifest/{SHOW}.json"
+    fake.published = {path.replace(TITLE, TITLE.lower()): data for path, data in fake.published.items()}
+    fake.published[name] = fake.published[name].replace(TITLE.encode(), TITLE.lower().encode())
+
+    assert "name_mismatch" in reasons(preview(stem))
+
+
+def test_expired_previews_are_dropped_before_a_live_one(monkeypatch, fake, stem):
+    live = preview(stem)["token"]
+    for number in range(contribute.MAX_PENDING - 1):
+        contribute._PENDING[f"old{number}"] = {"made": -contribute.PREVIEW_SECONDS * 10}
+
+    preview(stem)
+
+    assert live in contribute._PENDING and len(contribute._PENDING) == 2
+
+
+def test_the_link_is_not_written_through_a_symlink(tmp_path, fake, stem, config):
+    (config / contribute.SENT_FILE).symlink_to(tmp_path / "elsewhere")
+
+    assert contribute.send(preview(stem)["token"], True)["state"] == "sent"
+    assert not (tmp_path / "elsewhere").exists()

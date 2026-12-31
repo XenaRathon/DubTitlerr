@@ -12,6 +12,7 @@ Building a preview reads the public shared subtitle repository on GitHub, which 
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -59,16 +60,19 @@ EXPORT_OPTIONS: dict = {}  # tests stand in for ffmpeg and ffprobe here
 
 _COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 _ITEM = re.compile(r"[0-9a-f]{48}\Z")
-_SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD")
-_ROOT_NAMES = ("MERGE_ROOTS", "ANIME_ROOT", "OUTPUT_ROOT", "CONFIG_DIR", "DECISIONS_DIR", "GLOSSARY_DIR")
+_SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|(?:^|_)PAT(?:_|$)", re.IGNORECASE)
+_FOLDER_NAME = re.compile(r"(?:DIR|ROOTS?|_PATH|_FILE|_REPO|_PREFIX|_FLAG|MAPPINGS)$")
+_IPV6 = re.compile(r"(?<![\w:.])[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*")
 # What must never leave this computer. The job's own checks refuse links and more in dialogue; a glossary may hold a
 # wiki address, so links as such are not listed here.
 _PRIVATE = (
     ("local_path", contribution_checks._LOCAL_PATH),
-    ("local_path", re.compile(r"(?<![\w.:/])/(?:data|config|app|opt|srv|share|volume\d+)/")),
+    ("local_path", re.compile(r"(?<![\w.:/])/(?:data|config|app|opt|srv|share|etc|usr|volume\d+)/")),
+    ("local_path", re.compile(r"\b(?:file|ssh|sftp|smb|nfs)://", re.IGNORECASE)),
+    ("key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY|(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}")),
     ("email_address", re.compile(r"[\w.+-]@[\w-]+\.[A-Za-z]{2}")),
     ("network_address", re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")),
-    ("network_address", re.compile(r"\blocalhost\b|[\w-]\.(?:local|lan|internal|home\.arpa)\b", re.IGNORECASE)),
+    ("network_address", re.compile(r"\blocalhost\b|[\w-]\.(?:local|lan|internal|home\.arpa|ts\.net)\b", re.IGNORECASE)),
     (
         "key",
         re.compile(r"(?<![A-Za-z0-9])(?:(?:sk|pk|ghp|gho|ghs|github_pat|xox[abp]|hf)[-_][A-Za-z0-9_-]{16,}|AIza[\w-]{30,})"),
@@ -129,18 +133,38 @@ def _strings(value):
 
 
 def _own_values() -> set:
-    """This install's secrets and folder names."""
+    """This install's secrets and folder names, as the settings registry and the environment know them."""
     state = settings_store.load()
     if state.error or state.secrets_error:
         raise submission_content.Refused(
             "settings_unreadable: this install's settings or secrets cannot be read, so private data cannot be ruled out"
         )
+    registry = settings_registry.REGISTRY
     values = {*state.secret_values.values(), *state.conn_keys.values()}
-    values |= {value for name, value in os.environ.items() if _SECRET_NAME.search(name)}
+    values |= {
+        value for name, value in os.environ.items() if _SECRET_NAME.search(name) or registry.get(name, {}).get("type") == "secret"
+    }
     out = {value for value in values if len(value) >= 8}
-    for name in _ROOT_NAMES:
-        out |= {part.rstrip("/") for part in os.environ.get(name, "").split(":") if len(part.rstrip("/")) > 3}
+    for name, entry in registry.items():
+        folder = entry["type"] == "path_list" or _FOLDER_NAME.search(name) or str(entry["default"]).startswith("/")
+        if folder:
+            parts = (part.rstrip("/") for part in re.split(r"[:=,;]", os.environ.get(name, "")))
+            out |= {part for part in parts if len(part) > 3 and "/" in part}
     return out
+
+
+def _has_ipv6(text: str) -> bool:
+    for found in _IPV6.finditer(text):
+        address = found.group().rstrip(".")
+        if address.endswith(":") and not address.endswith("::"):
+            address = address[:-1]
+        if address.strip(":"):  # a bare "::" is punctuation
+            try:
+                ipaddress.IPv6Address(address)
+            except ValueError:
+                continue
+            return True
+    return False
 
 
 def _private(payload: dict) -> list:
@@ -149,6 +173,8 @@ def _private(payload: dict) -> list:
     found = set()
     for text in _strings(payload):
         found |= {code for code, pattern in _PRIVATE if pattern.search(text)}
+        if _has_ipv6(text):
+            found.add("network_address")
         if any(value in text for value in own):
             found.add("own_secret_or_folder")
     return [f"{code}: something in it looks private, so nothing can be sent until it is removed" for code in sorted(found)]
@@ -196,6 +222,8 @@ def _prepare(kind: str, rights: str, rights_version: int, payload: dict, files: 
         return _refused("too_large: the submission is over 1 MiB")
     token = secrets.token_urlsafe(24)
     with _PENDING_LOCK:
+        for old in [key for key, item in _PENDING.items() if time.monotonic() - item["made"] > PREVIEW_SECONDS]:
+            del _PENDING[old]
         while len(_PENDING) >= MAX_PENDING:
             del _PENDING[next(iter(_PENDING))]
         _PENDING[token] = {
@@ -277,6 +305,23 @@ def _listing(sha: str) -> dict:
     return names
 
 
+def _mirror_names(root: Path, top: dict, show: str, season: str) -> None:
+    """Empty stand-ins for what `subtitles/` holds around this episode: the job refuses a new key by those names."""
+    if "subtitles" not in top:
+        return
+    shows = _listing(top["subtitles"])
+    for name in shows:
+        submission_content._path(root, "subtitles", name).mkdir(parents=True, exist_ok=True)
+    if show not in shows:
+        return
+    seasons = _listing(shows[show])
+    for name in seasons:
+        submission_content._path(root, "subtitles", show, name).mkdir(exist_ok=True)
+    if season in seasons:
+        for name in _listing(seasons[season]):
+            submission_content._path(root, "subtitles", show, season, name).touch()
+
+
 def _fetch_published(root: Path, key: str) -> str | None:
     """Copy into `root` what the job would look at for this episode. The published version's hash, or None only when
     the repository was read and holds nothing under this key."""
@@ -300,6 +345,7 @@ def _fetch_published(root: Path, key: str) -> str | None:
         copy(submission_content.BLOCKLIST)
     manifests = _listing(top["manifest"]) if "manifest" in top else {}
     submission_content._refuse_near(show, [name.removesuffix(".json") for name in manifests])
+    _mirror_names(root, top, show, season)
     if f"{show}.json" not in manifests:
         return None
     copy("manifest", f"{show}.json")
@@ -307,6 +353,8 @@ def _fetch_published(root: Path, key: str) -> str | None:
     for entry in submission_content._entries(root, show):
         if (fold(entry["season"]), fold(entry["episode_title"])) != (fold(season), fold(title)):
             continue
+        if (entry["season"], entry["episode_title"]) != (season, title):
+            return None  # the job's run over `root` refuses the other spelling
         files = entry.get("files") if isinstance(entry.get("files"), dict) else {}
         listed = (
             (export_subtitles.ASS_SUFFIX, files.get("ass")),
@@ -414,7 +462,7 @@ def _receipt(reply: bytes, address: str) -> dict | None:
             and settings_registry.url_problem(url) == ""
             and link.scheme == "https"
             and (link.hostname, link.port or 443) == (home.hostname, home.port or 443)
-            and link.path.endswith(f"/v1/submissions/{item}")
+            and link.path == f"{home.path}/v1/submissions/{item}"
         )
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
@@ -426,7 +474,9 @@ def _keep(kind: str, sent: dict) -> None:
     row = {"at": int(time.time()), "kind": kind, "id": sent["id"], "status_url": sent["status_url"]}
     path = os.path.join(settings_store.config_dir(), SENT_FILE)
     try:
-        with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as handle:
+        with os.fdopen(
+            os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600), "a", encoding="utf-8"
+        ) as handle:
             handle.write(json.dumps(row) + "\n")
     except OSError as exc:
         common.log(f"contribute: sent, but the link could not be saved ({type(exc).__name__}): {sent['status_url']}")
