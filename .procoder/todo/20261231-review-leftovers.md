@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: web/src/App.svelte and its tests, decisions.py, review_server.py, their tests, docs/, changelog.d/, .procoder/todo/
 Review: full
-Route: liaison
+Route: none
 
 ## Description
 
@@ -49,3 +49,17 @@ All three criteria are met. Committed on `fix/review-leftovers`, not pushed.
 ### Escalations
 
 - `lineAction()`, `discardStale()` and `declareReviewed()` in `App.svelte` have the same #337 pattern: a failed reload hides a successful write, and `lineAction()` leaves its form open, which invites a resend. Not changed: the task names Apply, Save and restore.
+
+## Review
+
+647ba7b reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-review-leftovers/reviewer-647ba7b.json
+criteria 3/3 met
+1. [I1] `web/src/App.svelte:572` — info: Escalated by coder and confirmed outside the task's named scope: lineAction(), discardStale() and declareReviewed() still run their reload inside the main try block so a failed reload hides that their write succeeded (and lineAction leaves its form open). The task criteria name only Apply, Save and restore, so this does not block this PASS; worth a follow-up issue if not already tracked.
+
+647ba7b critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-review-leftovers/critic-647ba7b.json
+criteria 3/3 met
+prior findings: I1 confirmed
+1. [N1] `decisions.py:373` — nit: Now that review_server.py:1407 passes line_end on queue-side removals, a queue removal whose (episode, orig, proposed, line_start, line_end) matches an existing card_scoped=True removal (possible when orig == proposed) hits same_card() and replaces the entry with card_scoped=False, switching matching from exact four-part card identity to 0.25 s tolerant start matching (probed: a shifted card at +0.1 s / end 2.1 s went from unmatched=1 to removed={0}). This follows existing record_removal replacement semantics rather than violating the criteria, but preserving card_scoped when downgrading is worth considering if strict identity is desired.
+2. [N2] `decisions.py:373` — info: Asymmetric dedup persists in the reverse direction (pre-existing): if a removal with line_end already exists and a later queue removal falls back to line_end=None (e.g. unreadable conf.json or len(ends) != 1), record_removal appends a second entry and match_removals_to_cards reports it in unmatched. Similarly, a card_scoped removal (orig==prop) and a queue removal (orig!=prop) on the same card remain distinct entries (pair-keyed dedup).
+3. [N3] `web/src/App.svelte:856` — info: apply() calls loadIndex() before loadEpisode(selected) inside a single refreshFailure callback, so if /api/episodes fails while /api/episode would succeed, the open episode view is not refreshed (same call order as before this PR). save() and restoreRemoved() reload the open episode first.
+4. [N4] `review_server.py:1395` — info: Queue-side ends lookup uses strict decisions.key() equality on card text vs orig, whereas decisions._removal_candidates uses punctuation-tolerant _tolerant_removal_text(). On punctuation drift between the queue row and conf.json, ends is empty and line_end falls back safely to None.
