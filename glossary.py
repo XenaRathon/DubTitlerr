@@ -239,27 +239,23 @@ def drop_flagged(cfg: dict, records: list) -> dict:
     if isinstance(out.get("hard_fixes"), dict):
         out["hard_fixes"] = {k: v for k, v in out["hard_fixes"].items() if flag_key("hard_fixes", k, v) not in flagged}
     if out.get("initial_prompt"):
-        kept = [str(item) for field in ("names", "phrases") for item in out.get(field) or []]
-        out["initial_prompt"] = _without(
-            str(out["initial_prompt"]), [r["entry"] for r in records if r["field"] != "hard_fixes"], kept
-        )
+        gone = {flag_key("names", r["entry"])[1] for r in records if r["field"] != "hard_fixes"}
+        gone -= {flag_key("names", item)[1] for field in ("names", "phrases") for item in out.get(field) or []}
+        out["initial_prompt"] = _without(str(out["initial_prompt"]), gone)
     return out
 
 
-def _without(prompt: str, gone: list, kept: list) -> str:
-    """``prompt`` without the words of ``gone``, leaving any longer term of ``kept`` that contains them whole."""
-    listed = {term.casefold() for term in kept}
-    gone = [term for term in gone if term.casefold() not in listed]
-    if not gone:
+def _without(prompt: str, gone: set) -> str:
+    """``prompt`` without the items of its name list that are in ``gone`` (folded). Only whole comma-separated items are
+    dropped: the list is what follows the last colon, or the whole prompt without one. Prose is never edited."""
+    head, colon, tail = prompt.rpartition(":")
+    stop = "." if tail.rstrip().endswith(".") else ""
+    items = [item.strip() for item in tail.rstrip().removesuffix(".").split(",")]
+    kept = [item for item in items if flag_key("names", item)[1] not in gone]
+    if len(kept) == len(items):
         return prompt
-    longer = [term for term in kept if any(word.casefold() in term.casefold() for word in gone)]
-    terms = sorted([*longer, *gone], key=len, reverse=True)
-    pattern = r"(?<!\w)(?:" + "|".join(map(re.escape, terms)) + r")(?!\w)"
-    dropped = {term.casefold() for term in gone}
-    text = re.sub(pattern, lambda m: "" if m.group().casefold() in dropped else m.group(), prompt, flags=re.I)
-    text = re.sub(r"\s*,(?:\s*,)+", ",", text)  # two commas left side by side
-    text = re.sub(r":\s*,", ":", text)
-    return re.sub(r"\s*,\s*(?=[.;]|$)", "", text)
+    listed = ", ".join(kept) + stop if kept else ""
+    return f"{head}{colon} {listed}".rstrip() if colon else listed
 
 
 def load(path: str) -> dict:

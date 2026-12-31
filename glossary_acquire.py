@@ -578,6 +578,14 @@ def anchor_terms(gloss: dict) -> set:
     return {str(n) for n in gloss.get("names") or []} | {str(v) for v in (gloss.get("hard_fixes") or {}).values() if v}
 
 
+def local_anchors(gloss: dict, gloss_path: str) -> set:
+    """``anchor_terms`` without what was flagged as wrong on this install (#231): no new fix may write it."""
+    records = glossary.read_flags(gloss_path)
+    flagged = {glossary.flag_key("names", r["entry"])[1] for r in records if r["field"] != "hard_fixes"}
+    anchors = anchor_terms(glossary.drop_flagged(gloss, records))
+    return {term for term in anchors if glossary.flag_key("names", term)[1] not in flagged}
+
+
 def settled_target(variant: str, canonical: str, anchors: set | None) -> str | None:
     """The already-settled term `variant` is a near-miss of, or None.
 
@@ -1422,7 +1430,7 @@ def _acquire(gloss_path: str, show_dir: str, apply: bool = False, override: str 
             union, _m = admission_fn(tok)
             if union is None or normalize_title(canon) in {normalize_title(t) for t in union}:
                 resolved_admitted[tok] = (canon, score)
-    anchors = anchor_terms(gloss)
+    anchors = local_anchors(gloss, gloss_path)
     proposals = propose(
         counts, mid, titles, settled, resolved=resolved_admitted, candidates=cands, anchors=anchors, admission_fn=admission_fn
     )

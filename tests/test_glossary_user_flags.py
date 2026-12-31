@@ -7,7 +7,10 @@ import pytest
 
 import community_glossary
 import contribute
+import decisions
 import glossary
+import glossary_acquire
+import review_apply
 import review_glossary
 from tools import glossary_flags
 from tools import submission_content as sc
@@ -86,6 +89,96 @@ def test_a_flagged_name_inside_a_longer_name_leaves_that_one(path):
     post("flag", "names", "Kaede")
 
     assert glossary.load(str(path))["initial_prompt"] == "Names: Kaede Morisato."
+
+
+@pytest.mark.parametrize(
+    "prompt,expected",
+    [
+        (
+            "This is English Harbor, a Japanese anime (English dub). Spell names correctly: English, Kaede Morisato.",
+            "This is English Harbor, a Japanese anime (English dub). Spell names correctly: Kaede Morisato.",
+        ),
+        (
+            "This is X, a Japanese anime (English dub). Spell names correctly: English.",
+            "This is X, a Japanese anime (English dub). Spell names correctly:",
+        ),
+        ("Kaede Morisato, english, English Harbor", "Kaede Morisato, English Harbor"),
+        ("They speak English in the harbor.", "They speak English in the harbor."),
+    ],
+)
+def test_only_whole_list_items_leave_the_prompt(path, prompt, expected):
+    path.write_text(json.dumps({**DOC, "names": ["English"], "initial_prompt": prompt}), encoding="utf-8")
+
+    post("flag", "names", "English")
+
+    assert glossary.load(str(path))["initial_prompt"] == expected
+
+
+def test_apply_sees_a_flag_and_a_restore_at_once(path, monkeypatch):
+    monkeypatch.setattr(decisions, "GLOSSARY_DIR", str(path.parent))
+    monkeypatch.setattr(decisions, "show_for", lambda _stem, _dir: SHOW)
+    review_apply._show_glossary.cache_clear()
+
+    def names():
+        return review_apply._accept_glossary("/media/x", "accept")["names"]
+
+    assert "Quorra" in names()
+
+    post("flag", "names", "Quorra")
+    assert "Quorra" not in names()
+
+    post("restore", "names", "Quorra")
+    assert "Quorra" in names()
+
+
+def test_a_flagged_hard_fix_can_be_given_the_right_spelling(path):
+    post("flag", "hard_fixes", "Kwora")
+
+    status, reply = post("add", "hard_fixes", "Kwora", "Quora")
+
+    assert status == 200, reply
+    assert glossary.load(str(path))["token_fixes"]["kwora"] == "Quora"
+    status, reply = post("add", "hard_fixes", "Kwora", "Quorra")
+    assert status == 400
+
+
+@pytest.mark.parametrize("field,entry,value", ENTRIES)
+def test_adding_the_flagged_entry_again_says_to_restore_it(path, field, entry, value):
+    post("flag", field, entry)
+
+    status, reply = post("add", field, entry, value)
+
+    assert status == 400 and "restore" in reply["error"], reply
+
+
+@pytest.mark.parametrize("field,entry,value", ENTRIES)
+def test_restore_puts_back_an_entry_a_sync_took_out(path, field, entry, value):
+    post("flag", field, entry)
+    path.write_text(json.dumps({"show": DOC["show"]}), encoding="utf-8")
+
+    status, reply = post("restore", field, entry, value)
+
+    assert status == 200, reply
+    assert used(glossary.load(str(path)), field, entry)
+    assert reply["version"] == review_glossary.read_show(SHOW)[1]["version"]
+
+
+def test_restore_does_not_overwrite_a_newer_spelling(path):
+    post("flag", "hard_fixes", "Kwora")
+    path.write_text(json.dumps({**DOC, "hard_fixes": {"Kwora": "Quora"}}), encoding="utf-8")
+
+    status, reply = post("restore", "hard_fixes", "Kwora", "Quorra")
+
+    assert status == 400 and "Quora" in reply["error"], reply
+    assert review_glossary.read_show(SHOW)[1]["flagged"]
+
+
+def test_acquisition_does_not_anchor_new_fixes_to_a_flagged_name(path):
+    post("flag", "names", "Quorra")
+
+    anchors = glossary_acquire.local_anchors(json.loads(path.read_text(encoding="utf-8")), str(path))
+
+    assert "Quorra" not in anchors and "Kaede Morisato" in anchors
 
 
 def test_a_hard_fix_whose_spelling_was_corrected_since_is_used(path):
