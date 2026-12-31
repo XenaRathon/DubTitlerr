@@ -96,4 +96,9 @@ prior findings: F1 fixed, F2 fixed, F3 confirmed
 
 a766baa reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-sung-lines-override/reviewer-a766baa.json
 criteria 5/5 met
-1. [R1] `.procoder/todo/20261231-sung-lines-override.md:24` — info: The heading 'Acceptance criteria (addition)' makes `close-gate --criteria-hash` exit 2 ('more than one ## Acceptance criteria heading'), so the task cannot be closed by close-gate until the lead folds that criterion into the original criteria checklist (or renames the heading to h3). Not a code defect: the code itself is PASS. Evidence for criterion 5 cites close-gate --criteria-hash failing for the same reason.
+1. [R1] `.procoder/todo/20261231-sung-lines-override.md:24` — info: The heading 'Acceptance criteria (addition)' makes `close-gate --criteria-hash` exit 2 ('more than one Acceptance criteria heading'), so the task cannot be closed by close-gate until the lead folds that criterion into the original criteria checklist (or renames the heading to h3). Not a code defect: the code itself is PASS. Evidence for criterion 5 cites close-gate --criteria-hash failing for the same reason.
+
+a766baa critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-sung-lines-override/critic-a766baa.json
+criteria 5/5 met
+prior findings: R1 confirmed
+1. [N1] `tools/derive_published_srt.py:110` — info: read_approved() uses str.isdecimal() so non-ASCII Unicode digits parse to int (probe T6: Arabic-Indic 100 matched start_ms 100), and blocked_cues() matches (cue.start, cue_words(cue)) without end_ms (probe T4: same start+text with 60s end dropped). Neither violates the task spec (episode, start time, text); noting for completeness.
