@@ -27,6 +27,15 @@ from tools import submission_content as content
 FIELDS = ("names", "phrases", "hard_fixes")
 MAX_ENTRY_CHARS = 200
 _MAX_LISTING_PAGES = 200  # 100,000 titles and redirects
+# The wikis of shows the shared repository holds and this one does not ship. Maintainer-owned: a new show has no wiki
+# signal until it is added here or shipped in `glossaries/`.
+SHARED_ONLY_WIKIS = {
+    "Chainsmoker Cat (2026) {tvdb-473423}.json": "https://chainsmoker-cat.fandom.com/api.php",
+    "Digimon Digital Monsters (1999) {tvdb-72241}.json": "https://digimon.fandom.com/api.php",
+    "MARRIAGETOXIN (2026) {tvdb-468734}.json": "https://marriagetoxin.fandom.com/api.php",
+    "One Piece (1999) {tvdb-81797}.json": "https://onepiece.fandom.com/api.php",
+    "Yu-Gi-Oh! Duel Monsters (2000) {tvdb-76894}.json": "https://yugioh.fandom.com/api.php",
+}
 
 
 @dataclass(frozen=True)
@@ -40,9 +49,10 @@ class Target:
 
     @property
     def key(self) -> str:
-        """The same for two reports of the same entry, however it is capitalised."""
+        """The same for two reports of the same entry, however it is capitalised. The file name is exact: any other
+        spelling of it is refused, and that refusal must not answer the reports under the right one."""
         value = None if self.value is None else content._fold(self.value)
-        return json.dumps([content._fold(self.show_file), self.field, content._fold(self.entry), value])
+        return json.dumps([self.show_file, self.field, content._fold(self.entry), value])
 
 
 def _entry_text(value) -> str:
@@ -199,16 +209,19 @@ def _titles(api: str) -> list:
 
 def wiki_check(shipped: Path, log: Callable = print) -> Callable:
     """A function that says whether the show's wiki disagrees with a flagged name or phrase: it lists no page or redirect
-    holding those words. The wiki's address comes only from the glossaries shipped in `shipped`, never from the shared
-    repository, where a sender could have set it. Anything short of a complete, non-empty listing is no disagreement."""
+    holding those words. The wiki's address comes only from `SHARED_ONLY_WIKIS` and the glossaries shipped in `shipped`,
+    never from the shared repository, where a sender could have set it. Anything short of a complete, non-empty listing is
+    no disagreement."""
     listings = {}
 
     def disagrees(target: Target) -> bool:
         if target.field not in ("names", "phrases"):
             return False
         try:
-            doc = json.loads((Path(shipped) / target.show_file).read_text(encoding="utf-8"))
-            api = glossary_verify.normalize_api(doc["wiki"])
+            address = SHARED_ONLY_WIKIS.get(target.show_file)
+            if address is None:
+                address = json.loads((Path(shipped) / target.show_file).read_text(encoding="utf-8"))["wiki"]
+            api = glossary_verify.normalize_api(address)
             if api is None:
                 raise ValueError("no usable wiki address")
             if api not in listings:

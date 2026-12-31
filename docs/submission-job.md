@@ -91,12 +91,12 @@ A flag says that one entry of a shared glossary is wrong. It travels like every 
 | `entry`       | The entry, up to 200 characters; for `hard_fixes`, the heard spelling |
 | `value`       | `hard_fixes` only, and required there: the spelling the entry writes  |
 
-No other field is accepted: no free text and nothing about the sender. Capitals and Unicode form do not matter when two flags are compared. A flag asks for removal only; to change an entry, flag it and share the right one.
+No other field is accepted: no free text and nothing about the sender. `show_file` must be exact; capitals and Unicode form of `entry` and `value` do not matter when two flags are compared. A flag asks for removal only; to change an entry, flag it and share the right one.
 
 **One flag changes nothing.** The job answers `waiting_second_install`, keeps the text at the intake and remembers the report in its state. The entry is removed when either:
 
 - a second flag of the same entry arrives from another network, or
-- the show's wiki disagrees: it has no page or redirect with those words. This is asked for `names` and `phrases` only, and only of the wiki named in this repository's own `glossaries/<show_file>`, never of the address in the shared repository. A show that is not shipped there, a failed or partial page list, or an empty one is no disagreement, and the flag waits. The wiki is asked when the flag arrives, not again later.
+- the show's wiki disagrees: it has no page or redirect with those words. This is asked for `names` and `phrases` only, and only of a wiki the maintainer chose: the list `SHARED_ONLY_WIKIS` in `tools/glossary_flags.py`, else this repository's own `glossaries/<show_file>`. The address in the shared repository is never read. A show in neither place, a failed or partial page list, or an empty one is no disagreement, and the flag waits. "Not listed" can also mean the dub spells a name differently from the wiki; `restore` is the remedy. The wiki is asked when the flag arrives, not again later.
 
 Then every waiting report of the entry is answered `published` with the pull request. A flag of an entry that cannot be removed is refused at once: `not_found`, `already_removed`, `protected`, `restored` or `bad_flag`.
 

@@ -282,6 +282,30 @@ def test_a_second_report_applies_it_and_answers_every_reporter(world):
     assert job.State(world.tmp / "state").flags == {}
 
 
+def test_a_report_under_a_misspelt_file_name_does_not_cancel_a_waiting_one(world):
+    publish_glossary(world)
+    send(world, 1)
+    send(world, 2, flag(filename=SHOW_FILE.lower()), ip="net-b")
+    assert world.run() == 0
+    assert outcome(world, 1)[0] == "waiting_second_install" and outcome(world, 2) == ("refused", ["name_mismatch"])
+    send(world, 3, ip="net-b")
+    assert world.run() == 0
+    assert outcome(world, 1)[0] == "published" and outcome(world, 3)[0] == "published"
+
+
+@pytest.mark.parametrize("show_file", sorted(flags.SHARED_ONLY_WIKIS))
+def test_a_show_only_the_shared_repository_has_is_asked_at_the_maintainers_address(tmp_path, monkeypatch, show_file):
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        return {"query": {"allpages": [{"title": "Vell"}]}}
+
+    monkeypatch.setattr(glossary_verify, "_http_json", fetch)
+    assert flags.wiki_check(tmp_path)(flags.parse_flag(flag(filename=show_file))) is True
+    assert asked[0].startswith(flags.SHARED_ONLY_WIKIS[show_file] + "?")
+
+
 def test_reports_on_different_entries_do_not_add_up(world):
     publish_glossary(world)
     send(world, 1)
