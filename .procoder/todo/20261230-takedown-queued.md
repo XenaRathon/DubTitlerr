@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: tools/submission_job.py, tools/submission_remote.py, their tests, changelog.d/, .procoder/todo/
 Review: full
-Route: liaison
+Route: none
 
 ## Description
 
@@ -64,3 +64,7 @@ criteria 1/2 met; not met: 1 (Verified 156/156 passed in tests/test_submission_j
 1. [C1] `tools/submission_job.py:394` — should-fix: _purge calls _settle(cfg, cfg.subs, state, name) with the comment 'so what a run left open is closed now', but _settle merges an open PR whenever built['base'] == _remote_head(repo) (lines 221-222). Reproduced via World in tests/test_submission_job.py: when episode KEY is already removed and in blocklist.json (so remove's _publish returns None and HEAD stays at B1) and an open PR contrib/<id10> exists built on B1, calling job.remove(cfg, KEY, takedown_id) returns 0, reports 'stored submission deleted', sets takedown state to 'closed', and MERGES PR contrib/<id10>—re-publishing 'subtitles/<KEY>.srt' onto master. test_a_pull_request_left_open_for_a_deleted_submission_is_closed missed this only because that test's remove() pushed a new blocklist commit and moved HEAD. Make _purge close open PRs unconditionally (e.g. close_only=True on _settle or a dedicated close helper) and add a test with HEAD unchanged.
 2. [N1] `tools/submission_job.py:411` — nit: When removing an episode that is only queued (not yet published), remove() calls _stored_for(cfg, key) inside apply() (and again on any _publish conflict retry) and once more inside _purge(), downloading every stored submission body multiple times per takedown.
 3. [I1] `tools/submission_job.py:341` — info: Verified _is_for and Intake._pages against the intake README contract: UTF-8 BOM, NFC/casefold matching, missing/wrong envelope fields, glossary with show_file left alone, glossary carrying episode_key matched and deleted, duplicate keys/constants/>1 MiB returning None (keeping takedown open), 404 body treated as already gone, and RemoteError on incomplete paging leaving takedown open.
+
+ea8b35c reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261230-takedown-queued/reviewer-ea8b35c.json
+criteria 2/2 met
+1. [N2] `tools/submission_job.py:384` — nit: The seen cache misses on unreadable texts because _is_for returns None and seen.get(item_id) is also None when the id is absent. Concrete state: an episode only queued with one matching readable submission and one unparseable one (e.g. b'nonsense'): remove() downloads the unparseable body twice (once in apply and once in _purge) instead of once per run, though the takedown correctly stays open and the matching body is still downloaded once. Verified by running that scenario against World: matching body GET count 1, unparseable body GET count 2.
