@@ -5,4 +5,4 @@
 ### Contract changes
 
 - The submission job reads `SUBMIT_JOB_KEY`, `SUBMIT_GITHUB_TOKEN`, `DISCORD_BOT_TOKEN` and `DISCORD_USER_ID`. Nothing else reads them.
-- Manifest entries published by the job carry `origin: "contributed"` and `corrections` (`lines`, `replaced` and `removed`), and the subtitle repository may hold a `blocklist.json`.
+- Manifest entries published by the job carry `origin: "contributed"` and `corrections` (`lines`, `replaced`, `removed`, `dropped` and `baseline`), and the subtitle repository may hold a `blocklist.json`.

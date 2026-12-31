@@ -562,3 +562,134 @@ def test_repeated_small_deletions_cannot_add_up_to_a_mass_deletion(repo):
     publish(repo, without(DENSE, 1, 3, 5))
     publish(repo, without(DENSE, 1, 3, 5, 7, 9, 11))  # 6 of 30: the limit
     assert refused(publish, repo, without(DENSE, 1, 3, 5, 7, 9, 11, 13)) == {"mass_removal"}
+
+
+# --- attacks on the cap and the score -------------------------------------------------------
+
+
+def dots(indexes, length=500, at=0):
+    """A placeholder cue of `length` ms at the start of each `DENSE` line of `indexes`, shifted by `at`."""
+    return [(DENSE[n][0] + at, DENSE[n][0] + at + length, ".") for n in indexes]
+
+
+def gap_cues(count, text):
+    """`count` 20 ms cues in the gaps between `DENSE` lines."""
+    return [(2510 + 2000 * (n % 29) + 40 * (n // 29), 2530 + 2000 * (n % 29) + 40 * (n // 29), text) for n in range(count)]
+
+
+@pytest.mark.parametrize("text", [".", "x"])
+def test_placeholder_cues_cannot_hide_a_mass_deletion(repo, text):
+    publish(repo, DENSE)
+    cards = sorted(DENSE[20:] + gap_cues(80, text))
+    assert refused(publish, repo, cards) == {"mass_removal"}
+
+
+def test_padding_the_file_first_does_not_raise_the_allowance(repo):
+    publish(repo, DENSE)
+    padded = changed(DENSE, l29="Corrected.") + gap_cues(80, "x")
+    publish(repo, sorted(padded))
+    assert refused(publish, repo, sorted(padded[10:])) == {"mass_removal"}
+
+
+@pytest.mark.parametrize("length", [20, 1500], ids=["tiny", "full-length"])
+def test_placeholders_in_place_of_lines_are_removals(repo, length):
+    publish(repo, DENSE)
+    odd = range(1, 30, 2)
+    assert refused(publish, repo, sorted(without(DENSE, *odd) + dots(odd, length))) == {"mass_removal"}
+
+
+@pytest.mark.parametrize("text, length", [(".", 20), ("x", 200)])
+def test_filling_removed_slots_does_not_reset_the_allowance(repo, text, length):
+    publish(repo, DENSE)
+    publish(repo, without(DENSE, *range(6)))
+    fill = [(DENSE[n][0], DENSE[n][0] + length, text) for n in range(6)]
+    assert refused(publish, repo, sorted(without(DENSE, *range(12)) + fill)) == {"mass_removal"}
+
+
+@pytest.mark.parametrize("edit", [False, True], ids=["same-text", "edited"])
+def test_stretching_lines_over_removed_ones_is_still_removal(repo, edit):
+    publish(repo, DENSE)
+    stretched = [(DENSE[n][0], DENSE[n + 2][1], DENSE[n][2] + (" Now." if edit else "")) for n in range(0, 30, 3)]
+    assert refused(publish, repo, stretched) == {"mass_removal"}
+
+
+def test_repeated_merges_cannot_erode_the_file(repo):
+    publish(repo, DENSE)
+    cards = list(DENSE)
+    for n in range(6):
+        cards[n : n + 2] = [(cards[n][0], cards[n + 1][1], f"Merged {n}.")]
+    publish(repo, cards)
+    assert refused(publish, repo, without(changed(cards, l20="Edited."), 10)) == {"mass_removal"}
+
+
+def test_dropping_corrected_lines_counts_towards_the_allowance(repo):
+    publish(repo, DENSE)
+    corrected = changed(DENSE, **{f"l{n}": f"Barrel {n}." for n in range(6)})
+    publish(repo, corrected)
+    edits = {f"l{n}": f"Sack {n}." for n in range(8)}
+    publish(repo, changed(without(corrected, *range(6)), **edits))
+    more = changed(without(corrected, *range(7)), **{f"l{n}": f"Bale {n}." for n in range(10)})
+    assert refused(publish, repo, more) == {"mass_removal"}
+
+
+def restored_late(*, also_drop=None, also_edit=False):
+    start, end, text = CARDS[2]
+    cards = [*CARDS[:2], (start + 1, end, text), *CARDS[3:]]
+    if also_edit:
+        cards = changed(cards, l0="The ferry is late.")
+    return without(cards, also_drop) if also_drop is not None else cards
+
+
+@pytest.mark.parametrize("extra", [{"also_edit": True}, {"also_drop": 3}])
+def test_a_removed_line_put_back_one_millisecond_late_earns_nothing(repo, extra):
+    publish(repo)
+    publish(repo, without(CARDS, 2))
+    assert refused(publish, repo, restored_late(**extra)) == {"not_more_corrected"}
+
+
+def test_retiming_by_a_millisecond_corrects_nothing(repo):
+    publish(repo)
+    assert refused(publish, repo, [(a + 1, b, t) for a, b, t in CARDS]) == {"not_more_corrected"}
+
+
+def test_a_replaced_line_put_back_a_millisecond_late_earns_nothing(repo):
+    publish(repo)
+    publish(repo, changed(CARDS, l2="Corrected."))
+    assert refused(publish, repo, restored_late(also_edit=True)) == {"not_more_corrected"}
+
+
+def test_adding_and_then_removing_tiny_cues_earns_nothing(repo):
+    publish(repo, DENSE)
+    padded = sorted(changed(DENSE, l29="Corrected.") + gap_cues(5, "x"))
+    publish(repo, padded)
+    assert refused(publish, repo, changed(DENSE, l29="Corrected.")) == {"not_more_corrected"}
+
+
+def test_a_split_is_accepted(repo):
+    publish(repo, DENSE)
+    start, end, _text = DENSE[4]
+    publish(repo, [*DENSE[:4], (start, start + 700, "Crate four."), (start + 750, end, "To the boat."), *DENSE[5:]])
+    assert entries(repo)[0]["corrections"]["removed"] == []
+
+
+def test_a_merge_is_accepted(repo):
+    publish(repo, DENSE)
+    merged = (DENSE[4][0], DENSE[5][1], "Crates four and five go to the boat.")
+    publish(repo, [*DENSE[:4], merged, *DENSE[6:]])
+    assert entries(repo)[0]["corrections"]["removed"] == []
+
+
+def test_a_whole_file_shift_is_accepted(repo):
+    publish(repo, DENSE, duration_seconds=64.0)
+    publish(repo, [(a + 1000, b + 1000, t) for a, b, t in DENSE], duration_seconds=64.0)
+    assert entries(repo)[0]["corrections"]["removed"] == []
+
+
+@pytest.mark.parametrize("damage", ["30", True, [1]])
+def test_an_unreadable_baseline_stops(repo, damage):
+    publish(repo, DENSE)
+    entry = entries(repo)[0]
+    entry["corrections"]["baseline"] = damage
+    export_subtitles.write_manifest(str(repo / "manifest" / f"{SHOW}.json"), [entry])
+    with pytest.raises(sc.RepoError):
+        publish(repo, without(DENSE, 2))

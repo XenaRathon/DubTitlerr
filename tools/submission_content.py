@@ -36,6 +36,7 @@ MAX_BODY_BYTES = 1024 * 1024  # the intake's own cap
 MAX_PART_BYTES = 200  # a file name holds 255: this leaves room for the suffixes and the temporary names
 MAX_REASONS, MAX_REASON_CHARS = 50, 300
 MAX_REMOVED_SHARE = 0.2  # of an episode's lines, over all contributions to it
+MIN_CUE_MS = 200  # a shorter cue is not a line: it neither counts as one nor adds a correction
 BLOCKLIST = "blocklist.json"
 ORDINARY_NOTE = "ordinary words not added"
 REMOVALS = "removals.jsonl"  # glossary entries flags took out (#232); not `.json`, which the repository reads as a show
@@ -244,72 +245,190 @@ def _published_lines(key: str, published: dict) -> list:
     return review_record.legacy_record(key, export_subtitles._subtitle_hashes(ass, srt), cards)["lines"]
 
 
-def _overlaps(one: tuple, lines: list) -> bool:
-    """Whether any of `lines` shares screen time with the fingerprint `one`."""
-    return any(line["start_ms"] < one[1] and one[0] < line["end_ms"] for line in lines)
+def _worded(texts) -> set:
+    """The hashes of the texts that hold a letter or a digit. A record holds only hashes, so wordedness comes from here."""
+    return {
+        review_record.text_sha256(text)
+        for text in texts
+        if any(unicodedata.category(char)[0] in "LN" for char in review_record.canonical_text(text))
+    }
 
 
-def _dropped(old: list, new: list) -> list:
-    """The published lines gone with nothing changed or new in their time: removed, not edited or merged."""
-    old_prints, new_prints = {_fingerprint(line) for line in old}, {_fingerprint(line) for line in new}
-    fresh = [line for line in new if _fingerprint(line) not in old_prints]
-    return [line for line in old if _fingerprint(line) not in new_prints and not _overlaps(_fingerprint(line), fresh)]
+def _shared_ms(one: tuple, other: tuple) -> int:
+    return min(one[1], other[1]) - max(one[0], other[0])
 
 
-def _remembered(entry: dict) -> tuple:
-    """(corrected line ids, replaced fingerprints, removed fingerprints) a manifest entry holds. `removed` is not in
-    an entry written before removals counted."""
+def _same_time(one: tuple, other: tuple) -> bool:
+    """Whether two cues are too close in time for the difference to be a correction."""
+    near = export_subtitles.REMOVED_CUE_MS
+    return abs(one[0] - other[0]) <= near and abs(one[1] - other[1]) <= near
+
+
+def _countable(line: dict, worded: set | None) -> bool:
+    """Whether a line is one of the episode's lines for the removal cap: words, and long enough to say them."""
+    return line["end_ms"] - line["start_ms"] >= MIN_CUE_MS and (worded is None or line["text_sha256"] in worded)
+
+
+def _is_back(gone: tuple, lines: list, worded: set | None) -> bool:
+    """Whether a removed line is there again: worded cues hold half its time, or one with its text overlaps it."""
+    cues = [_fingerprint(line) for line in lines if worded is None or line["text_sha256"] in worded]
+    shared = [(max(0, _shared_ms(gone, cue)), cue) for cue in cues]
+    if any(ms and cue[2] == gone[2] for ms, cue in shared):
+        return True
+    return 2 * sum(ms for ms, _cue in shared) >= gone[1] - gone[0] and any(ms for ms, _cue in shared)
+
+
+@dataclass(frozen=True)
+class _Match:
+    """How a new file's lines answer the published ones, by index."""
+
+    paired: dict  # new -> published: the same line, unchanged or moved
+    edits: set  # new lines that rewrite a published line that is thereby kept
+    added: set  # new worded lines where nothing was published
+    lost: list  # published lines that nothing keeps
+
+
+def _match(old: list, new: list, worded: set | None) -> _Match:
+    """Each published line is kept by the same text (nearest first, one for one), or else by worded cues that each
+    stand for the one published line they overlap most and together last at least half as long as it."""
+    olds, news = [_fingerprint(line) for line in old], [_fingerprint(line) for line in new]
+    by_text: dict = {}
+    for i, one in enumerate(olds):
+        by_text.setdefault(one[2], []).append(i)
+    candidates = []
+    for j, cue in enumerate(news):
+        for i in by_text.get(cue[2], []):
+            exact = cue == olds[i]
+            if exact or ((worded is None or cue[2] in worded) and 2 * (cue[1] - cue[0]) >= olds[i][1] - olds[i][0]):
+                candidates.append((not exact, abs(cue[0] - olds[i][0]), i, j))
+    paired, taken = {}, set()
+    for _moved, _distance, i, j in sorted(candidates):
+        if i not in taken and j not in paired:
+            paired[j] = i
+            taken.add(i)
+
+    held, added = {}, set()  # published -> [(shared ms, new)]
+    for j, cue in enumerate(news):
+        if j in paired or not (worded is None or cue[2] in worded):
+            continue
+        ms, i = max(((_shared_ms(one, cue), i) for i, one in enumerate(olds)), default=(0, None))
+        if ms > 0:
+            held.setdefault(i, []).append((ms, j))
+        else:
+            added.add(j)
+    edits, lost = set(), []
+    for i, one in enumerate(olds):
+        if i in taken:
+            continue
+        cues = held.get(i, [])
+        if cues and 2 * sum(ms for ms, _j in cues) >= one[1] - one[0]:
+            edits.update(j for _ms, j in cues)
+        else:
+            lost.append(old[i])
+    return _Match(paired, edits, added, lost)
+
+
+@dataclass(frozen=True)
+class _Remembered:
+    lines: set  # ids of corrected lines
+    replaced: set  # fingerprints a contribution changed away
+    removed: set  # fingerprints removed, which count as corrections
+    dropped: set  # fingerprints gone without counting, which still count towards the cap
+    baseline: int | None  # the episode's line count when a contribution first met it
+
+
+def _remembered(entry: dict) -> _Remembered:
+    """What a manifest entry holds about earlier contributions. An older entry has no `removed`, `dropped` or
+    `baseline`."""
     try:
         was = entry.get("corrections") or {"lines": [], "replaced": []}
-        removed = {(int(start), int(end), str(digest)) for start, end, digest in was.get("removed", [])}
-        return set(was["lines"]), {tuple(item) for item in was["replaced"]}, removed
+        removed, dropped = (
+            {(int(start), int(end), str(digest)) for start, end, digest in was.get(name, [])} for name in ("removed", "dropped")
+        )
+        baseline = was.get("baseline")
+        if baseline is not None and type(baseline) is not int:
+            raise TypeError("baseline is not a number")
+        return _Remembered(set(was["lines"]), {tuple(item) for item in was["replaced"]}, removed, dropped, baseline)
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise RepoError(f"a manifest entry's corrections cannot be read: {exc}") from exc
 
 
-def _corrections(entry: dict, old: list, new: list) -> tuple:
+def _corrections(entry: dict, old: list, new: list, worded: set | None = None) -> tuple:
     """(published score, new score, what the new entry remembers). A line's score counts once when it is checked,
-    corrected or removed. A line is corrected when a contribution changed it, and removed when one dropped it;
-    putting back a line an earlier contribution replaced or removed corrects nothing, and neither does removing one
-    an earlier contribution corrected, so two senders cannot gain by undoing each other."""
-    was_ids, replaced, was_removed = _remembered(entry)
-    old_prints, new_prints = {_fingerprint(line) for line in old}, {_fingerprint(line) for line in new}
-    corrected = {
-        line["id"]
-        for line in new
-        if line["id"] in was_ids or (_fingerprint(line) not in old_prints and _fingerprint(line) not in replaced)
+    corrected or removed. Putting back a line an earlier contribution replaced or removed corrects nothing, and neither
+    does removing one an earlier contribution corrected, so two senders cannot gain by undoing each other.
+
+    `worded` is `_worded` of the texts of both files; without it every line has words."""
+    was = _remembered(entry)
+    match = _match(old, new, worded)
+    corrected, unchanged = set(), set()
+    for j, line in enumerate(new):
+        cue = _fingerprint(line)
+        source = old[match.paired[j]] if j in match.paired else None
+        same = source is not None and _same_time(_fingerprint(source), cue)
+        if same:
+            unchanged.add(match.paired[j])
+        if line["id"] in was.lines or (source is not None and source["id"] in was.lines):
+            corrected.add(line["id"])
+            continue
+        if same or (worded is not None and cue[2] not in worded):
+            continue
+        undoes = any(
+            one[2] == cue[2] and (_same_time(one, cue) or (source is None and _shared_ms(one, cue) > 0)) for one in was.replaced
+        ) or any(_is_back(one, [line], worded) for one in was.removed)
+        if undoes:
+            continue
+        if source is not None or j in match.edits or (j in match.added and cue[1] - cue[0] >= MIN_CUE_MS):
+            corrected.add(line["id"])
+
+    replaced = was.replaced | {
+        _fingerprint(line) for i, line in enumerate(old) if i not in unchanged and line["id"] not in was.lines
     }
-    replaced |= {_fingerprint(line) for line in old if _fingerprint(line) not in new_prints and line["id"] not in was_ids}
-    # A line back in a removed one's time, even retimed, ends that removal.
-    fresh = [line for line in new if _fingerprint(line) not in old_prints]
-    removed = {gone for gone in was_removed if not _overlaps(gone, fresh)}
-    removed |= {_fingerprint(line) for line in _dropped(old, new) if not line["checked"] and line["id"] not in was_ids}
-    before = sum(1 for line in old if line["checked"] or line["id"] in was_ids) + len(was_removed)
+    removed = {one for one in was.removed if not _is_back(one, new, worded)}
+    dropped = {one for one in was.dropped if not _is_back(one, new, worded)}
+    for line in match.lost:
+        if not _countable(line, worded):
+            continue
+        gone = _fingerprint(line)
+        scores = not line["checked"] and line["id"] not in was.lines and not _is_back(gone, new, worded)
+        (removed if scores else dropped).add(gone)
+
+    before = sum(1 for line in old if line["checked"] or line["id"] in was.lines) + len(was.removed)
     after = sum(1 for line in new if line["checked"] or line["id"] in corrected) + len(removed)
-    remembers = {"lines": sorted(corrected), "replaced": sorted(list(item) for item in replaced)}
-    return before, after, remembers | {"removed": sorted(list(item) for item in removed)}
+    remembers = {"lines": sorted(corrected), "baseline": _baseline(was, old, worded)}
+    for name, prints in (("replaced", replaced), ("removed", removed), ("dropped", dropped)):
+        remembers[name] = sorted(list(item) for item in prints)
+    return before, after, remembers
+
+
+def _baseline(was: _Remembered, old: list, worded: set | None) -> int:
+    """The line count removals are measured against. It is never raised, so padding a file first gains nothing."""
+    if was.baseline is not None:
+        return was.baseline
+    return sum(_countable(line, worded) for line in old) + len(was.removed | was.dropped)
 
 
 def publisher_scores(entry: dict, published: list, export: list, removed_here: Callable) -> tuple:
     """(published score, export score) for the publisher. An export is credited with a removal only where it has no
     line: an earlier contribution's, or one `removed_here(start_ms, end_ms)` says a person here made. A line its
     transcription merely lacks counts for nothing."""
-    was_ids, _replaced, was_removed = _remembered(entry)
-    gone = was_removed | {_fingerprint(line) for line in published if removed_here(line["start_ms"], line["end_ms"])}
-    mine = sum(1 for line in export if line["checked"] or line["id"] in was_ids)
-    mine += sum(1 for one in gone if not _overlaps(one, export))
+    was = _remembered(entry)
+    gone = was.removed | {_fingerprint(line) for line in published if removed_here(line["start_ms"], line["end_ms"])}
+    mine = sum(1 for line in export if line["checked"] or line["id"] in was.lines)
+    mine += sum(1 for one in gone if not _is_back(one, export, None))
     return _corrections(entry, published, published)[0], mine
 
 
-def _check_mass_removal(entry: dict, old: list, new: list) -> None:
-    """Refuse a file that lacks much of the episode, counting what earlier contributions removed."""
-    removed = _remembered(entry)[2]
-    gone = {one for one in removed if not _overlaps(one, new)} | {_fingerprint(line) for line in _dropped(old, new)}
-    if len(gone) > MAX_REMOVED_SHARE * (len(new) + len(gone)):
-        raise Refused(
-            f"mass_removal: {len(gone)} of {len(new) + len(gone)} lines would be gone "
-            f"(at most {MAX_REMOVED_SHARE:.0%} may be removed)"
-        )
+def _check_mass_removal(entry: dict, old: list, new: list, worded: set) -> None:
+    """Refuse a file that lacks much of the episode, counting what earlier contributions removed. Both the lines that
+    are gone and the net loss of lines are measured against the baseline, so neither padding nor splitting hides it."""
+    was = _remembered(entry)
+    absent = {one for one in was.removed | was.dropped if not _is_back(one, new, worded)}
+    absent |= {_fingerprint(line) for line in _match(old, new, worded).lost if _countable(line, worded)}
+    baseline = _baseline(was, old, worded)
+    gone = max(len(absent), baseline - sum(_countable(line, worded) for line in new))
+    if gone > MAX_REMOVED_SHARE * baseline:
+        raise Refused(f"mass_removal: {gone} of {baseline} lines would be gone (at most {MAX_REMOVED_SHARE:.0%} may be removed)")
 
 
 # --- lines ---------------------------------------------------------------------------------
@@ -331,11 +450,17 @@ def apply_lines(root: Path, payload: dict) -> Change:
     if not verdict.accepted:
         raise Refused(*(f"{reason.code}: {reason.message}" for reason in verdict.reasons))
 
-    corrections = {"lines": [], "replaced": [], "removed": []}
+    new_lines = review_record.load_record(verdict.record)["lines"]
+    texts = [line["text"] for line in payload["lines"]]
+    corrections = {"lines": [], "replaced": [], "removed": [], "dropped": []}
+    corrections["baseline"] = sum(_countable(line, _worded(texts)) for line in new_lines)
     if entry is not None:
-        old, new_lines = _published_lines(key, published), review_record.load_record(verdict.record)["lines"]
-        _check_mass_removal(entry, old, new_lines)
-        before, after, corrections = _corrections(entry, old, new_lines)
+        old = _published_lines(key, published)
+        files = (published["files"][kind] for kind in ("ass", "srt"))
+        cards = contribution_checks._cards(*(None if d is None else contribution_checks._text_of(d) for d in files))
+        worded = _worded(texts + [card["text"] for card in cards])
+        _check_mass_removal(entry, old, new_lines, worded)
+        before, after, corrections = _corrections(entry, old, new_lines, worded)
         if after <= before:
             raise Refused(
                 f"not_more_corrected: the published file has {before} checked, corrected or removed line(s) and this one {after}"

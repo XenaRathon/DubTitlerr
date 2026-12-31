@@ -68,12 +68,23 @@ python3 tools/submission_job.py remove <the same options> --key "<show>/<season>
 
 A body is `{"schema": 1, "kind", "app_version", "rights_text_version", "payload"}`.
 
-- `lines`: the payload of `contribution_checks.check_contribution`. When the episode is already published, the new version must have more checked, corrected or removed lines, or the published one stays. A line counts as corrected when a contribution changed its text or timing, and as removed when a contribution dropped it and put nothing changed or new in its time. Putting back a line an earlier contribution replaced or removed does not count, even retimed, and neither does removing a line an earlier contribution corrected. A version that lacks more than 20% of the episode's lines, counting earlier removals, is refused (`mass_removal`). The manifest entry gets `origin: "contributed"` and `corrections`.
+- `lines`: the payload of `contribution_checks.check_contribution`. When the episode is already published, the new version must have more checked, corrected or removed lines, or the published one stays. See [What counts](#what-counts). The manifest entry gets `origin: "contributed"` and `corrections`.
 - `glossary`: `{"rights_confirmed": true, "show_file": "<Show> (Year) {tvdb-N}.json", "glossary": <share copy>}`. It only adds. An ordinary word among the new names is left out by the rule `tools/clean_glossaries.py` uses, and the job's log and dry run list each one. For a real name such as `Smoker`, add it to both `names` and `verified` in the published glossary. `verified` alone adds nothing: it only lets a later submission of that name through. A sender cannot set it, and `_curated` does not cover new names. The repository's `check_glossaries.py` and `build_index.py` run, without the job's secrets.
 - `flag`: one entry of a shared glossary is wrong. See [Flags](#flags).
 - `review` is refused (`unsupported_kind`) until it has its own checks.
 
 A network may add at most three new shows a day.
+
+### What counts
+
+- **A cue** must hold a letter or a digit to keep, rewrite, correct or restore a line.
+- **Kept:** a published line is kept by a cue with the same text that lasts at least half as long, or else by cues that each overlap it more than any other line and together last at least half as long as it. A cue stands for one line only.
+- **Corrected:** the text changed, or a start or end moved by more than 250 ms. A cue where nothing was published counts when it lasts at least 200 ms.
+- **Removed:** nothing keeps the line and no worded cue holds half of its time. A line merged or stretched over, or one an earlier contribution corrected, is gone without counting.
+- **Put back:** putting back a line an earlier contribution replaced or removed does not count, even retimed.
+- **Mass removal:** a version is refused (`mass_removal`) when more than 20% of the episode's lines are gone, counting earlier contributions. Lines that hold words and last at least 200 ms are counted, against the number the episode had when first published or first contributed to (`corrections.baseline`). Losing that many lines net is refused too, however they went.
+
+**The publisher compares counts.** An export with more human-checked, corrected or removed lines than the contributed file replaces it, even when it still has a line a contribution removed.
 
 ## Flags
 
