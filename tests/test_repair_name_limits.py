@@ -255,12 +255,24 @@ def test_no_apostrophe_entry_of_the_installed_word_list_is_ever_replaced(monkeyp
     assert _replaceable([e for e in listed if "'" in e]) == []
 
 
-def test_no_contraction_is_ever_replaced_by_any_shipped_name():
+def test_no_contraction_is_ever_replaced_by_any_shipped_name(monkeypatch):
+    # Every form of a contraction asks for the same name positions, and working them out walks the whole glossary: do it once
+    # per sentence and glossary. _name_positions is pure, so the answers are the ones it would have given.
+    positions, real = {}, card_fit._name_positions
+
+    def once(words, gloss):
+        key = tuple(words)
+        if key not in positions:
+            positions[key] = real(words, gloss)
+        return positions[key]
+
+    monkeypatch.setattr(card_fit, "_name_positions", once)
     spoken = [*CONTRACTIONS, *(c.replace("'", "") for c in CONTRACTIONS)]
     forms = {f for c in spoken for f in (c, c[0].upper() + c[1:], c.replace("'", "\u2019"))}
     admitted = []
     for path in glob.glob(os.path.join(SHIPPED, "*.json")):
         g = glossary.load(path)
+        positions.clear()  # the answers belong to one glossary
         names = {w for term in repair._glossary_terms(g).split(", ") for w in term.split()}
         names |= {w for n in g["names"] for w in n.split()}
         for name in names:
