@@ -3,7 +3,7 @@
 Status: open
 Created: 2026-12-31
 Type: code
-Assigned: coder (Freebuff), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
+Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: the supervisor test and the code it exercises, .procoder/todo/
 Review: full
 Route: none
@@ -40,3 +40,38 @@ Done on `fix/flaky-supervisor-test`, not pushed.
 - 50 consecutive runs of `pytest -n auto -q tests/test_soft_stop.py` (8 xdist workers): 50 passed.
 - With `container_run.sh` restored to HEAD and the new test, the test fails every time: `AssertionError: merge/review loops must be killed and reaped too`.
 - `procoder check`: 2 clean, 0 unformatted, 0 blocking (63 info findings). Its `pytest -q tests` run passed.
+
+### After the critic's reject of 2b50e0c (F1, N2, N3)
+
+Fixed in `347e13d0`, not pushed. The tests were written first and all four failed against `2b50e0c`.
+
+- F1: `kill_child` in `container_run.sh` polls for up to 8 s after TERM, then sends KILL. Both loops get it, so the die path's two `wait`s are bounded too, and a review server that ignores TERM is killed on `docker stop`.
+- N2: `run_review_server` traps TERM, so a TERM during the secrets export waits for the export, then exits before the server starts.
+- N3: `_reap()` in `tests/test_soft_stop.py` reaps the supervisor's process group after killing it.
+- Tests: `test_supervisor_exits_within_the_stop_grace_when_a_child_ignores_term` (die with a deaf merge pass, die and stop with a deaf review server; exit under 10 s, nothing left in the group) and `test_supervisor_leaves_no_secrets_export_behind_when_gen_loop_dies`.
+- Fail-loud test: 50/50 sequential runs, and 50/50 runs of `pytest -n auto tests/test_soft_stop.py` (8 workers). With the die path changed to `exit 0` it fails.
+- `pytest -n auto`: 9533 passed, 2 skipped. `shellcheck -s sh` and `bash --posix -n` clean. `procoder check`: 0 blocking.
+- **Unverified:** `dash`, the image's `sh`. Neither `dash` nor a Docker daemon is available here; `sh` in these tests is bash.
+
+Escalations:
+
+- A healthy review server may drain for 10 s plus 2 s of joins (`review_server.py:3170`, `:3231`). It is now killed 8 s after TERM, also where `compose.yaml` allows 15 min. That is the price of exiting inside Docker's 10 s default.
+- Soft stop still waits for the episode or merge pass in flight, by design; the 8 s bound covers only signalled children.
+- A merge pass's own children (`repair.py`, `dub_signs_merge.py`) are still not signalled on the die path (reviewer R1); the container's exit ends them.
+- No changelog fragment: `changelog.d/` is outside `Owns:`.
+
+## Review
+
+2b50e0c reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-flaky-supervisor/reviewer-2b50e0c.json
+criteria 3/3 met
+
+1. [R1] `container_run.sh:70` — info: Residual limits of the fail-loud cleanup (verified live against 2b50e0c with stub loops): kill_child sends SIGTERM only to the direct child pid (`sh merge_pass.sh`), not its process group. A real foreground python child of merge_pass.sh (repair.py, dub_signs_merge.py) is not signalled and finishes on its own, while the supervisor's `wait "$merge_pid"` returns as soon as the merge loop subshell exits after seeing merge_pass.sh die — my live probe had supervisor exit rc=7 with an orphaned python3 child of merge_pass.sh still alive in the process group (and in the fail-loud case the loop shell exits before the orphaned child finishes, so `killpg(pgid, 0)` would still see the group for non-child-sleep shapes). In production Docker restarts the container on PID 1 exit (which kills the remaining processes), and the loop's test stub merge_pass.sh spawns no grandchildren so the criterion's test is deterministic and passes. Separately, `wait "$child_pid"` in kill_child has no timeout: a child that ignores SIGTERM would hang the loop's TERM trap and thus the supervisor's wait.
+
+2b50e0c critic @ dubtitlerr-critic: REJECT, verdict file reviews/20261231-flaky-supervisor/critic-2b50e0c.json
+criteria 3/3 met
+prior findings: R1 confirmed
+
+1. [F1] `container_run.sh:213` — should-fix: Unbounded wait regression on the unattended fail-loud path (also `wait "$child_pid"` in kill_child at line 72). Before this change, origin/main:container_run.sh ran `kill "$merge_pid" "$review_pid"; exit "$rc"` so PID 1 always exited promptly when gen_loop died and Docker restarted the container. Now `wait "$merge_pid"` and `wait "$review_pid"` block with no timeout and no SIGKILL fallback. Reproduced live: (1) with a stub merge_pass.sh ignoring SIGTERM, gen_loop exited 7 and the supervisor hung past 3.00 s; (2) with a stub review_server.py ignoring SIGTERM, gen_loop exited 7 and the supervisor hung past 2.50 s. Even a healthy review_server.py drains for up to SHUTDOWN_DRAIN_S=10.0 s plus 2 s of thread joins on SIGTERM (review_server.py:3170, 3231). Contrast soft stop in the same file (lines 193-201), which caps waiting for review_pid at 15 s so a stuck child cannot wedge PID 1. Fix: bound the fail-loud wait (e.g. poll loop with a short grace window matching soft stop), send SIGKILL to any still-alive loop/child after the deadline (reaping it), then exit "$rc".
+2. [N3] `tests/test_soft_stop.py:295` — nit: _child_subreaper() restores PR_SET_CHILD_SUBREAPER in finally without reaping any orphaned grandchildren adopted during a failing run or mutation test (e.g. `os.waitpid(-1, os.WNOHANG)`). Restoring the flag does not reparent already-adopted children, leaving zombie children on the pytest worker when the test fails.
+3. [N1] `container_run.sh:93` — info: POSIX sh TOCTOU PID-reuse window between `wait "$child_pid"` returning (which reaps the child and frees its PID) and `child_pid=` in run_child() (lines 93-95) and the review loop (lines 167-168). If SIGTERM arrives in that window, on_term -> kill_child sends SIGTERM to an already-reaped PID that could have been reassigned. Inherent POSIX sh limitation without an external wait helper; noted because killing a non-owned PID was specifically audited.
+4. [N2] `container_run.sh:150` — info: run_review_server() runs `python3 review_settings_write.py export --scope server --secrets-only` before `exec python3 review_server.py`. If SIGTERM arrives during that window, kill_child kills the subshell and leaves review_settings_write.py running (reproduced live: supervisor exited rc=7 in 0.56 s while writer pid=54 stayed alive). Same direct-child-only pattern as R1; short-lived in practice and killed on Docker PID 1 exit.
