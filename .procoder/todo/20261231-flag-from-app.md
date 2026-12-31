@@ -73,6 +73,7 @@ criteria 4/4 met
 
 4159abd critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-flag-from-app/critic-4159abd.json
 criteria 4/4 met
+
 1. [N1] `glossary.py:249` — nit: _without() has two minor prompt-cleanup misses: (a) it matches NFC-folded `gone` terms against raw `prompt` without normalizing `prompt` to NFC, so flagging NFC 'Café' against a file with NFD 'Cafe\u0301' removes the entry from `names` but leaves 'Cafe\u0301' in `initial_prompt`; (b) removing the first item of a semicolon-delimited list ('Names: Quorra; Kaede.') leaves a stray semicolon ('Names:; Kaede.').
 2. [N2] `glossary.py:223` — nit: read_flags() checks isinstance(r.get('entry'), str) but does not require isinstance(r.get('value'), str) when r['field'] == 'hard_fixes'. A manually corrupted flag record with value=null is accepted without raising ValueError and leaves the hard_fix active in glossary.load() instead of failing closed.
 3. [N3] `glossary.py:217` — nit: read_flags() opens GLOSSARY_DIR/.flagged/<show>.json without os.O_NOFOLLOW, unlike review_glossary._load() and contribute._keep(). Low risk since GLOSSARY_DIR is operator-owned.
