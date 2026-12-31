@@ -1,6 +1,6 @@
 # fix(export): one-time repair of 30 episodes with sung .srt lines
 
-Status: open
+Status: closed 2026-12-31
 Created: 2026-12-31
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,15 +14,42 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-sung, branch fix/sung-lines-overr
 
 ## Acceptance criteria
 
-- [ ] Without the override the tool behaves as before.
-- [ ] With it, only listed episodes may drop uncovered cues, and each dropped cue is printed.
-- [ ] A listed episode refused for another reason stays refused.
-- [ ] `procoder check` has no blocking finding and the suite passes.
-- [ ] A cue is dropped outside a song only when the approved-cue list names that exact episode, time and text; anything else in the episode still blocks it.
+- [x] Without the override the tool behaves as before.
+- [x] With it, only listed episodes may drop uncovered cues, and each dropped cue is printed.
+- [x] A listed episode refused for another reason stays refused.
+- [x] `procoder check` has no blocking finding and the suite passes.
+- [x] A cue is dropped outside a song only when the approved-cue list names that exact episode, time and text; anything else in the episode still blocks it.
 
 User decision 2026-12-31 (after the first reviews): also allow these cues, one by one, on top of the song rule. Add an approved-cue list (exact episode key, start time and text; no patterns, no show-wide entry) that lets exactly that cue be dropped, including after the last dialogue line. Entries: the 9 One Pace opening cues marked "Probably" in your table (S17E05, S17E06, S27E01, S27E02, S27E03 x2, S27E05 x2, S27E06), and every blocking tail cue of SAO S01E04, S01E05, S01E25 and One Pace S36E29, S36E31. NOT approved: JoJo S01E14, SAO S01E02 and S01E03, One Pace S36E30 and S36E32. Write it to the notes folder beside the episode list; the dry run should rebuild 25 of the 30.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=5d280a7124c1a9f70cd9bfc67da28edeb8a0b932ac1e9e980550f4f54c478869 -->
+
+Head: 67bece93b04abb1ac6d9db4a3a25f326c28d5eb2
+Criteria sha256: b0a5b7179424163129ccea428a4082c3294c70bdfa2aa90800528ae41971b0f8
+
+- reviewer: dubtitlerr-reviewer; review_sha 3f395f9c819f2dca24c176f873603b51b06eb081; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-sung-lines-override/reviewer-3f395f9.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha 3d944cd94a94a17c40e080b8c6829387431e4a47; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-sung-lines-override/critic-3d944cd.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53011564987/job/164142430000 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53011564987/job/164142429981 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53011564987/job/164142429784 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/164142659485                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53011568158/job/164142437788 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53011568158/job/164142437781 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53011568158/job/164142437523 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53011568158/job/164142437886 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53011568158/job/164142437775 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53011568158/job/164142437706 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -96,16 +123,19 @@ prior findings: F1 fixed, F2 fixed, F3 confirmed
 
 a766baa reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-sung-lines-override/reviewer-a766baa.json
 criteria 5/5 met
+
 1. [R1] `.procoder/todo/20261231-sung-lines-override.md:24` — info: The heading 'Acceptance criteria (addition)' makes `close-gate --criteria-hash` exit 2 ('more than one Acceptance criteria heading'), so the task cannot be closed by close-gate until the lead folds that criterion into the original criteria checklist (or renames the heading to h3). Not a code defect: the code itself is PASS. Evidence for criterion 5 cites close-gate --criteria-hash failing for the same reason.
 
 a766baa critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-sung-lines-override/critic-a766baa.json
 criteria 5/5 met
 prior findings: R1 confirmed
+
 1. [N1] `tools/derive_published_srt.py:110` — info: read_approved() uses str.isdecimal() so non-ASCII Unicode digits parse to int (probe T6: Arabic-Indic 100 matched start_ms 100), and blocked_cues() matches (cue.start, cue_words(cue)) without end_ms (probe T4: same start+text with 60s end dropped). Neither violates the task spec (episode, start time, text); noting for completeness.
 
 3d944cd critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-sung-lines-override/critic-3d944cd.json
 criteria 5/5 met
 prior findings: R1 fixed
+
 1. [N1] `tools/derive_published_srt.py:110` — info: Unchanged from a766baa: read_approved() uses str.isdecimal() (accepting non-ASCII Unicode digits) and blocked_cues() matches (cue.start, cue_words(cue)) without end_ms, matching the task spec (episode, start time, text).
 
 3f395f9 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-sung-lines-override/reviewer-3f395f9.json
