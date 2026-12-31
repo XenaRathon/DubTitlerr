@@ -762,6 +762,23 @@ def test_an_append_on_a_reviewed_episode_waits_for_confirmation():
     assert len(once["pending"]) == 1
 
 
+@pytest.mark.parametrize("append_first", [True, False])
+def test_an_append_and_an_edit_of_the_last_checked_line_conflict_in_either_order(append_first):
+    rec = checked_record()
+    append = {
+        "op": "add",
+        "id": rr.new_line_id(),
+        "after_line_id": None,
+        "line": {"start_ms": 8000, "end_ms": 9000, "text": "A closing line."},
+    }
+    edit = edit_op(rec["lines"][-1], text="We reach the harbor.")
+    first, second = (append, edit) if append_first else (edit, append)
+    waiting = rr.submit_proposal(rec, [first], PEER_A, AT)
+    waiting = rr.load_record(rr.dumps_record(waiting))
+    with pytest.raises(rr.PendingConflictError):
+        rr.submit_proposal(waiting, [second], PEER_B, AT2)
+
+
 def test_an_add_after_a_checked_line_waits_but_after_an_unchecked_line_applies():
     rec = json.loads(json.dumps(record()))
     rec["lines"][0]["checked"] = True

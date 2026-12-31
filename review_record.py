@@ -1143,7 +1143,11 @@ def submit_proposal(record: dict, ops: list[dict], peer: str, at: str, *, base: 
     for entry in pending:
         if entry["base"] != current_base:
             continue
-        if set(entry["line_ids"]) & touched:
+        # Stored line_ids only include explicit anchors. Resolve an append's implicit
+        # last-line anchor against the same base as the incoming proposal.
+        waiting = _referenced_existing_ids(entry["ops"], rec["lines"])
+        waiting.update(entry["line_ids"])
+        if waiting & touched:
             raise PendingConflictError("another pending proposal already waits on the same checked line and base")
 
     pending_id = "p_" + base64.b32encode(secrets.token_bytes(16)).decode("ascii").rstrip("=")
