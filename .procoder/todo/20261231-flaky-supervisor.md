@@ -1,6 +1,6 @@
 # test: fix the flaky supervisor loop test (#440)
 
-Status: open
+Status: closed 2026-12-31
 Created: 2026-12-31
 Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,11 +14,38 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-440, branch fix/flaky-supervisor-
 
 ## Acceptance criteria
 
-- [ ] The cause is stated with file:line.
-- [ ] The test passes 50 consecutive runs and still fails if the supervisor stops failing loudly.
-- [ ] `procoder check` has no blocking finding.
+- [x] The cause is stated with file:line.
+- [x] The test passes 50 consecutive runs and still fails if the supervisor stops failing loudly.
+- [x] `procoder check` has no blocking finding.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=d286878ba02565500763c9a13caf10a6925adc2db83844d705e8737c18ec50da -->
+
+Head: de2bee55febcbd8e6f66ebd662d039387fc17227
+Criteria sha256: f76476a8803ca990ef94943426267c42362668d3f2006df5af54aac7551d409f
+
+- reviewer: dubtitlerr-reviewer; review_sha aa8fb6a8116353bbe1a12b7d4b03063baa5466f9; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-flaky-supervisor/reviewer-aa8fb6a.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: dubtitlerr-critic; review_sha aa8fb6a8116353bbe1a12b7d4b03063baa5466f9; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-flaky-supervisor/critic-aa8fb6a.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53035064637/job/164220588411 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53035064637/job/164220588771 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53035064637/job/164220588816 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/164220812296                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53035069688/job/164220599738 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53035069688/job/164220598892 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53035069688/job/164220599387 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53035069688/job/164220599257 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53035069688/job/164220599294 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53035069688/job/164220599228 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -80,9 +107,11 @@ prior findings: R1 confirmed
 
 aa8fb6a reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-flaky-supervisor/reviewer-aa8fb6a.json
 criteria 3/3 met
+
 1. [I1] `container_run.sh:76` — info: Trade-offs escalated by the coder and noted for the lead: (1) a review server that is still draining at 8 s on SIGTERM is SIGKILLed so fail-loud and default-grace docker stop exit inside 10 s, cutting short review_server.py's 10 s drain budget (whereas soft stop on a merge pass still allows in-flight merge work to finish). (2) A merge pass's own grandchildren (python children of `sh merge_pass.sh`) are still not signalled directly by kill_child on the die path and exit with the container restart in Docker. (3) dash is not installed in this environment so tests ran under `sh` = bash; coder flagged this unverified item in Result.
 
 aa8fb6a critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-flaky-supervisor/critic-aa8fb6a.json
 criteria 3/3 met
 prior findings: I1 confirmed, F1 fixed, N2 fixed, N3 fixed, N1 confirmed
+
 1. [D1] `container_run.sh:76` — info: Unverified dash behaviour in the image: under bash (`sh` here, including `bash --posix`), exited background children are reaped before `kill -0 "$child_pid"` runs, so normal fail-loud exits in 0.26 s (Probe A). Under raw POSIX `kill(2)`, an unreaped zombie still returns 0 (verified via Python `os.kill(zombie, 0)` -> True). Because dash is unavailable in this environment (flagged in the coder's Result and reviewer I1), whether dash in `mccloud/subgen:2026.06.2` auto-reaps before `kill -0` or polls the full 8 s on every child exit is unverified.
