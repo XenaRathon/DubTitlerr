@@ -18,12 +18,9 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-sung, branch fix/sung-lines-overr
 - [ ] With it, only listed episodes may drop uncovered cues, and each dropped cue is printed.
 - [ ] A listed episode refused for another reason stays refused.
 - [ ] `procoder check` has no blocking finding and the suite passes.
+- [ ] A cue is dropped outside a song only when the approved-cue list names that exact episode, time and text; anything else in the episode still blocks it.
 
 User decision 2026-12-31 (after the first reviews): also allow these cues, one by one, on top of the song rule. Add an approved-cue list (exact episode key, start time and text; no patterns, no show-wide entry) that lets exactly that cue be dropped, including after the last dialogue line. Entries: the 9 One Pace opening cues marked "Probably" in your table (S17E05, S17E06, S27E01, S27E02, S27E03 x2, S27E05 x2, S27E06), and every blocking tail cue of SAO S01E04, S01E05, S01E25 and One Pace S36E29, S36E31. NOT approved: JoJo S01E14, SAO S01E02 and S01E03, One Pace S36E30 and S36E32. Write it to the notes folder beside the episode list; the dry run should rebuild 25 of the 30.
-
-## Acceptance criteria (addition)
-
-- [ ] A cue is dropped outside a song only when the approved-cue list names that exact episode, time and text; anything else in the episode still blocks it.
 
 ## Evidence
 
@@ -96,3 +93,7 @@ criteria 4/4 met
 deee17e critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-sung-lines-override/critic-deee17e.json
 criteria 4/4 met
 prior findings: F1 fixed, F2 fixed, F3 confirmed
+
+a766baa reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-sung-lines-override/reviewer-a766baa.json
+criteria 5/5 met
+1. [R1] `.procoder/todo/20261231-sung-lines-override.md:24` — info: The heading '## Acceptance criteria (addition)' makes `close-gate --criteria-hash` exit 2 ('more than one ## Acceptance criteria heading'), so the task cannot be closed by close-gate until the lead folds that criterion into the original criteria checklist (or renames the heading to h3). Not a code defect: the code itself is PASS. Evidence for criterion 5 cites close-gate --criteria-hash failing for the same reason.
