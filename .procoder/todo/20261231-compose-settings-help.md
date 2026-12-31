@@ -18,3 +18,27 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-339, branch docs/settings-help. I
 - [ ] `procoder check` has no blocking finding and the settings tests pass.
 
 ## Evidence
+
+## Result
+
+Three of the four points of #339 are fixed. The fourth, the 0.5.3 CHANGELOG line, needs the lead: `CHANGELOG.md` is outside `Owns:`. All four were still true at `ae2930f9`; none had been fixed already. No behaviour change. Not pushed. Reader: a self-hosting user editing `compose.yaml` or reading Settings.
+
+1. **No `compose.yaml` lines for `VERIFY`, `REPAIR`, `DUB_FANSUB_LOOK`** (verified: none in the `environment:` block at `ae2930f9`). Added three commented lines. `VERIFY` and `REPAIR` sit in their own "stage switches" block, because `REPAIR: "0"` stops delivery and the "optional flags" header calls `"0"` the old behaviour.
+2. **`DUB_FANSUB_FONT` help said "merged signs"** (`settings_registry.py:108`). The font goes on the `Dubtitles` dialogue style (`dub_signs_merge.py`, `_resolve_dialogue_font_choice` and `base.styles["Dubtitles"]`). New help says so, with the limit: common fonts, plus fonts attached to the video in mux mode, otherwise Trebuchet MS.
+3. **`compose.yaml:28` example `DUBTITLERR_TAG=v0.4.7`.** Now `vX.Y.Z` from the Releases page, so it cannot go stale.
+4. **The 0.5.3 CHANGELOG says `DUB_FANSUB_LOOK` can be set in Settings** (`CHANGELOG.md:198`). It is registered with `_add`, and its registry entry has `editable: False`. The correction is in `changelog.d/settings-help.md`.
+
+**For the lead:** edit `CHANGELOG.md:198` if the old entry should be corrected in place. Suggested text:
+
+> - **To set `VERIFY` or `REPAIR`**, use Settings, or add the line to the `environment:` block of `compose.yaml`. `DUB_FANSUB_LOOK` can only be set in `compose.yaml`. A line in `.env` alone does not reach the container.
+
+Also outside `Owns:`: `skills/dubtitlerr-documentation/references/canonical-facts.md:12` still says the Quickstart pins `v0.4.7`.
+
+Checks:
+
+- Parsed `compose.yaml` is identical before and after. With the three new lines uncommented, each reads as `"1"` under `services.dubtitlerr.environment`.
+- A value saved in Settings overrides the compose line: `review_settings_write.py`, `export_assignments` exports stored values over the container environment.
+- Settings tests with the compose and retired-admin tests: 291 passed.
+- Full suite, `python -m pytest -n auto`: 9529 passed, 2 skipped.
+- documentation-writer and humanize passes on the added lines.
+- `procoder check --paths-from` on the four changed files: 4 clean, 0 unformatted, 0 blocking (4 info hygiene findings, none on changed lines).

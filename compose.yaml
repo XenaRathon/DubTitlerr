@@ -25,7 +25,8 @@
 
 services:
   dubtitlerr:
-    # Beta status: pin a release tag (e.g. DUBTITLERR_TAG=v0.4.7 in .env)
+    # Beta status: pin a release tag (DUBTITLERR_TAG=vX.Y.Z in .env, with a tag
+    # from the GitHub Releases page)
     # instead of :latest if you want reproducible version stamps.
     image: ghcr.io/xenarathon/dubtitlerr:${DUBTITLERR_TAG:-latest}
     # Only used by `docker compose up --build` / `docker compose build`;
@@ -74,6 +75,11 @@ services:
       # KEEP_LANGS: eng,en,und, # mux mode: languages kept. Add dut,nld,nl to keep Dutch tracks (0.3.0 kept them)
       # MUX_BACKUP_DAYS: "14" # mux mode: days to keep each original; "0" deletes it once the mux is verified
       # MUX_BACKUP_MIN_FREE_PCT: "10" # mux mode: free-space floor in percent; "0" turns the floor off
+      # DUB_FANSUB_LOOK: "1" # "0": when the fansub font is used, keep the default bold, italic and size. Settings only shows this one
+
+      # --- stage switches (both on by default). A value saved in Settings wins over the line here. ---
+      # VERIFY: "1" # "0": skip the per-show glossary check; unchecked names stay pending (arc tagging has its own switch)
+      # REPAIR: "1" # "0": hold episodes before repair, so no subtitle is delivered until it is back on
 
       # --- optional flags (CHANGELOG.md, "Optional flags"). Only variables listed in
       # this block reach the container. The values below are the DECIDED DEFAULTS
