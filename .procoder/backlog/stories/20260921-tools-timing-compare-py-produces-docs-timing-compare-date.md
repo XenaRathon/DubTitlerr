@@ -23,3 +23,9 @@ Delivered by Task 18 and 19 of `.procoder/plans/v0-2-0-hardening.md` (sprint 014
 
 <!-- Filled at close time: the commands run and what their output proved,
      one line per criterion. Empty evidence keeps the story open. -->
+
+## Outcome
+
+2026-11-05, user decision (#51); recorded 2026-12-31.
+
+Folded into the reference-lines real-media test, where one run uses `tools/timing_compare.py`'s drift fit. The criterion was not met: there is no `docs/timing-compare/`. Phase-1 timing gating is dropped as a separate goal.

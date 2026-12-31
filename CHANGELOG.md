@@ -1041,6 +1041,8 @@ COMPLETE`. It prints `MERGE PASS INCOMPLETE: failed-stage scan error`. Counts fr
 
 ## 0.2.1 - 2026-09-24
 
+**Correction (2026-11-05):** not tagged; these fixes first shipped in v0.2.2.
+
 Release-integrity and fail-closed hardening driven by the v0.2.0 adversarial release review
 (findings B1–B9; the original review file is missing — a labeled reconstruction plus a
 post-review evidence log in `docs/Adversarial Reviews/` document the findings and this
@@ -1124,6 +1126,8 @@ in `.procoder/plans/v0-2-0-hardening.md` (sprints 010-015).
   a real-socket HTTP integration test covers auth, slow reads and the concurrency bound
   (S-15); a heartbeat file, a GET /healthz route and a Docker HEALTHCHECK let liveness be
   checked without inferring it from an idle-looking container (S-16).
+  - **Correction (2026-12-31):** the heartbeat helper, `/healthz` route and HEALTHCHECK shipped,
+    but no pipeline loop wrote the heartbeat, so `/healthz` reported 503. Fixed in 0.4.0.
 - S-17 through S-20 (sprint 014, Measurement): tools/timing_compare.py's real-media
   validation (T12) runs on 3 representative shows with a written go/no-go report, and
   specs/timing-compare/tasks.md's stale checklist is reconciled with what already shipped
@@ -1132,6 +1136,8 @@ in `.procoder/plans/v0-2-0-hardening.md` (sprints 010-015).
   FFMPEG_TIMEOUT's default is raised from 600 s to 1800 s, measured too short against a
   556 MB episode on the production NFS mount (S-19); the signs/songs-extraction prototype
   (tools/sns_extract.py) is built read-only with a false-positive inventory (S-20).
+  - **Correction (2026-11-05):** the three-show T12 run and go/no-go report did not happen. It is
+    folded into the reference-lines real-media test.
 - S-21 and S-22 (sprint 015, Release): the osv-scanner/pyproject extractor gap is
   tracked and the uv.lock scanning decision recorded (S-21); the 0.2.0 release itself
   (S-22).

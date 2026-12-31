@@ -1,6 +1,6 @@
 # A tracked issue (GitHub issue or `.procoder/backlog` entry) records the osv-scanner/`pyproject.toml` extractor gap, with a recorded decision on scanning `uv.lock` directly.
 
-Status: open
+Status: done 2026-12-31
 Created: 2026-09-21
 Epic: v0-2-0-hardening
 Sprint: -
@@ -17,9 +17,17 @@ Delivered by Task 23 of `.procoder/plans/v0-2-0-hardening.md` (sprint 015); the 
 <!-- Each criterion is testable. Check a box ONLY when it is verifiably
      true — the closer will ask for the evidence. -->
 
-- [ ] A tracked issue (GitHub issue or `.procoder/backlog` entry) records the osv-scanner/`pyproject.toml` extractor gap, with a recorded decision on scanning `uv.lock` directly.
+- [x] A tracked issue (GitHub issue or `.procoder/backlog` entry) records the osv-scanner/`pyproject.toml` extractor gap, with a recorded decision on scanning `uv.lock` directly.
 
 ## Evidence
 
 <!-- Filled at close time: the commands run and what their output proved,
      one line per criterion. Empty evidence keeps the story open. -->
+
+- [azrtydxb/procoder#301](https://github.com/azrtydxb/procoder/issues/301), "procoder does not scan uv.lock for Python dependency security checks", records the gap; `gh issue view 301 --repo azrtydxb/procoder` shows it CLOSED (2026-10-16). The decision to scan `uv.lock` directly is in `.github/workflows/ci.yml:186-199` (job `osv-scan`, `--lockfile=./uv.lock`).
+
+## Outcome
+
+2026-11-05, user decision (#51); recorded 2026-12-31.
+
+Done. The upstream issue exists and is now closed upstream, and CI scans `uv.lock` directly.

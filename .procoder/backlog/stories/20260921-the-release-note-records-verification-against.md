@@ -23,3 +23,9 @@ Delivered by Task 24 of `.procoder/plans/v0-2-0-hardening.md` (sprint 015); the 
 
 <!-- Filled at close time: the commands run and what their output proved,
      one line per criterion. Empty evidence keeps the story open. -->
+
+## Outcome
+
+2026-11-05, user decision (#51); recorded 2026-12-31.
+
+Superseded; the criterion was not met. The S-17 media run was folded into the reference-lines real-media test. The R-2 live revalidation was dropped (user: the S33 playback symptom fixed itself and was the player, not the dubtitles).
