@@ -1,6 +1,6 @@
 # chore(tests): make the slowest tests fast enough that CI stops timing out
 
-Status: open
+Status: closed 2026-12-31
 Created: 2026-12-30
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer)
@@ -14,10 +14,36 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-speed, branch chore/test-speed. C
 
 ## Acceptance criteria
 
-- [ ] Serial suite time is cut by at least a quarter, measured before and after on the same machine.
-- [ ] No assertion or test case is removed; the suite passes.
+- [x] Serial suite time is cut by at least a quarter, measured before and after on the same machine.
+- [x] No assertion or test case is removed; the suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=268c6db53c22179078f4b463e29a2e7107782341b8b85a043b21ab261a7705b1 -->
+
+Head: 37f0f5d9e1c42bf2c357db943d8bf91a2454277b
+Criteria sha256: 4e1867f2a4d8876dde678b15033ec34c2504e9a9491811476bd47070eb9c3409
+
+- reviewer: dubtitlerr-reviewer; review_sha f6cfce8de77e800b672603f77d9c1d206461d930; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-test-speed/reviewer-f6cfce8.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52892482208/job/163747597651 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52892482208/job/163747597348 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52892482208/job/163747597708 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163747814102                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52892484179/job/163747598794 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52892484179/job/163747598820 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52892484179/job/163747598462 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52892484179/job/163747598840 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52892484179/job/163747598754 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52892484179/job/163747598825 |
+
+<!-- close-gate:end -->
 
 ## Result
 
