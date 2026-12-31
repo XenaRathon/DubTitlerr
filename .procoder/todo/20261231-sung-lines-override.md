@@ -19,6 +19,12 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-sung, branch fix/sung-lines-overr
 - [ ] A listed episode refused for another reason stays refused.
 - [ ] `procoder check` has no blocking finding and the suite passes.
 
+User decision 2026-12-31 (after the first reviews): also allow these cues, one by one, on top of the song rule. Add an approved-cue list (exact episode key, start time and text; no patterns, no show-wide entry) that lets exactly that cue be dropped, including after the last dialogue line. Entries: the 9 One Pace opening cues marked "Probably" in your table (S17E05, S17E06, S27E01, S27E02, S27E03 x2, S27E05 x2, S27E06), and every blocking tail cue of SAO S01E04, S01E05, S01E25 and One Pace S36E29, S36E31. NOT approved: JoJo S01E14, SAO S01E02 and S01E03, One Pace S36E30 and S36E32. Write it to the notes folder beside the episode list; the dry run should rebuild 25 of the 30.
+
+## Acceptance criteria (addition)
+
+- [ ] A cue is dropped outside a song only when the approved-cue list names that exact episode, time and text; anything else in the episode still blocks it.
+
 ## Evidence
 
 ## Result
