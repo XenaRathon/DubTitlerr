@@ -104,6 +104,14 @@ def test_a_flagged_name_inside_a_longer_name_leaves_that_one(path):
         ),
         ("Kaede Morisato, english, English Harbor", "Kaede Morisato, English Harbor"),
         ("They speak English in the harbor.", "They speak English in the harbor."),
+        (
+            "This is X. Spell names correctly: English, Kaede Morisato. Attack names: Lantern Strike, English.",
+            "This is X. Spell names correctly: Kaede Morisato. Attack names: Lantern Strike.",
+        ),
+        (
+            "Spell names correctly: Kaede Morisato, English. Transcribe naturally.",
+            "Spell names correctly: Kaede Morisato. Transcribe naturally.",
+        ),
     ],
 )
 def test_only_whole_list_items_leave_the_prompt(path, prompt, expected):

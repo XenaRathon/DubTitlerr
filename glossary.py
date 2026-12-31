@@ -246,16 +246,22 @@ def drop_flagged(cfg: dict, records: list) -> dict:
 
 
 def _without(prompt: str, gone: set) -> str:
-    """``prompt`` without the items of its name list that are in ``gone`` (folded). Only whole comma-separated items are
-    dropped: the list is what follows the last colon, or the whole prompt without one. Prose is never edited."""
-    head, colon, tail = prompt.rpartition(":")
-    stop = "." if tail.rstrip().endswith(".") else ""
-    items = [item.strip() for item in tail.rstrip().removesuffix(".").split(",")]
-    kept = [item for item in items if flag_key("names", item)[1] not in gone]
-    if len(kept) == len(items):
+    """``prompt`` without the items of its name lists that are in ``gone`` (folded). Only whole list items are dropped:
+    what stands between a label's colon or a comma and the next comma or sentence end. A prompt without a ``label:`` is
+    one list. Prose is never edited."""
+    if not gone:
         return prompt
-    listed = ", ".join(kept) + stop if kept else ""
-    return f"{head}{colon} {listed}".rstrip() if colon else listed
+    label = re.search(r":\s", prompt)
+    start = label.start() if label else 0
+    terms = "|".join(map(re.escape, sorted(gone, key=len, reverse=True)))
+    item = re.compile(rf"(?<![^:,])\s*(?<!\w)(?:{terms})\s*(?=,|$|[.;](?:\s|$))", re.I)
+    text = item.sub(lambda m: "" if m.start() >= start else m.group(), prompt)
+    if text == prompt:
+        return prompt
+    text = re.sub(r"\s*,(?:\s*,)+", ",", text)  # two commas left side by side
+    text = re.sub(r":\s*,", ":", text)
+    text = re.sub(r"\s*,\s*(?=[.;]|$)", "", text)
+    return re.sub(r":\s*\.(?=\s|$)", ":", text).strip()
 
 
 def load(path: str) -> dict:
