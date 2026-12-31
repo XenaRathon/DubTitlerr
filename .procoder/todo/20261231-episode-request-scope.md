@@ -40,11 +40,12 @@ The floor (`MINE_MIN_COUNT`) and the lowercase-word gate apply to the tally over
 - Criterion 1: `test_reuse_reads_only_the_new_episode_and_counts_the_others_too`, `test_reuse_does_not_reprobe_an_episode_with_no_fansub_track`, `test_only_a_scoped_request_lets_the_miner_reuse_its_last_read`. With real `ffmpeg` on a four-video show, the second `--reuse` run took 3 from the last mine and read only the corrupt one.
 - Criterion 2: `test_reuse_writes_the_same_glossary_as_reading_everything` compares the two files, including the lowercase gate and the review queue. Without `--reuse` every video is read, as before. `glossary_acquire.py` reads transcripts and `glossary_verify.py` reads names, so neither opens videos.
 - Criterion 3: `python -m pytest -n auto`, 8 workers: 9590 passed, 2 skipped. `ruff check .` passes. `procoder check --paths-from` on the 6 changed files: 0 unformatted, 0 blocking.
-- TDD: the new behaviour's tests failed before the code.
+- TDD, rechecked in a scratch copy: with the old `mine_glossary.py`, the 8 reuse tests fail, including both cited under criterion 1. `test_without_reuse_every_video_is_read_again`, `test_reuse_stops_counting_an_episode_subtitled_since` and the five `test_a_failed_read_is_tried_again` cases pass there; they guard against regressions. With the failed-read check removed from the new code, all five cases fail. The scoped case of the `gen_loop.sh` test failed before the change.
 
 ### Limits
 
 - A show with no record yet, including one mined before this update, is read in full once.
 - A video that keeps failing is tried again on each request, as before.
-- A video replaced with the same size and modification time keeps its old counts until a sweep reads it. With `LIBRARY_SWEEP` off no sweep does; deleting `.mined/` forces a re-read.
+- A video replaced with the same size and modification time keeps its old counts until a sweep reads it. A whole-show request also reads everything again. With `LIBRARY_SWEEP` off no sweep runs; deleting `.mined/` forces a re-read.
+- If the storage lists nothing for one season folder during a sweep, that season's records are dropped and the next request reads it again.
 - Not tried on slow or failing storage.
