@@ -132,7 +132,9 @@ class FakeIntake(Server):
             return 400, {"error": "Invalid result"}
         if result["state"] == "published" and not re.fullmatch(PR_URL, result.get("pr_url", "")):
             return 400, {"error": "Invalid result"}
-        if i["state"] == "queued":
+        if result.get("kind") not in (None, "lines", "review", "glossary"):
+            return 400, {"error": "Invalid result"}
+        if i["state"] == "queued" or (i["state"] == "waiting_second_install" and result["state"] in ("published", "refused")):
             i["state"], i["result"] = result["state"], result
             return 200, {"ok": True}
         return (200, {"ok": True}) if i["result"] == result else (409, {"error": "Already"})

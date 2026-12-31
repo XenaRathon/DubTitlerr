@@ -35,6 +35,7 @@ MAX_BODY_BYTES = 1024 * 1024  # the intake's own cap
 MAX_PART_BYTES = 200  # a file name holds 255: this leaves room for the suffixes and the temporary names
 MAX_REASONS, MAX_REASON_CHARS = 50, 300
 BLOCKLIST = "blocklist.json"
+REMOVALS = "removals.jsonl"  # glossary entries flags took out (#232); not `.json`, which the repository reads as a show
 _GIT_SHORT_NAME = re.compile(r"git~\d", re.IGNORECASE)
 _SUFFIXES = (".ass.xz", ".ass", ".srt", review_record.REVIEW_SUFFIX)
 _ENVELOPE = {"schema", "kind", "app_version", "rights_text_version", "payload"}
@@ -92,8 +93,8 @@ def parse(body: bytes) -> tuple:
     if not (isinstance(data, dict) and set(data) == _ENVELOPE and type(data["schema"]) is int and data["schema"] == 1):
         raise Refused(f"bad_submission: expected exactly {', '.join(sorted(_ENVELOPE))}, with schema 1")
     kind, payload = data["kind"], data["payload"]
-    if kind not in ("lines", "glossary"):
-        raise Refused("unsupported_kind: only lines and glossary submissions are taken")
+    if kind not in ("lines", "glossary", "flag"):
+        raise Refused("unsupported_kind: only lines, glossary and flag submissions are taken")
     if not isinstance(payload, dict):
         raise Refused("bad_submission: payload must be an object")
     return kind, payload
@@ -361,6 +362,45 @@ def _run_script(root: Path, script: str) -> str | None:
     return None if result.returncode == 0 else (result.stderr or result.stdout).strip() or "failed"
 
 
+def removals(root: Path) -> list:
+    """What flags have removed from the glossary repository. Only a missing file means nothing was."""
+    path = _path(root, REMOVALS)
+    if not os.path.lexists(path):
+        return []
+    try:
+        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except (OSError, ValueError) as exc:
+        raise RepoError(f"cannot read {REMOVALS}: {exc}") from exc
+    if not all(
+        isinstance(r, dict)
+        and all(isinstance(r.get(name), str) for name in ("show_file", "field", "entry"))
+        and isinstance(r.get("restored"), bool)
+        and (r["field"] != "hard_fixes" or isinstance(r.get("value"), str))
+        for r in records
+    ):
+        raise RepoError(f"{REMOVALS} is not a list of removals")
+    return records
+
+
+def _without_removed(shared: dict, records: list) -> list:
+    """Take out of a share copy what flags removed from this show; returns the spellings left out."""
+    gone, left_out = set(), []
+    for record in records:
+        entry = _fold(record["entry"])
+        if record["field"] == "hard_fixes":
+            fixes = shared.get("hard_fixes", {})
+            for key in [k for k, v in fixes.items() if (_fold(k), _fold(v)) == (entry, _fold(record["value"]))]:
+                del fixes[key]
+                left_out.append(key)
+        else:
+            gone.add(entry)
+    for field in ("names", "phrases", "exact_only"):
+        if field in shared:
+            left_out += [item for item in shared[field] if _fold(item) in gone and field != "exact_only"]
+            shared[field] = [item for item in shared[field] if _fold(item) not in gone]
+    return left_out
+
+
 def apply_glossary(root: Path, payload: dict) -> Change:
     """Merge one `glossary` submission into `root`: it only adds, and only what the shared format allows."""
     root = Path(root)
@@ -386,6 +426,9 @@ def apply_glossary(root: Path, payload: dict) -> Change:
     if before:
         raise RepoError(f"the glossary repository fails its own check: {before[:MAX_REASON_CHARS]}")
 
+    removed = [r for r in removals(root) if not r["restored"] and _fold(r["show_file"]) == _fold(name)]
+    left_out = _without_removed(shared, removed)
+
     # The ordinary-word rule (#230) on the new names only: the published ones are the repository's business, and only
     # the names are passed, so nothing a sender marked as verified or curated can shield them.
     have = {_fold(item) for item in local.get("names", []) if isinstance(item, str)}
@@ -400,6 +443,8 @@ def apply_glossary(root: Path, payload: dict) -> Change:
 
     merged, report = community_glossary.merge_into(local, shared)
     notes = (f"ordinary words not added: {', '.join(dropped)}",) if dropped else ()
+    if left_out:
+        notes += (f"removed by flags, not added again: {', '.join(left_out)}",)
     if not any(report["added"][field] for field in _TERM_FIELDS) and not (local and report["added"]["fields"]):
         raise Refused("nothing_new: it adds nothing to the published glossary", *notes)
     original = path.read_bytes() if local else None
