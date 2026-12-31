@@ -1,6 +1,6 @@
 # docs: compose.yaml and settings help for stage switches and fansub font (#339)
 
-Status: open
+Status: closed 2026-12-31
 Created: 2026-12-31
 Type: code
 Assigned: coder (dubtitlerr-writer), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,10 +14,36 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-339, branch docs/settings-help. I
 
 ## Acceptance criteria
 
-- [ ] Every point of #339 that is still true is fixed, and each already-fixed point is named with its proof.
-- [ ] `procoder check` has no blocking finding and the settings tests pass.
+- [x] Every point of #339 that is still true is fixed, and each already-fixed point is named with its proof.
+- [x] `procoder check` has no blocking finding and the settings tests pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=8bc5557bb0fdb3f199cb3fd59dcfa50bcadeb4555cf903ef2eeaf7006339b210 -->
+
+Head: eaca077918e3cbf4f7638b0a622acd2eea92291f
+Criteria sha256: 2b00d8212e026f89cac4361068f9b71d77782bc51ab925b04f818ba46c139115
+
+- reviewer: dubtitlerr-reviewer; review_sha 4a3745dbb7774f59a73c73cff61946916acf132c; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-compose-settings-help/reviewer-4a3745d.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53016430583/job/164158651739 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53016430583/job/164158652116 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53016430583/job/164158652133 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/164158938927                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53016433084/job/164158655120 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53016433084/job/164158654747 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53016433084/job/164158655236 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53016433084/job/164158655343 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53016433084/job/164158655231 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53016433084/job/164158655101 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -47,4 +73,5 @@ Checks:
 
 4a3745d reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-compose-settings-help/reviewer-4a3745d.json
 criteria 2/2 met
+
 1. [I1] `CHANGELOG.md:198` — info: Point 4 of #339 (CHANGELOG.md:198 wrongly saying DUB_FANSUB_LOOK is editable in Settings) is not fixed in CHANGELOG.md itself because CHANGELOG.md is outside Owns:. The coder supplied the corrected fragment and the exact suggested line for the lead to apply, so this passes review for the writer's scope, but the lead should apply the suggested edit to CHANGELOG.md:198 before closing or consider point 4 handled only in changelog.d.
