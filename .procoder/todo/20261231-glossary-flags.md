@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: tools/submission_job.py, tools/submission_content.py, a new flags module under tools/ if needed, their tests, docs/submission-job.md, changelog.d/, .procoder/todo/
 Review: full
-Route: liaison
+Route: none
 
 ## Description
 
@@ -67,3 +67,15 @@ Also verified: on a scratch clone of the shared glossary repository, a removal t
 5. **Waiting flags never expire** and each holds one of the intake's 1,000 open places. Deleting its text at the intake withdraws it.
 6. **Abuse limit:** two networks, for example one person with a VPN, can remove any unprotected entry.
 7. **For #231:** a removal changes the shared repository only; an install that already merged the entry keeps it.
+
+## Review
+
+15ebda9 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-glossary-flags/reviewer-15ebda9.json
+criteria 2/2 met
+
+15ebda9 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-glossary-flags/critic-15ebda9.json
+criteria 2/2 met
+1. [N1] `tools/submission_job.py:310` — nit: When a waiting report R1 is withdrawn by deleting its body at the intake, _another_network correctly ignores R1, but R1 stays in `waiting`. If R2 and R3 later trigger removal, R1 is still recorded in removals.jsonl's `reports` list and queued in state.outbox (receiving a 409 from the intake since it was already refused as 'removed'). Pruning withdrawn entries from `waiting` avoids recording a withdrawn report as a cause.
+2. [N2] `tools/submission_content.py:385` — nit: _without_removed pools all non-hard_fixes removals into a single `gone` set and filters names, phrases, and exact_only against it. Verified: removing 'Quorra' from `phrases` alone causes future glossary shares to drop 'Quorra' from `names` and `exact_only` too (left_out=['Quorra', 'Quorra']), unlike apply_removal which removes per field and keeps exact_only when the term stays in the other field.
+3. [N3] `tools/submission_job.py:307` — nit: Repeated waiting reports from the same ip_hash (e.g. differing only in casing or whitespace) are all appended to state.flags[target.key] rather than keeping one waiting entry per network. _another_network still counts them as one network and intake rate limits bound volume, so this is non-blocking.
+4. [I1] `tools/glossary_flags.py:217` — info: Verified safety properties: (a) wiki_check reads wiki addresses only from SHARED_ONLY_WIKIS or shipped glossaries/, never the shared repository; (b) _titles includes redirects and bounds pagination at 200 pages via glossary_verify._http_json (scheme/IP vetting + timeout) and parse_allpages; (c) removals.jsonl records no ip_hash; (d) parse_flag rejects extra fields, control/invisible chars, >200 chars, and invalid hard_fixes shapes; (e) apply_removal keeps exact_only when the term still exists in the other field; (f) escalated exact_only incompatibility in the external glossary repo check_glossaries.py and _curated protection scope are accurately flagged under Result.
