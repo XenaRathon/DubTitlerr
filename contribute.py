@@ -70,9 +70,7 @@ _PRIVATE = (
     ("network_address", re.compile(r"\blocalhost\b|[\w-]\.(?:local|lan|internal|home\.arpa)\b", re.IGNORECASE)),
     (
         "key",
-        re.compile(
-            r"(?<![A-Za-z0-9])(?:(?:sk|pk|ghp|gho|ghs|github_pat|xox[abp]|hf)[-_][A-Za-z0-9_-]{16,}|AIza[\w-]{30,})"
-        ),
+        re.compile(r"(?<![A-Za-z0-9])(?:(?:sk|pk|ghp|gho|ghs|github_pat|xox[abp]|hf)[-_][A-Za-z0-9_-]{16,}|AIza[\w-]{30,})"),
     ),
 )
 

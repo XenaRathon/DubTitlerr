@@ -425,8 +425,13 @@ def shared_glossaries(tmp_path, monkeypatch):
 
 
 def test_a_glossary_is_previewed_sent_and_taken_by_the_job(fake, glossaries, shared_glossaries):
-    glossaries(names=["Kaede Morisato"], hard_fixes={"Kayday": "Kaede"}, _curated=True, verified=["Kaede Morisato"],
-               note="/home/someone/private")
+    glossaries(
+        names=["Kaede Morisato"],
+        hard_fixes={"Kayday": "Kaede"},
+        _curated=True,
+        verified=["Kaede Morisato"],
+        note="/home/someone/private",
+    )
 
     shown = contribute.preview_glossary(SHOW)
 

@@ -539,7 +539,7 @@ The gate also fails a subtitle whose first cue starts after 290 seconds, and one
 | `REVIEW_PORT`           | `8842`                 | Listen port. Editable in Settings > General; requires container restart                                                                           |
 | `REVIEW_BIND`           | `0.0.0.0`              | Listen address. Editable in Settings > General; requires container restart                                                                        |
 | `FEEDBACK_PROMPT`       | `true`                 | Show the feedback card once per minor release, from 0.6.0. Editable in Settings > General; requires restart                                       |
-| `CONTRIBUTE_URL`        | _(empty)_              | Intake address for the Contribute buttons (https only). Empty: not shown, nothing sent. Editable in Settings > Connections; requires restart |
+| `CONTRIBUTE_URL`        | _(empty)_              | Intake address for the Contribute buttons (https only). Empty: not shown, nothing sent. Editable in Settings > Connections; requires restart      |
 | `REVIEW_TOKEN`          | _(retired for web UI)_ | Retired for browser access. On initial startup without an API key file, an existing value is imported once into `/config/apikey` and then retired |
 | `REVIEW_AUTH`           | _(unset)_              | Set to `off` to disable authentication entirely (see Authentication)                                                                              |
 | `REVIEW_MAX_CONCURRENT` | `16`                   | Concurrent request cap                                                                                                                            |
