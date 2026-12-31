@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import community_glossary
 import contribution_checks as cc
 import glossary
 import review_record as rr
@@ -444,3 +445,45 @@ def test_takedown_again_changes_nothing(repo):
 
 def test_takedown_of_a_hostile_key_is_refused(repo):
     assert refused(sc.apply_takedown, repo, "../x/y") == {"bad_episode_key"}
+
+
+# --- contributed ordinary words (#230) ---------------------------------------------------------
+
+
+def publish_glossary(root, **keys):
+    (root / SHOW_FILE).write_text(json.dumps({"show": "Maple Harbor", "names": ["Vell"], **keys}, indent=2) + "\n")
+
+
+def test_a_name_the_published_glossary_has_verified_is_added_though_it_is_an_ordinary_word(glossaries):
+    publish_glossary(glossaries, verified=["Lantern"])
+    change = sc.apply_glossary(glossaries, glossary_payload(["Lantern"]))
+    assert json.loads((glossaries / SHOW_FILE).read_text())["names"] == ["Vell", "Lantern"]
+    assert change.notes == ()
+
+
+def test_the_job_drops_the_names_the_clean_tool_would(glossaries, tmp_path):
+    words = tmp_path / "more"
+    words.write_text("lantern\ncastle\n")
+    glossary.WORDLIST_PATH, glossary._ORDINARY = str(words), None  # restored by the fixture's monkeypatch
+    offered = ["lantern", "Castle", "Lantern Hill", "Quorra"]
+    publish_glossary(glossaries, verified=["castle"])
+    cleaned, _removed = community_glossary.clean_glossary({"names": offered, "verified": ["castle"]})
+    sc.apply_glossary(glossaries, glossary_payload(offered))
+    assert json.loads((glossaries / SHOW_FILE).read_text())["names"] == ["Vell", *cleaned["names"]]
+
+
+def test_a_refusal_keeps_every_dropped_word_however_long_the_list(glossaries, tmp_path):
+    many = ["".join(("zz", "abcdefghij"[n // 10], "abcdefghij"[n % 10], "word")) for n in range(80)]
+    words = tmp_path / "many"
+    words.write_text("\n".join(many))
+    glossary.WORDLIST_PATH, glossary._ORDINARY = str(words), None  # restored by the fixture's monkeypatch
+    with pytest.raises(sc.Refused) as exc:
+        sc.apply_glossary(glossaries, glossary_payload(many))
+    (note,) = exc.value.notes
+    assert all(word in note for word in many) and "word list" in note and "verified" in note
+
+
+def test_a_glossary_the_repository_rejects_still_says_which_words_were_dropped(glossaries):
+    with pytest.raises(sc.Refused) as exc:
+        sc.apply_glossary(glossaries, glossary_payload(["REPOREJECT", "lantern"]))
+    assert "lantern" in " ".join(exc.value.notes)

@@ -86,6 +86,13 @@ def log(message: str) -> None:
     print(f"submissions: {message}", flush=True)
 
 
+def _log_notes(prefix: str, notes) -> None:
+    """A note is logged by its code only, as it can repeat a stranger's text. The dropped words are logged in full:
+    each passed the term checks and is in the word list."""
+    for note in notes:
+        log(f"{prefix}: {note if note.startswith(content.ORDINARY_NOTE) else note.split(':')[0]}")
+
+
 # --- git -----------------------------------------------------------------------------------
 
 
@@ -335,15 +342,15 @@ def _decide(cfg: Config, state: State, item: dict) -> dict:
 
         def apply(tree):
             change = apply_item(tree, payload)
+            _log_notes(item_id, change.notes)  # before the new-show limit, which can refuse the item
             if change.new_show:
                 state.count_new_show(item_id, item["ip_hash"], time.time())
-            for note in change.notes:
-                log(f"{item_id}: {note.split(':')[0]}")
             return change
 
         # Before any check: once merged, checking again would call a published item stale.
         url = _settle(cfg, repo, state, name) or _publish(cfg, repo, state, name, apply)
     except content.Refused as exc:
+        _log_notes(item_id, exc.notes)
         result = {"state": "refused", "reasons": list(exc.reasons)} | ({"kind": kind} if kind else {})
         # Encoded, a character can take twelve bytes: a result the intake turns away would be resent for ever.
         while len(json.dumps(result)) > MAX_RESULT_BYTES and len(result["reasons"]) > 1:
@@ -567,8 +574,10 @@ def _dry_run(cfg: Config) -> None:
         if kind == "flag":
             repo, apply_item = cfg.glossaries, lambda tree, flag: flags.check_flag(tree, flags.parse_flag(flag))
         with _throwaway_clone(repo) as tree:
-            apply_item(tree, payload)
+            change = apply_item(tree, payload)  # None for a flag
+            _log_notes(f"DRY RUN: {item['id']}", getattr(change, "notes", ()))
     except content.Refused as exc:
+        _log_notes(f"DRY RUN: {item['id']}", exc.notes)
         log(f"DRY RUN: {item['id']} would be refused ({', '.join(r.split(':')[0] for r in exc.reasons)})")
         return
     outcome = "wait for a second signal or be applied" if kind == "flag" else "be published"

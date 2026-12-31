@@ -35,6 +35,7 @@ MAX_BODY_BYTES = 1024 * 1024  # the intake's own cap
 MAX_PART_BYTES = 200  # a file name holds 255: this leaves room for the suffixes and the temporary names
 MAX_REASONS, MAX_REASON_CHARS = 50, 300
 BLOCKLIST = "blocklist.json"
+ORDINARY_NOTE = "ordinary words not added"
 REMOVALS = "removals.jsonl"  # glossary entries flags took out (#232); not `.json`, which the repository reads as a show
 _GIT_SHORT_NAME = re.compile(r"git~\d", re.IGNORECASE)
 _SUFFIXES = (".ass.xz", ".ass", ".srt", review_record.REVIEW_SUFFIX)
@@ -45,9 +46,11 @@ _SCRIPT_TIMEOUT = 120
 
 
 class Refused(Exception):
-    """The submission is refused; `reasons` are "code: what is wrong" strings for its sender."""
+    """The submission is refused; `reasons` are "code: what is wrong" strings for its sender. `notes` are for the job's
+    log and are not cut short."""
 
-    def __init__(self, *reasons: str):
+    def __init__(self, *reasons: str, notes: tuple = ()):
+        self.notes = notes
         self.reasons = [reason[:MAX_REASON_CHARS] for reason in reasons[:MAX_REASONS]]
         super().__init__("; ".join(self.reasons))
 
@@ -429,24 +432,26 @@ def apply_glossary(root: Path, payload: dict) -> Change:
     removed = [r for r in removals(root) if not r["restored"] and _fold(r["show_file"]) == _fold(name)]
     left_out = _without_removed(shared, removed)
 
-    # The ordinary-word rule (#230) on the new names only: the published ones are the repository's business, and only
-    # the names are passed, so nothing a sender marked as verified or curated can shield them.
+    # The ordinary-word rule (#230), the clean tool's own, on the new names only: the published ones are the
+    # repository's business. Only the published `verified` list protects a word: the sender cannot write it. The
+    # published `_curated` covers what the maintainer put there, not what a stranger offers.
     have = {_fold(item) for item in local.get("names", []) if isinstance(item, str)}
     offered = [item for item in shared.get("names", []) if _fold(item) not in have]
     if glossary.wordlist_status() != "ok":  # the bundled list alone lets most ordinary words through
         raise RepoError(f"the word list {glossary.WORDLIST_PATH} cannot be read (install wamerican or set WORDLIST_PATH)")
-    _kept, dropped = community_glossary._split_ordinary({"names": offered})
+    _cleaned, dropped = community_glossary.clean_glossary({"names": offered, "verified": local.get("verified")})
     gone = {_fold(item) for item in dropped}
     for field in ("names", "exact_only"):
         if field in shared:
             shared[field] = [item for item in shared[field] if _fold(item) not in gone]
 
     merged, report = community_glossary.merge_into(local, shared)
-    notes = (f"ordinary words not added: {', '.join(dropped)}",) if dropped else ()
+    why = "in the word list and not verified in the published glossary"
+    notes = (f"{ORDINARY_NOTE}: {why}: {', '.join(dropped)}",) if dropped else ()
     if left_out:
         notes += (f"removed by flags, not added again: {', '.join(left_out)}",)
     if not any(report["added"][field] for field in _TERM_FIELDS) and not (local and report["added"]["fields"]):
-        raise Refused("nothing_new: it adds nothing to the published glossary", *notes)
+        raise Refused("nothing_new: it adds nothing to the published glossary", *notes, notes=notes)
     original = path.read_bytes() if local else None
     write_json_atomic(str(path), merged, trailing_newline=True, indent=2, ensure_ascii=False)
     problem = _run_script(root, "build_index.py") or _run_script(root, "check_glossaries.py")
@@ -455,7 +460,7 @@ def apply_glossary(root: Path, payload: dict) -> Change:
             path.unlink()
         else:
             path.write_bytes(original)
-        raise Refused(f"glossary_check: {problem}")
+        raise Refused(f"glossary_check: {problem}", notes=notes)
     return Change(new_show=not local, notes=notes)
 
 

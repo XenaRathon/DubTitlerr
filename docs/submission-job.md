@@ -69,7 +69,7 @@ python3 tools/submission_job.py remove <the same options> --key "<show>/<season>
 A body is `{"schema": 1, "kind", "app_version", "rights_text_version", "payload"}`.
 
 - `lines`: the payload of `contribution_checks.check_contribution`. When the episode is already published, the new version must have more checked or corrected lines, or the published one stays. A line counts as corrected when a contribution changed its text or timing; putting back a line an earlier contribution replaced does not count, and neither does deleting a line. The manifest entry gets `origin: "contributed"` and `corrections`.
-- `glossary`: `{"rights_confirmed": true, "show_file": "<Show> (Year) {tvdb-N}.json", "glossary": <share copy>}`. It only adds; ordinary words among the new names are left out. The repository's `check_glossaries.py` and `build_index.py` run, without the job's secrets.
+- `glossary`: `{"rights_confirmed": true, "show_file": "<Show> (Year) {tvdb-N}.json", "glossary": <share copy>}`. It only adds. An ordinary word among the new names is left out by the rule `tools/clean_glossaries.py` uses, and the job's log and dry run list each one. For a real name such as `Smoker`, add it to both `names` and `verified` in the published glossary. `verified` alone adds nothing: it only lets a later submission of that name through. A sender cannot set it, and `_curated` does not cover new names. The repository's `check_glossaries.py` and `build_index.py` run, without the job's secrets.
 - `flag`: one entry of a shared glossary is wrong. See [Flags](#flags).
 - `review` is refused (`unsupported_kind`) until it has its own checks.
 

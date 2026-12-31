@@ -955,3 +955,17 @@ def test_a_stored_list_that_cannot_be_trusted_is_an_error(api, reply):
     api.replies[("GET", "/v1/queue/stored")] = (200, reply)
     with pytest.raises(remote.RemoteError):
         remote.Intake(api.base, JOB_KEY).stored()
+
+
+# --- ordinary words in a contributed glossary (#230) -----------------------------------------
+
+
+@pytest.mark.parametrize("publish", [True, False], ids=["run", "dry run"])
+@pytest.mark.parametrize("names", [["Quorra", "lantern"], ["lantern"]], ids=["some dropped", "all dropped"])
+def test_the_log_says_which_ordinary_words_were_left_out_and_why(world, capsys, publish, names):
+    world.intake.queue(1, body("glossary", glossary_payload(names)))
+    assert world.run(publish=publish) == 0
+    (line,) = [line for line in capsys.readouterr().out.splitlines() if "ordinary words not added:" in line]
+    assert item_id(1) in line and "lantern" in line and "word list" in line and "verified" in line
+    assert ("DRY RUN" in line) is not publish
+    assert "lantern" not in (world.published(SHOW_FILE, world.gloss_origin) or "")
