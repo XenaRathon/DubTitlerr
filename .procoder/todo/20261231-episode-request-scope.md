@@ -1,6 +1,6 @@
 # fix: an episode run request reads every unsubtitled video of the show (#351)
 
-Status: open
+Status: closed 2026-12-31
 Created: 2026-12-31
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,11 +14,38 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-351, branch fix/episode-request-s
 
 ## Acceptance criteria
 
-- [ ] A one-episode request does not read every unsubtitled video of the show when the show was already mined.
-- [ ] The glossary used for that episode is no worse than before, and a full sweep is unchanged.
-- [ ] `procoder check` has no blocking finding and the suite passes.
+- [x] A one-episode request does not read every unsubtitled video of the show when the show was already mined.
+- [x] The glossary used for that episode is no worse than before, and a full sweep is unchanged.
+- [x] `procoder check` has no blocking finding and the suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=e683b8878898773a6a2b431eb78c01daf09ff107e047223380bdddef8b4e5afd -->
+
+Head: 3025848d1944e7f21cbd938accb6e042016c8f35
+Criteria sha256: f8a5fe70783fe00ada2930183f86f69de0f6b01b27d89e8a1998166edbf8774c
+
+- reviewer: dubtitlerr-reviewer; review_sha 525b53c01c2a7261387230058c7f7b7266a475e4; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-episode-request-scope/reviewer-525b53c.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53023870222/job/164183463147 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53023870222/job/164183462859 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53023870222/job/164183463289 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/164183719159                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53023875384/job/164183472031 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53023875334/job/164183472247 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53023875334/job/164183472281 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53023875334/job/164183471890 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53023875334/job/164183472410 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53023875334/job/164183472399 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53023875334/job/164183472374 |
+
+<!-- close-gate:end -->
 
 ## Result
 
