@@ -109,7 +109,7 @@ If your media lives on an sshfs mount and decoding through the mount is slow, se
 
 0.5.6 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first. The [0.5.6 changelog](CHANGELOG.md#056---2026-12-31) has the full list.
 
-- **Flag a wrong glossary entry.** The Glossary page has a Flag button: the entry stops being used on your install, even after you update the glossary file, and you can restore it ([#231](https://github.com/XenaRathon/DubTitlerr/issues/231)).
+- **Flag a wrong glossary entry.** The Glossary page has a Flag button: the entry stops being used on your install for episodes processed from then on, even after you update the glossary file, and you can restore it ([#231](https://github.com/XenaRathon/DubTitlerr/issues/231)).
 - **Better name repair.** A line whose reference subtitle names someone it does not is now checked, which adds about 6 repair calls per 22-minute episode. A name fix on a fast line is no longer thrown away, and fewer wrong name forms get through.
 - **More names in the shipped glossaries.** Creatures, places, items and techniques for 13 of the 15 shows. A glossary already in your config folder does not pick them up by itself.
 - **Show folders starting with `#`** are processed again.

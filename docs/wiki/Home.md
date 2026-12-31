@@ -87,7 +87,7 @@ the default output changed from muxing to a sidecar file.
 
 0.5.6 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first.
 
-- **[Flag a wrong glossary entry](How-To-Guides.md#flag-a-wrong-shared-glossary-entry)** from the Glossary page. It stops being used on your install and can be restored.
+- **[Flag a wrong glossary entry](How-To-Guides.md#flag-a-wrong-shared-glossary-entry)** from the Glossary page. It stops being used for episodes processed from then on, and can be restored.
 - **Better name repair.** More lines with a missed name are checked (about 6 more repair calls per 22-minute episode), and fewer good fixes are thrown away.
 - **More names in the shipped glossaries.** A glossary already in your config folder does not pick them up by itself.
 - **Show folders starting with `#`** are processed again.

@@ -775,9 +775,10 @@ turns on the job's lock. For the publish unit, set `SUBMISSION_STATE_DIR` in
 **Repairing files already published.** `tools/derive_published_srt.py --repo <checkout>` rebuilds
 each published `.srt` from the published `.ass.xz` and updates the manifest hashes. It only
 reports unless you add `--apply`; run it while the publisher is not running. An episode is left
-as it is, and listed with the reason, when the rebuild would lose a cue, the `.ass` has no
-dialogue or cannot be parsed, the files do not match the manifest, or it is reviewed or has a
-checked-lines record.
+as it is, and listed with the reason, when it does not publish both an `.ass` and an `.srt`, the
+rebuild would lose a cue, the `.ass` has no dialogue or cannot be parsed, the `.srt` has no
+readable cues, the files do not match the manifest, it is reviewed or has a checked-lines record,
+or processing it raises an error.
 
 ### Checked-lines records and review status
 
