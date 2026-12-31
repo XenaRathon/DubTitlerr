@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-writer), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: .procoder/backlog/, CHANGELOG.md, .procoder/todo/
 Review: single
-Route: liaison
+Route: none
 
 ## Description
 
@@ -56,3 +56,9 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-51, branch chore/backlog-close, f
 
 - `procoder check`: 0 unformatted, 0 unchecked, 0 blocking; two info findings in files this task did not touch (`release.yml:18`, `Dockerfile.builder:68`).
 - `python -m pytest -q -n auto`: exit 0; 9525 passed, 2 skipped (counted from the progress dots). Run in parallel, with the worktree's `.venv` linked for the run. It ran before this Result was written and before the commit; `tests/test_public_repo_hygiene.py` was rerun after the commit and passed.
+
+## Review
+
+6a529a8 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-backlog-close/reviewer-6a529a8.json
+criteria 2/2 met
+1. [I1] `CHANGELOG.md:1128` — info: Deviations from #51 left open for the lead's decision (all explicitly reported and escalated by the coder in the task's Result, none hidden): (1) the four superseded/folded/moved stories and epic v0-2-0-hardening remain Status: open because procoder's close-story controller refused with no ticked criteria and empty evidence and has no drop/supersede verb — closing them requires a user/lead decision (tick & close with honest evidence, or leave open with the Outcome notes). (2) CHANGELOG correction 3a's date was set to 2026-12-31 and its wording updated to past tense ('Fixed in 0.4.0') rather than #51's stale 2026-11-05 'planned fix in 0.5.0' — verified true against the code, and consistent with the workspace rule never to claim more than is true. (3) The S-18/S-19 stale neighbouring claims in the 0.2.0 bullet remain unfixed because #51 allowed only three corrections. (4) `community-glossary-sync` epic was superseded by `community-sharing` on 2026-12-23 while #51 dated its C-4/C-5 decision 2026-11-05.
