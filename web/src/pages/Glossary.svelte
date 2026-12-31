@@ -3,6 +3,7 @@
   import { ApiError } from '../lib/api.js';
   import { buildOp, describeError, filterTerms, isDirty, sortTerms, validateTerm } from '../lib/glossary.js';
   import { isAdmin } from '../lib/roles.js';
+  import Contribute from '../lib/Contribute.svelte';
   import { Search } from '@lucide/svelte';
 
   type Key = 'names' | 'phrases' | 'hard_fixes';
@@ -272,6 +273,13 @@
       >
         {#each shows as name (name)}<option value={name}>{name}</option>{/each}
       </select>
+      {#if show && isAdmin(role)}
+        <div class="glossary-contribute">
+          {#key show}
+            <Contribute {api} target={{ kind: 'glossary', show }} label="Contribute glossary" />
+          {/key}
+        </div>
+      {/if}
       <div class="glossary-tabs">
         {#each TABS as key (key)}<button
             type="button"
@@ -493,6 +501,12 @@
   }
   .glossary-controls > label {
     color: var(--muted);
+  }
+  .glossary-contribute {
+    justify-self: end;
+  }
+  .glossary-contribute:empty {
+    display: none;
   }
   .glossary-tabs,
   .glossary-search {

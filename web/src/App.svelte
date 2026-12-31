@@ -34,6 +34,8 @@
   import Setup from './pages/Setup.svelte';
   import AccountMenu from './lib/AccountMenu.svelte';
   import FeedbackCard from './lib/FeedbackCard.svelte';
+  import Contribute from './lib/Contribute.svelte';
+  import { isAdmin } from './lib/roles.js';
   import { apiFetch, logout as endSession, me as fetchMe } from './lib/session.js';
   import { canonicalHash, hashFor, parseHash, parseSettingsCategory } from './lib/route.js';
   import { isSaveShortcut } from './lib/settingsModel.js';
@@ -1231,6 +1233,15 @@
                   >
                     Declare fully reviewed
                   </button>
+                  {#if isAdmin(account.role)}
+                    {#key selected.stem}
+                      <Contribute
+                        {api}
+                        target={{ kind: 'lines', stem: selected.stem }}
+                        label="Contribute subtitles"
+                      />
+                    {/key}
+                  {/if}
                   {#if review.blocked_reason}
                     <p class="declare-reason">{review.blocked_reason}</p>
                   {/if}

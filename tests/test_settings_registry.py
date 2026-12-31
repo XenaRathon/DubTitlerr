@@ -52,7 +52,7 @@ FIRST_WAVE = {
         "MERGE_INTERVAL",
     ],
     "schedule": ["MERGE_WINDOW", "WATCH_QUEUE_WINDOW_DAYS", "WATCH_QUEUE_PIN", "LIBRARY_SWEEP"],
-    "connect": ["PLEX_URL", "PLEX_TOKEN", "PLEX_SECTION", "WATCHSTATE_URL", "WATCHSTATE_API_KEY", "WEBHOOK_TOKEN"],
+    "connect": ["PLEX_URL", "PLEX_TOKEN", "PLEX_SECTION", "WATCHSTATE_URL", "WATCHSTATE_API_KEY", "CONTRIBUTE_URL", "WEBHOOK_TOKEN"],
 }
 FIELDS = ("key", "category", "label", "help", "type", "default", "advanced", "applies", "scope", "editable", "secret")
 
