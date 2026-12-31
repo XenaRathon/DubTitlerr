@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: gen_loop.sh, mine_glossary.py, their tests, docs/, changelog.d/, .procoder/todo/
 Review: single
-Route: liaison
+Route: none
 
 ## Description
 
@@ -49,3 +49,8 @@ The floor (`MINE_MIN_COUNT`) and the lowercase-word gate apply to the tally over
 - A video replaced with the same size and modification time keeps its old counts until a sweep reads it. A whole-show request also reads everything again. With `LIBRARY_SWEEP` off no sweep runs; deleting `.mined/` forces a re-read.
 - If the storage lists nothing for one season folder during a sweep, that season's records are dropped and the next request reads it again.
 - Not tried on slow or failing storage.
+
+## Review
+
+525b53c reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-episode-request-scope/reviewer-525b53c.json
+criteria 3/3 met
