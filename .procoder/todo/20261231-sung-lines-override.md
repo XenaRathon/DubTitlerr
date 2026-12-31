@@ -29,62 +29,52 @@ User decision 2026-12-31 (after the first reviews): also allow these cues, one b
 
 ## Result
 
-Done, critic F1 fixed. The dry run now rebuilds **13 of the 30** listed episodes. The other 17 stay refused and each names the cues that block it. `--apply` was not run and nothing was pushed.
+Done: with both lists the dry run rebuilds **25 of the 30** listed episodes. The 5 refused are the ones not approved. `--apply` was not run and nothing was pushed.
 
 ### What changed
 
-- `tools/derive_published_srt.py`: `--drop-uncovered <file>` takes one `show/season/episode title` per line, exact match, no default. A listed episode may drop an uncovered cue only if at least half of it is inside a song event of the `.ass` and it does not end after the last dialogue line. Any other uncovered cue keeps the whole episode refused, printed as `cannot drop:` with its time, text and reason. A list that is unreadable, empty or names an unpublished episode stops the run before any write.
-- `tests/test_derive_published_srt.py`: the critic's front-loss and middle-loss cases, one spoken cue among sung ones, under and exactly half, a sign that is not a song, and both tail reasons. The tests from before this task are unedited.
-- `changelog.d/derive-published-srt.md`: describes the flag.
-- `/home/xena/work/dubtitlerr/.team/notes/` (not in git): `sung-override-episodes.txt` (the 30 keys, unchanged), `sung-override-dryrun.txt` (new run), `sung-override-refused.txt` (the 73 blocking cues).
+- `tools/derive_published_srt.py`: `--drop-uncovered <file>` takes one `show/season/episode title` per line, exact match, no default. A listed episode may drop an uncovered cue only if at least half of it is inside a song event of the `.ass` and it does not end after the last dialogue line. `--approved-cues <file>` excuses single cues from those two rules: episode key, start in milliseconds and text, tab-separated, all three equal. Every other blocked cue still refuses the whole episode and is printed as `cannot drop:`. An approved drop is printed as `drop: ... (approved)`.
+- Both files: unreadable or empty stops the run before any write, as does an unpublished listed episode, a malformed cue line, a cue for an unlisted episode, or `--approved-cues` without `--drop-uncovered`. A cue entry that matches nothing is ignored, so a killed `--apply` run can be run again.
+- `tests/test_derive_published_srt.py`: tests for both flags; the tests from before this task are unedited.
+- `changelog.d/derive-drop-uncovered.md`: describes both flags (the older fragment was folded into 0.5.6).
+- `/home/xena/work/dubtitlerr/.team/notes/` (not in git): `sung-override-episodes.txt` (30 keys), `sung-override-cues.txt` (32 approved cues), `sung-override-dryrun.txt` (the run with both), `sung-override-refused.txt` (the 41 cues still blocking).
 
-Code commits: `8bb0a6fb`, `b310c45b`.
+Code commit: `c08b0821`.
 
-"Falls during a song event" is read as at least half of the cue's duration, the same share the tool already uses to decide that a cue is covered. Any overlap at all would have blocked nothing new.
+"Falls during a song event" is read as at least half of the cue's duration, the same share the tool already uses to decide that a cue is covered.
 
 ### Evidence
 
 Dry runs on a fresh clone of `DubTitlerr-subtitles` at `3e916bd`; the clone stayed clean.
 
-| Run                                 | would-rebuild | matches | incomplete | empty | drop lines | cannot-drop lines |
-| ----------------------------------- | ------------- | ------- | ---------- | ----- | ---------- | ----------------- |
-| No flag                             | 1343          | 427     | 40         | 1     | 0          | 0                 |
-| The 30-episode list                 | 1356          | 427     | 27         | 1     | 202        | 73                |
-| The 11 cut-short and empty, as list | 1343          | 427     | 40         | 1     | 0          | 2635              |
+| Run                            | would-rebuild | matches | incomplete | empty | drop lines | cannot-drop lines |
+| ------------------------------ | ------------- | ------- | ---------- | ----- | ---------- | ----------------- |
+| No flags                       | 1343          | 427     | 40         | 1     | 0          | 0                 |
+| Episode list                   | 1356          | 427     | 27         | 1     | 202        | 73                |
+| Episode list and approved cues | 1368          | 427     | 15         | 1     | 306        | 41                |
 
+- The 32 lines marked `(approved)` are exactly the 32 entries of the cue file (compared by key, start and text): 9 One Pace opening cues and 23 tail cues (SAO S01E04 5, E05 8, E25 8; One Pace S36E29 1, E31 1). The other 72 added drops are the song-rule cues of those 12 episodes.
 - Criterion 1: the no-flag totals are unchanged, and the earlier tests pass unedited.
-- Criterion 2: the drop and refusal tests pass; the list run adds exactly 13 rebuilds.
-- Criterion 3: the cut-short, no-dialogue, unreadable-`.srt`, reviewed, hash-mismatch, front-loss and middle-loss tests pass with the episode listed; the 11 bad episodes are all refused.
-- Criterion 4: `python -m pytest -n auto`, 8 workers: 9525 passed, 2 skipped. `ruff check .` passes. `procoder check --paths-from` on the three changed files: 0 unformatted, 0 blocking.
-- TDD: 11 tool tests failed before the change.
+- Criterion 2: the drop tests pass; the list runs add 13 and then 25 rebuilds.
+- Criterion 3: cut-short, no-dialogue, unreadable-`.srt`, reviewed and hash-mismatch episodes stay refused when listed, and no-dialogue, reviewed and hash-mismatch also with an approved cue.
+- Criterion 4: `python -m pytest -n auto`, 8 workers: 9544 passed, 2 skipped. `ruff check .` passes. `procoder check --paths-from` on the three changed files: 0 unformatted, 0 blocking.
+- Added criterion: a start 1 ms off, different text, an approval for another listed episode, and an unapproved cue beside an approved one all stay blocked (tests); 19 new tests failed before the change.
+- The run listing the 11 cut-short and empty episodes was not repeated. It last ran at `b310c45b` (all 11 refused); without `--approved-cues` the rules are unchanged, and the cue file names none of them.
 
-Rebuild (13): SAO S01E01 and E06-E14; One Pace S17E03, S17E04, S27E04.
+### Still refused (5 of 30)
 
-### What blocks the other 17
+| Episode         | Blocking cues | What blocks it                                   |
+| --------------- | ------------- | ------------------------------------------------ |
+| JoJo S01E14     | 1             | "I don't know." at 149.2s, mostly outside a song |
+| SAO S01E02      | 1             | "wait" at 1332.1s, mostly outside a song         |
+| SAO S01E03      | 1             | "Let's go." at 1335.7s, mostly outside a song    |
+| One Pace S36E30 | 19            | cues after the last dialogue line                |
+| One Pace S36E32 | 19            | cues after the last dialogue line                |
 
-Under half inside a song event (10 episodes, 12 cues):
-
-| Episode         | Cue start (s) | Text                                                                          | Looks sung?           |
-| --------------- | ------------- | ----------------------------------------------------------------------------- | --------------------- |
-| JoJo S01E14     | 149.2         | "I don't know."                                                               | Unsure, may be speech |
-| SAO S01E02      | 1332.1        | "wait"                                                                        | Unsure, may be speech |
-| SAO S01E03      | 1335.7        | "Let's go."                                                                   | Unsure, may be speech |
-| One Pace S17E05 | 60.7          | "a place where there is If you're alive,"                                     | Probably              |
-| One Pace S17E06 | 231.8         | "If you want to die, I will protect you from the moment"                      | Probably              |
-| One Pace S27E01 | 30.3          | "Oh I know what I'm supposed to do!"                                          | Probably              |
-| One Pace S27E02 | 31.1          | "I know what I'm supposed to do to Don't let"                                 | Probably              |
-| One Pace S27E03 | 30.0, 143.9   | "Oh, I know what I'm supposed to do..." and "Don't forget to fight together?" | Probably              |
-| One Pace S27E05 | 352.1, 409.0  | "We fight together." and "Don't forget, we fight together."                   | Probably              |
-| One Pace S27E06 | 30.2          | "All I know what I'm supposed to do?"                                         | Probably              |
-
-After the last dialogue line, all of them during a song event (7 episodes, 61 cues): SAO S01E04 (5), E05 (8), E25 (8); One Pace S36E29 (1), E30 (19), E31 (1), E32 (19).
-
-"Probably" rests on text and position: these lines sit at the edges of or gaps between opening-song events, and similar lines recur across episodes. No audio was listened to, for these or for the 202 dropped cues.
+No audio was listened to for any dropped cue.
 
 ### Escalations
 
-- **The 7 tail episodes (decision).** May a listed episode drop cues after its last dialogue line when they fall during a song? That would give 20 of 30 (unverified: those 7 have not been through the later hash and reviewed checks). The S36E30 and E32 tails do not read clearly as lyrics and may hold speech.
-- **The 12 under-half cues (decision).** May the nine One Pace cues marked "Probably" go? The tool has no per-cue allowance, so that would need a change.
 - **Remaining limit.** Dialogue lost under an over-long song event before the last dialogue line would still be dropped for a listed episode.
 - **Duplicate publications (outside `Owns:`).** One Pace S36E29 "Bonney and Kuma" and S36E31 have the same source fingerprint and file hashes, as do S36E30 "The Buster Call" and S36E32. S36E29 and E30 also each have a second entry under another title ("The Future Bonney Chooses", "Kuma's Life"), so the older two look left over from a renumbering (inferred). The list holds all four held-back entries.
 
