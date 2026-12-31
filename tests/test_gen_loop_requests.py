@@ -6,6 +6,8 @@ import subprocess
 import time
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parent.parent
 
 
@@ -1185,3 +1187,40 @@ else:
     assert json.loads(record.read_text())["re"] == "SECOND"
     assert not (requests_dir / "failed" / "20261012T100000.000000Z-11111111.json").exists()
     assert (requests_dir / "done" / "20261012T100001.000000Z-22222222.json").exists()
+
+
+@pytest.mark.parametrize(("only_re", "flags"), [(r"Frieren.*S01E01", ["--reuse"]), ("", [])])
+def test_only_a_scoped_request_lets_the_miner_reuse_its_last_read(tmp_path, only_re, flags):
+    """#351: an episode request passes --reuse to the miner; a whole-show request and the sweep read everything."""
+    app = _setup_app(tmp_path)
+    log = tmp_path / "mine.jsonl"
+    (app / "mine_glossary.py").write_text(f"import json, sys\nopen(r'{log}', 'a').write(json.dumps(sys.argv[2:]) + '\\n')\n")
+    (app / "generate.py").write_text(
+        "import os, pathlib\nn = pathlib.Path(os.environ['STOP_FLAG'] + '.n')\n"
+        "n.write_text(n.read_text() + 'x' if n.exists() else 'x')\n"
+        "if len(n.read_text()) == 2:\n    pathlib.Path(os.environ['STOP_FLAG']).touch()\n"
+    )
+    anime = tmp_path / "anime"
+    (anime / "Frieren").mkdir(parents=True)
+    order = tmp_path / "order.txt"
+    order.write_text("Frieren\n")
+    requests_dir = tmp_path / "config" / "requests"
+    requests_dir.mkdir(parents=True)
+    (requests_dir / "20261012T100000Z-11111111.json").write_text(
+        json.dumps({"id": "20261012T100000Z-11111111", "show": "Frieren", "generate_only_re": only_re, "status": "pending"})
+    )
+    env = {k: v for k, v in os.environ.items() if k != "WATCH_QUEUE_WINDOW_DAYS"}
+    env.update(
+        APP_DIR=str(app),
+        ANIME_ROOT=str(anime),
+        ANIME_ORDER=str(order),
+        CONFIG_DIR=str(tmp_path / "config"),
+        REQUESTS_DIR=str(requests_dir),
+        GLOSSARY_DIR=str(tmp_path / "gloss"),
+        STOP_FLAG=str(tmp_path / "stop"),
+        RESCAN_INTERVAL="0",
+    )
+    proc = subprocess.run(["sh", str(REPO / "gen_loop.sh")], env=env, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # the request is drained first, then the sweep preps the same show
+    assert [json.loads(line) for line in log.read_text().splitlines()] == [flags, []]
