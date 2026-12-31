@@ -1233,6 +1233,9 @@
                   >
                     Declare fully reviewed
                   </button>
+                  {#if review.blocked_reason}
+                    <p class="declare-reason">{review.blocked_reason}</p>
+                  {/if}
                   {#if isAdmin(account.role)}
                     {#key selected.stem}
                       <Contribute
@@ -1241,9 +1244,6 @@
                         label="Contribute subtitles"
                       />
                     {/key}
-                  {/if}
-                  {#if review.blocked_reason}
-                    <p class="declare-reason">{review.blocked_reason}</p>
                   {/if}
                 </div>
               </section>
