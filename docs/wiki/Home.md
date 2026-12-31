@@ -76,24 +76,24 @@ the **Shared lines** list covers every episode it lists).
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`. `:latest` follows the project's
 releases, which land about nightly, so a restart can pull a newer version. To stay on one version, pin a
-release tag such as `v0.5.5` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
+release tag such as `v0.5.6` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
 shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.5.5
+## What's new in 0.5.6
 
-0.5.5 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first.
+0.5.6 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first.
 
-- **Less missing dialogue.** With the default local speech model, speech skipped during transcription is now recovered in new episodes. To recover it in a finished one, [redo the episode](How-To-Guides.md#redo-an-episode-from-scratch) ([#441](https://github.com/XenaRathon/DubTitlerr/issues/441)).
-- **Cleaner text.** Dialogue is normalized before it is written, and repair no longer adds a name the line gives no evidence for ([#174](https://github.com/XenaRathon/DubTitlerr/issues/174)).
-- **More names in the shipped glossaries** ([#353](https://github.com/XenaRathon/DubTitlerr/issues/353)).
-- **Verdicts stay in their episode** when you apply or repair. **Shared lines** verdicts still cover every episode listed ([#361](https://github.com/XenaRathon/DubTitlerr/issues/361)).
-- **Publish older corrections.** Including an optional [one-time backfill](Reference.md#one-time-backfill) you run yourself.
+- **[Flag a wrong glossary entry](How-To-Guides.md#flag-a-wrong-shared-glossary-entry)** from the Glossary page. It stops being used for episodes processed from then on, and can be restored.
+- **Better name repair.** More lines with a missed name are checked (about 6 more repair calls per 22-minute episode), and fewer good fixes are thrown away.
+- **More names in the shipped glossaries.** A glossary already in your config folder does not pick them up by itself.
+- **Show folders starting with `#`** are processed again.
+- **Safer publishing** for those who run the [publisher](Reference.md#subtitle-publisher).
 
-The [0.5.5 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#055---2026-12-30) has the full list.
+The [0.5.6 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#056---2026-12-31) has the full list.
 
 ---
 
@@ -103,9 +103,10 @@ The [0.5.5 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGEL
   is the shared repository of per-show glossaries (CC0): 20 shows today. You add them by hand, either
   by mounting a clone as `GLOSSARY_DIR` (`git pull` updates it, as `decisions.py` documents) or by copying
   a show's file into your own glossary folder (a file with the same name replaces yours, so keep a copy).
-  Planned: downloading glossaries from it and uploading yours back, from inside the app, never
-  overwriting your own fixes or a wiki you set; subtitle sharing follows. 0.4.7 adds the check-and-merge
-  code that download will use, but the app does not call it yet, so in-app download is not available.
+  Planned: downloading glossaries from it and contributing yours back, from inside the app, never
+  overwriting your own fixes or a wiki you set; subtitle sharing follows. In-app download is not
+  available. The first pieces of contributing are built but hidden, and no intake service is running
+  to receive anything.
   Community glossary sync is tracked in [#81](https://github.com/XenaRathon/DubTitlerr/issues/81).
 
   **This repository's `glossaries/` directory is a snapshot**, used by the tests and by the

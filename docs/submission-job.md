@@ -2,7 +2,7 @@
 
 `tools/submission_job.py` runs on the maintainer's own server. It takes queued submissions from the intake Worker, runs the contribution checks, and publishes what passes into the shared subtitle and glossary repositories by pull request. Nobody who only uses DubTitlerr needs it.
 
-**Do not turn on `--publish` yet.** Read [Before going live](#before-going-live) first.
+**Read [Before going live](#before-going-live) before you turn on `--publish`.**
 
 ## What it needs
 
@@ -62,7 +62,7 @@ python3 tools/submission_job.py takedowns <the same options>   # the requests, w
 python3 tools/submission_job.py remove <the same options> --key "<show>/<season>/<episode>" --takedown-id <id> --publish
 ```
 
-`remove` deletes the episode's files, record and manifest entry, adds the key to `blocklist.json` in the subtitle repository and closes the request. Without `--publish` it only prints what it would change. Git history keeps the old text.
+`remove` deletes the episode's files, record and manifest entry, adds the key to `blocklist.json` in the subtitle repository and closes the request. It also deletes every submission for the episode whose text the intake still holds, including one that was never published; an episode that is only queued can be removed this way too. If a stored text cannot be read or deleted, `remove` exits 1 and the request stays open: run the same command again, and look in the intake at any item it names as unreadable. Without `--publish` it only prints what it would change and delete. Git history keeps the old text.
 
 ## What is accepted
 
@@ -119,7 +119,6 @@ A removed hard_fix also needs `--value`. Without `--publish` it only says what i
 
 ## Before going live
 
-- A takedown does not delete queued submissions for the same episode ([issue #487](https://github.com/XenaRathon/DubTitlerr/issues/487)), so one of them can publish it again. Keep `--publish` off until that is fixed.
 - A publisher that runs too needs an image with the checks for contributed files and `blocklist.json`, and the job's state directory: see [The publisher on the same host](#the-publisher-on-the-same-host). An older image can replace a contributed file or publish a removed episode again, without an error.
 
 ## The publisher on the same host
