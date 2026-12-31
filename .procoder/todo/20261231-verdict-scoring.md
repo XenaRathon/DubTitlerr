@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: tools/verdict_bakeoff.py, its tests, docs/, changelog.d/, .procoder/todo/
 Review: single
-Route: liaison
+Route: none
 
 ## Description
 
@@ -56,3 +56,8 @@ Done. All three triage points were true and are closed in `tools/verdict_bakeoff
 - "Name" counts any changed word that appears in a glossary name, so ordinary words inside multi-word names inflate it.
 - Failed model calls are only counted; the cause, such as an unset key variable, is not printed.
 - Not run on a real decision store.
+
+## Review
+
+101a159 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-verdict-scoring/reviewer-101a159.json
+criteria 3/3 met
