@@ -761,3 +761,29 @@ def test_thousands_of_identical_lines_are_matched_quickly():
     sc._check_mass_removal(entry, old, new, {digest})
     sc._corrections(entry, old, new, {digest})
     assert time.process_time() - began < 5
+
+
+def test_shrinking_lines_step_by_step_cannot_uncount_them(repo):
+    publish(repo, DENSE)
+    cards = DENSE
+    for length, edited in ((750, "l20"), (375, "l21")):
+        cards = [*[(start, start + length, text) for start, _end, text in cards[:12]], *cards[12:]]
+        cards = changed(cards, **{edited: "Edited."})
+        publish(repo, cards)
+    shrunk = [(start, start + 188, text) for start, _end, text in cards[:12]]
+    padding = [(DENSE[n][0] + 1600, DENSE[n][0] + 1800, "x") for n in range(12)]
+    assert refused(publish, repo, sorted([*shrunk, *cards[12:], *padding])) == {"mass_removal"}
+
+
+def test_thousands_of_replaced_lines_of_one_text_are_searched_quickly():
+    digest = rr.text_sha256("x")
+    gone = [[1000 * n, 1000 * n + 200, digest] for n in range(4500)]
+    old = [{"id": "o", "start_ms": 0, "end_ms": 200, "text_sha256": rr.text_sha256("Vell"), "checked": False}]
+    new = [
+        {"id": f"n{n}", "start_ms": 1000 * n + 500, "end_ms": 1000 * n + 700, "text_sha256": digest, "checked": False}
+        for n in range(4500)
+    ]
+    entry = {"corrections": {"lines": [], "replaced": gone}}
+    began = time.process_time()
+    sc._corrections(entry, old, new, {digest})
+    assert time.process_time() - began < 1

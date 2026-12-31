@@ -77,7 +77,7 @@ A network may add at most three new shows a day.
 
 ### What counts
 
-- **A cue** must hold a letter or a digit to keep, rewrite, correct or restore a line, and last at least 200 ms or half as long as that line.
+- **A cue** must hold a letter or a digit to keep, rewrite, correct or restore a line, and last at least 200 ms; for a line that is itself shorter, half as long as it.
 - **Kept:** a published line is kept by a cue with the same text that lasts at least half as long, or else by cues that each overlap it more than any other line and together last at least half as long as it. A cue stands for one line only.
 - **Corrected:** the text changed, or a start or end moved by more than 250 ms. A cue where nothing was published counts when it lasts at least 200 ms.
 - **Removed:** nothing keeps the line and no such cues hold half of its time. A line merged or stretched over, or one an earlier contribution corrected, is gone without counting.

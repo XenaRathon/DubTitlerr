@@ -27,7 +27,7 @@ Done on `fix/sharing-rules`, not pushed. The critic's F1 to F3 on 8690b47 are fi
 
 ### What changed
 
-- `tools/submission_content.py`: published and new lines are paired before scoring. The same text pairs first; otherwise a worded cue of at least 200 ms, or half that line, stands for the one line it overlaps most and keeps it only by covering half of it. Earlier removals are matched the same way, so one cue stands for one line. Matching does not grow with the square of the lines. Removals count in the score (`corrections.removed`). The `mass_removal` cap is measured against a stored `corrections.baseline`, counts unscored drops too (`corrections.dropped`), and refuses a net loss of lines.
+- `tools/submission_content.py`: published and new lines are paired before scoring. The same text pairs first; otherwise a worded cue of at least 200 ms (or half of a line that is itself shorter) stands for the one line it overlaps most and keeps it only by covering half of it. Earlier removals are matched the same way, so one cue stands for one line. Matching does not grow with the square of the lines. Removals count in the score (`corrections.removed`). The `mass_removal` cap is measured against a stored `corrections.baseline`, counts unscored drops too (`corrections.dropped`), and refuses a net loss of lines.
 - `tools/export_subtitles.py`: the publisher counts earlier removals against an export that still has the line, and credits it for lines removed by a person here.
 - `tools/glossary_flags.py`, `tools/submission_job.py`: the wiki signal is gone; only a second network removes an entry.
 - `docs/submission-job.md` (new "What counts" section), `docs/wiki/How-To-Guides.md`, three `changelog.d/` fragments.
@@ -35,13 +35,13 @@ Done on `fix/sharing-rules`, not pushed. The critic's F1 to F3 on 8690b47 are fi
 
 ### Checks run
 
-`pytest`: 9527 passed, 2 skipped. `procoder check`: 0 blocking. The attack tests failed on 8690b47 before the fix.
+`pytest`: 9529 passed, 2 skipped. `procoder check`: 0 blocking. The attack tests failed on 8690b47 before the fix.
 
 1. **Deletion only (verified):** `test_a_contribution_that_only_removes_a_line_is_accepted`, `test_an_export_that_still_has_a_removed_line_does_not_replace_the_file`.
 2. **Mass deletion (verified):**
    - F1: `test_placeholder_cues_cannot_hide_a_mass_deletion`, `test_padding_the_file_first_does_not_raise_the_allowance`.
    - F2: `test_placeholders_in_place_of_lines_are_removals`, `test_filling_removed_slots_does_not_reset_the_allowance`, `test_stretching_lines_over_removed_ones_is_still_removal`, `test_repeated_merges_cannot_erode_the_file`, `test_dropping_corrected_lines_counts_towards_the_allowance`.
-   - Found on re-check: `test_stretching_and_padding_in_rounds_cannot_erode_the_file`, `test_short_same_text_cues_do_not_bring_removed_lines_back`, `test_putting_part_of_a_removed_line_back_earns_nothing`, `test_tiny_cues_cannot_stand_for_a_line`, `test_thousands_of_identical_lines_are_matched_quickly`.
+   - Found on re-check: `test_stretching_and_padding_in_rounds_cannot_erode_the_file`, `test_short_same_text_cues_do_not_bring_removed_lines_back`, `test_putting_part_of_a_removed_line_back_earns_nothing`, `test_tiny_cues_cannot_stand_for_a_line`, `test_thousands_of_identical_lines_are_matched_quickly`, `test_thousands_of_replaced_lines_of_one_text_are_searched_quickly`, `test_shrinking_lines_step_by_step_cannot_uncount_them`.
    - F3: `test_a_removed_line_put_back_one_millisecond_late_earns_nothing`, `test_retiming_by_a_millisecond_corrects_nothing`, `test_a_replaced_line_put_back_a_millisecond_late_earns_nothing`.
    - Still accepted: one removal, an edit, a split, a merge, a whole-file shift of 1 s, a removed slot filled again with a full line.
 3. **Flags (verified):** `test_one_report_changes_nothing_shared`, `test_a_second_report_applies_it_and_answers_every_reporter`, `test_a_wiki_that_does_not_list_the_term_is_no_second_report`.
@@ -50,8 +50,9 @@ Done on `fix/sharing-rules`, not pushed. The critic's F1 to F3 on 8690b47 are fi
 ### Escalations (judgement calls)
 
 - **Numbers I chose:** at most 20% of lines gone; a line needs 200 ms (`MIN_CUE_MS`); a move of up to 250 ms (the existing `REMOVED_CUE_MS`) is no correction; a cue keeps a line by covering half of it.
+- **Undoing others:** removing a line an earlier contribution corrected earns no point. That includes worded cues someone added: removing them also counts towards the 20% cap, so cleaning up a padded file may need the maintainer.
 - **Cue without a letter or digit:** it keeps and corrects nothing, so removing a published `...` or `♪` line earns no point.
-- **Known limit:** replacing lines with wrong but worded text of the same length counts as editing, and worded cues of 200 ms or more added where nothing was published, or splitting a line into several, still add to the score. No count can tell that apart.
+- **Known limit:** replacing lines with wrong but worded text of the same length counts as editing, and worded cues of 200 ms or more added where nothing was published, or splitting a line into several, still add to the score. A line can still be shortened step by step to 200 ms and count as kept. No count can tell these apart.
 - **Publisher (F4, kept by the user's rule):** an export with more checked, corrected or removed lines replaces the contributed file, even when it brings a removed line back.
 
 ## Review

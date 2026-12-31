@@ -273,8 +273,10 @@ def _countable(line: dict, worded: set | None) -> bool:
 
 
 def _long_enough(cue: tuple, line: tuple) -> bool:
-    """Whether a cue can stand for a line at all: a placeholder is too short to."""
-    return cue[1] - cue[0] >= MIN_CUE_MS or 2 * (cue[1] - cue[0]) >= line[1] - line[0]
+    """Whether a cue can stand for a line at all: a placeholder is too short to. Only a line already shorter than
+    `MIN_CUE_MS` may be stood for by a shorter cue, so a counted line cannot be shrunk until it stops counting."""
+    lasts, needs = cue[1] - cue[0], line[1] - line[0]
+    return lasts >= MIN_CUE_MS or (needs < MIN_CUE_MS and 2 * lasts >= needs)
 
 
 class _Timeline:
@@ -299,6 +301,16 @@ class _Timeline:
 
 def _cues(lines: list, worded: set | None) -> _Timeline:
     return _Timeline([_fingerprint(line) for line in lines if worded is None or line["text_sha256"] in worded])
+
+
+def _restores(replaced: _Timeline | None, cue: tuple, unpaired: bool) -> bool:
+    """Whether a cue brings back a replaced line of its own text: at its time or, where nothing is paired with the cue,
+    anywhere over it."""
+    if replaced is None:
+        return False
+    near = export_subtitles.REMOVED_CUE_MS
+    close = (replaced.prints[i] for _ms, i in replaced.shared((cue[0] - near, cue[1] + near)))
+    return any(_same_time(one, cue) or (unpaired and _shared_ms(one, cue) > 0) for one in close)
 
 
 def _is_back(gone: tuple, cues: _Timeline) -> bool:
@@ -352,7 +364,7 @@ def _match(old: list, new: list, worded: set | None) -> _Match:
         same = by_text.get(cue[2], [])
         at = bisect.bisect_left(same, (cue[0], -1))
         for start, i in same[max(0, at - _NEAREST) : at + _NEAREST]:
-            if 2 * (cue[1] - cue[0]) >= olds[i][1] - olds[i][0]:
+            if 2 * (cue[1] - cue[0]) >= olds[i][1] - olds[i][0] and _long_enough(cue, olds[i]):
                 candidates.append((abs(cue[0] - start), i, j))
     for _distance, i, j in sorted(candidates):
         if i not in taken and j not in paired:
@@ -427,6 +439,7 @@ def _corrections(entry: dict, old: list, new: list, worded: set | None = None) -
     replaced_texts: dict = {}
     for one in was.replaced:
         replaced_texts.setdefault(one[2], []).append(one)
+    replaced_by_text = {text: _Timeline(prints) for text, prints in replaced_texts.items()}
     absent = _Timeline(sorted(was.removed | was.dropped))
     corrected, unchanged = set(), set()
     for j, line in enumerate(new):
@@ -440,7 +453,7 @@ def _corrections(entry: dict, old: list, new: list, worded: set | None = None) -
             continue
         if same or (worded is not None and cue[2] not in worded):
             continue
-        if any(_same_time(one, cue) or (source is None and _shared_ms(one, cue) > 0) for one in replaced_texts.get(cue[2], [])):
+        if _restores(replaced_by_text.get(cue[2]), cue, source is None):
             continue
         over = [(ms, absent.prints[i]) for ms, i in absent.shared(cue)]
         # A cue where nothing is published now, but something was removed, is that line coming back. A cue rewriting a
