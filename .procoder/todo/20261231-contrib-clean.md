@@ -20,3 +20,28 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-clean230, branch feat/contrib-cle
 - [ ] `procoder check` has no blocking finding and the suite passes.
 
 ## Evidence
+
+## Result
+
+Done: the job now says which ordinary words it left out and why, and keeps a name the published glossary lists as `verified`. Committed as `16f2342d` plus this commit; not pushed.
+
+Starting point (verified, `tools/submission_content.py` before `16f2342d`): the job already dropped ordinary words from new `names`. It logged only the note's code, the dry run logged nothing, and it ignored the published `verified` list.
+
+What changed:
+
+- `tools/submission_content.py`: calls the clean tool's `community_glossary.clean_glossary` with the published `verified` list; a refusal carries the untruncated notes.
+- `tools/submission_job.py`: logs the dropped words in the run, the dry run and refusals; other notes stay code-only.
+- `tests/test_submission_content.py`, `tests/test_submission_job.py`: eight new cases.
+- `docs/submission-job.md`, `changelog.d/contributed-ordinary-words.md`: behaviour and how to protect a name.
+
+Per criterion (verified; all eight new cases failed before the implementation):
+
+- Ordinary word never published, job says which and why: the four `test_the_log_says_which_ordinary_words_were_left_out_and_why` cases, the long-list test and the repository-rejection test.
+- Protected real names get through: `test_a_name_the_published_glossary_has_verified_is_added_though_it_is_an_ordinary_word`, with the limit below. The `_curated` drop and the refusal of a sender's `verified` are covered by older tests.
+- One shared rule: the `clean_glossary` call and `test_the_job_drops_the_names_the_clean_tool_would`.
+- Gate and suite: `pytest` exit 0, 9500 passed, 2 skipped; `procoder check` 0 blocking findings.
+
+Escalations:
+
+1. Limit on criterion 2, lead's decision: share copies have `verified` stripped and the job does not trust a sender's claim. A contributor's real name that is also an ordinary word gets through only if the published glossary already lists it as `verified`; for an unpublished show it is always dropped and reported. Alternative, not implemented: also trust the app checkout's `glossaries/`.
+2. A single ordinary word can still arrive as a `hard_fixes` key or value. The clean tool does not cover those either, so extending the rule is a separate decision for both.
