@@ -5,7 +5,7 @@ Created: 2026-12-31
 Type: code
 Assigned: coder (Freebuff), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: the supervisor test and the code it exercises, .procoder/todo/
-Review: single
+Review: full
 Route: none
 
 ## Description
