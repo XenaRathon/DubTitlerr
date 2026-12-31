@@ -319,11 +319,13 @@ ADMIN_ROUTES[("PUT", "/api/schedule")] = lambda body: review_requests.handle(
 
 
 def _contribute_preview(body: dict) -> tuple:
-    """POST /api/contribute/preview: what would be sent for one episode or one show's glossary (#223)."""
+    """POST /api/contribute/preview: what would be sent for one episode, one show's glossary (#223) or one flag (#231)."""
     if body.get("kind") == "glossary":
         return 200, contribute.preview_glossary(body.get("show"))
+    if body.get("kind") == "flag":
+        return 200, contribute.preview_flag(body.get("show"), body.get("field"), body.get("entry"), body.get("value"))
     if body.get("kind") != "lines":
-        return 400, {"error": "kind must be lines or glossary"}
+        return 400, {"error": "kind must be lines, glossary or flag"}
     ep = _resolve(str(body.get("stem", "")))
     if ep is None:
         return 200, {"state": "refused", "reasons": ["unknown_episode: unknown episode"]}

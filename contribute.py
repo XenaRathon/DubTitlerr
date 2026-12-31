@@ -29,11 +29,12 @@ import common
 import community_glossary
 import contribution_checks
 import feedback_prompt
+import glossary
 import review_glossary
 import review_record
 import settings_registry
 import settings_store
-from tools import export_subtitles, submission_content, submission_remote
+from tools import export_subtitles, glossary_flags, submission_content, submission_remote
 
 ADDRESS = "CONTRIBUTE_URL"
 SUBTITLE_RIGHTS_VERSION = 1
@@ -45,6 +46,11 @@ GLOSSARY_RIGHTS_VERSION = 1
 GLOSSARY_RIGHTS = (
     "I may share these terms, and I dedicate them to the public domain under CC0 1.0. They are published in "
     "DubTitlerr's public glossary repository."
+)
+FLAG_RIGHTS_VERSION = 1
+FLAG_RIGHTS = (
+    "I think this shared glossary entry is wrong. DubTitlerr may keep this report and use it to remove the entry from "
+    "its public glossary."
 )
 SHARED_REPO = "XenaRathon/DubTitlerr-subtitles"
 SHARED_BRANCH = "master"
@@ -411,6 +417,7 @@ def preview_glossary(show) -> dict:
         return _refused("not_available: no intake address is set")
     try:
         _raw, local = review_glossary._load(review_glossary._check_show(show))
+        local = glossary.drop_flagged(local, review_glossary._flags(show))
         shared, _dropped = community_glossary.share_copy(local)
         if not any(shared.get(field) for field in submission_content._TERM_FIELDS):
             return _refused("nothing_to_share: this glossary has no terms that can be shared")
@@ -431,6 +438,39 @@ def preview_glossary(show) -> dict:
         return _refused("bad_glossary: the glossary could not be prepared (the server log says why)")
     files = [{"name": name, "use": "its shareable terms; verified marks and other local keys stay here"}]
     return _prepare("glossary", GLOSSARY_RIGHTS, GLOSSARY_RIGHTS_VERSION, payload, files)
+
+
+# --- flags ---------------------------------------------------------------------------------
+
+
+def preview_flag(show, field, entry, value=None) -> dict:
+    """The report that one shared-glossary entry is wrong (#231), built from what was flagged here, never from the
+    request. The payload is the job's flag form and holds nothing else."""
+    if not enabled():
+        return _refused("not_available: no intake address is set")
+    try:
+        records = review_glossary._flags(review_glossary._check_show(show))
+        wanted = glossary.flag_key(field, entry, value)
+        record = next((r for r in records if glossary.flag_key(r["field"], r["entry"], r.get("value")) == wanted), None)
+        if record is None:
+            return _refused("not_flagged: flag this entry first")
+        name = submission_content._glossary_filename(f"{show}.json")
+        payload = {"show_file": name, "field": record["field"], "entry": record["entry"]}
+        if record["field"] == "hard_fixes":
+            payload["value"] = record.get("value")
+        private = _private(payload)
+        if private:
+            return _refused(*private)
+        glossary_flags.parse_flag(payload)
+    except submission_content.Refused as exc:
+        return _refused(*exc.reasons)
+    except review_glossary._Refused:
+        return _refused("unknown_show: there is no readable glossary or flag record for this show")
+    except (OSError, ValueError) as exc:
+        common.log(f"contribute: flag: {type(exc).__name__}: {exc}")
+        return _refused("bad_flag: the flag could not be prepared (the server log says why)")
+    files = [{"name": name, "use": "the one entry you flagged; nothing else from your glossary"}]
+    return _prepare("flag", FLAG_RIGHTS, FLAG_RIGHTS_VERSION, payload, files)
 
 
 # --- sending -------------------------------------------------------------------------------

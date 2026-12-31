@@ -23,7 +23,7 @@ import decisions
 import glossary
 import glossary_lock
 import glossary_verify
-from common import log
+from common import log, write_json_atomic
 
 EDITABLE = ("names", "phrases", "hard_fixes")
 OPS = ("add", "update", "delete")
@@ -109,19 +109,70 @@ def _version(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+def _flags(show):
+    """The entries flagged on this install, or a _Refused when the record cannot be read."""
+    try:
+        return glossary.read_flags(_path(show))
+    except (OSError, ValueError):
+        raise _Refused(500, "the flag record for this glossary cannot be read") from None
+
+
 def read_show(show):
     try:
         raw, cfg = _load(_check_show(show))
+        flagged = _flags(show)
     except _Refused as r:
         return r.reply
+    used = glossary.drop_flagged(cfg, flagged)
     return 200, {
         "show": show,
         "version": _version(raw),
-        "names": list(cfg.get("names") or []),
-        "phrases": list(cfg.get("phrases") or []),
-        "hard_fixes": dict(cfg.get("hard_fixes") or {}),
+        "names": list(used.get("names") or []),
+        "phrases": list(used.get("phrases") or []),
+        "hard_fixes": dict(used.get("hard_fixes") or {}),
         "wiki": cfg["wiki"] if isinstance(cfg.get("wiki"), str) else "",
+        "flagged": flagged,
     }
+
+
+def _requested(req, stored_value):
+    """(field, entry, value) a flag or restore request names."""
+    key = req.get("key")
+    if key not in EDITABLE:
+        raise _Refused(400, "key must be names, phrases or hard_fixes")
+    term = _text(req.get("term"), key, "term", stored=True)
+    value = _text(req.get("value"), key, "value", stored=True) if stored_value and key == "hard_fixes" else None
+    return key, term, value
+
+
+def _flag(cfg, records, req):
+    """The records with the named entry of ``cfg`` added. The entry and what it writes are stored as the file has them."""
+    field, term, _ = _requested(req, stored_value=False)
+    have = cfg.get(field) or ([] if field != "hard_fixes" else {})
+    stored = next((item for item in have if _fold(item) == _fold(term)), None)
+    if stored is None:
+        raise _Refused(400, "no such term")
+    record = {"field": field, "entry": stored} | ({"value": have[stored]} if field == "hard_fixes" else {})
+    key = glossary.flag_key(field, stored, record.get("value"))
+    if any(glossary.flag_key(r["field"], r["entry"], r.get("value")) == key for r in records):
+        raise _Refused(400, "already flagged")
+    return [*records, record], record
+
+
+def _restore(records, req):
+    """The records without the named one."""
+    field, term, value = _requested(req, stored_value=True)
+    key = glossary.flag_key(field, term, value)
+    kept = [r for r in records if glossary.flag_key(r["field"], r["entry"], r.get("value")) != key]
+    if len(kept) == len(records):
+        raise _Refused(400, "no such flag")
+    return kept, {"field": field, "entry": term} | ({"value": value} if value else {})
+
+
+def _write_flags(path, records):
+    target = glossary.flags_path(path)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    write_json_atomic(target, {"entries": records}, trailing_newline=True, indent=2, ensure_ascii=False)
 
 
 def _text(value, key, what, *, stored=False):
@@ -331,9 +382,27 @@ def write_show(body, operator, role="user"):
             raw, cfg = _load(show)  # re-read under the lock: the version check and the write see one file
             if _version(raw) != expected:
                 return 409, {"error": "version conflict", "version": _version(raw)}
+            records = _flags(show)
+            if body.get("op") in ("flag", "restore"):  # the glossary file itself is not touched
+                records, record = _flag(cfg, records, body) if body["op"] == "flag" else _restore(records, body)
+                try:
+                    _write_flags(path, records)
+                except OSError:
+                    return 500, {"error": "glossary write failed"}
+                log(
+                    f"glossary edit: operator={operator} show={json.dumps(show)} op={body['op']} "
+                    f"key={record['field']} term={json.dumps(record['entry'], ensure_ascii=False)}"
+                )
+                return 200, {"ok": True, "show": show, "version": _version(raw)}
             new, term, value = cfg, None, None
             if "op" in body or "wiki" not in body:
                 new, term, value = apply_op(cfg, body)
+                written = value if body["op"] == "update" and body["key"] != "hard_fixes" else term
+                wanted = glossary.flag_key(body["key"], written, value)
+                if body["op"] != "delete" and any(
+                    glossary.flag_key(r["field"], r["entry"], r.get("value")) == wanted for r in records
+                ):
+                    raise _Refused(400, "this entry is flagged as wrong here; restore it instead")
             wiki = None
             if "wiki" in body:
                 wiki = _wiki(body["wiki"])

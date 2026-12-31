@@ -25,6 +25,7 @@ import difflib
 import json
 import os
 import re
+import unicodedata
 
 try:  # V2 A4: tier-4 phonetic match. Optional dep -- degrade to the
     import jellyfish  # existing 3-tier behavior if it isn't installed (see Dockerfile.builder).
@@ -194,11 +195,79 @@ def load_dict(cfg: dict) -> dict:
     }
 
 
+FLAG_DIR = ".flagged"
+FLAG_FIELDS = ("names", "phrases", "hard_fixes")
+
+
+def flags_path(path: str) -> str:
+    """Where this install records the entries its user flagged (#231): beside the glossary, not in it, so that
+    replacing the glossary with a newer shared copy does not bring them back."""
+    return os.path.join(os.path.dirname(path), FLAG_DIR, os.path.basename(path))
+
+
+def flag_key(field: str, entry, value=None) -> tuple:
+    """One entry, however it is capitalised or composed. A hard_fix is its spelling and what it writes."""
+    fold = [unicodedata.normalize("NFC", str(text).strip()).casefold() for text in (entry, value or "")]
+    return (field, fold[0], fold[1] if field == "hard_fixes" else "")
+
+
+def read_flags(path: str) -> list:
+    """The flagged entries of the glossary at ``path``. Only a missing record means none: anything else raises."""
+    try:
+        with open(flags_path(path), encoding="utf-8") as f:
+            records = json.load(f)["entries"]
+    except FileNotFoundError:
+        return []
+    except (KeyError, TypeError) as exc:
+        raise ValueError("the flag record does not have the expected shape") from exc
+    if not isinstance(records, list) or not all(
+        isinstance(r, dict) and r.get("field") in FLAG_FIELDS and isinstance(r.get("entry"), str) for r in records
+    ):
+        raise ValueError("the flag record does not have the expected shape")
+    return records
+
+
+def drop_flagged(cfg: dict, records: list) -> dict:
+    """A copy of the raw glossary ``cfg`` without the flagged entries, in its lists and in its transcription prompt."""
+    if not records:
+        return cfg
+    flagged = {flag_key(r["field"], r["entry"], r.get("value")) for r in records}
+    out = dict(cfg)
+    for field in ("names", "phrases"):
+        if isinstance(out.get(field), list):
+            out[field] = [item for item in out[field] if flag_key(field, item) not in flagged]
+    if isinstance(out.get("hard_fixes"), dict):
+        out["hard_fixes"] = {k: v for k, v in out["hard_fixes"].items() if flag_key("hard_fixes", k, v) not in flagged}
+    if out.get("initial_prompt"):
+        kept = [str(item) for field in ("names", "phrases") for item in out.get(field) or []]
+        out["initial_prompt"] = _without(
+            str(out["initial_prompt"]), [r["entry"] for r in records if r["field"] != "hard_fixes"], kept
+        )
+    return out
+
+
+def _without(prompt: str, gone: list, kept: list) -> str:
+    """``prompt`` without the words of ``gone``, leaving any longer term of ``kept`` that contains them whole."""
+    listed = {term.casefold() for term in kept}
+    gone = [term for term in gone if term.casefold() not in listed]
+    if not gone:
+        return prompt
+    longer = [term for term in kept if any(word.casefold() in term.casefold() for word in gone)]
+    terms = sorted([*longer, *gone], key=len, reverse=True)
+    pattern = r"(?<!\w)(?:" + "|".join(map(re.escape, terms)) + r")(?!\w)"
+    dropped = {term.casefold() for term in gone}
+    text = re.sub(pattern, lambda m: "" if m.group().casefold() in dropped else m.group(), prompt, flags=re.I)
+    text = re.sub(r"\s*,(?:\s*,)+", ",", text)  # two commas left side by side
+    text = re.sub(r":\s*,", ":", text)
+    return re.sub(r"\s*,\s*(?=[.;]|$)", "", text)
+
+
 def load(path: str) -> dict:
-    """Load a glossary JSON file via load_dict. Missing/blank -> empty (no-op) glossary."""
+    """Load a glossary JSON file via load_dict, without the entries flagged here. Missing/blank -> empty (no-op)
+    glossary, and so does a flag record that cannot be read: what it hides must not be used."""
     if path and os.path.exists(path):
         try:
-            return load_dict(json.load(open(path)))
+            return load_dict(drop_flagged(json.load(open(path)), read_flags(path)))
         except Exception as e:
             print("glossary load failed:", path, e, flush=True)
     return load_dict({})
