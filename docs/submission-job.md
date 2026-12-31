@@ -70,9 +70,52 @@ A body is `{"schema": 1, "kind", "app_version", "rights_text_version", "payload"
 
 - `lines`: the payload of `contribution_checks.check_contribution`. When the episode is already published, the new version must have more checked or corrected lines, or the published one stays. A line counts as corrected when a contribution changed its text or timing; putting back a line an earlier contribution replaced does not count, and neither does deleting a line. The manifest entry gets `origin: "contributed"` and `corrections`.
 - `glossary`: `{"rights_confirmed": true, "show_file": "<Show> (Year) {tvdb-N}.json", "glossary": <share copy>}`. It only adds; ordinary words among the new names are left out. The repository's `check_glossaries.py` and `build_index.py` run, without the job's secrets.
+- `flag`: one entry of a shared glossary is wrong. See [Flags](#flags).
 - `review` is refused (`unsupported_kind`) until it has its own checks.
 
 A network may add at most three new shows a day.
+
+## Flags
+
+A flag says that one entry of a shared glossary is wrong. It travels like every submission; only the payload differs:
+
+```json
+{"schema": 1, "kind": "flag", "app_version": "0.6.0", "rights_text_version": "1",
+ "payload": {"show_file": "<Show> (Year) {tvdb-N}.json", "field": "names", "entry": "Quorra"}}
+```
+
+| Payload field | What it is                                                            |
+| ------------- | --------------------------------------------------------------------- |
+| `show_file`   | The glossary's file name in the shared repository                     |
+| `field`       | `names`, `phrases` or `hard_fixes`                                    |
+| `entry`       | The entry, up to 200 characters; for `hard_fixes`, the heard spelling |
+| `value`       | `hard_fixes` only, and required there: the spelling the entry writes  |
+
+No other field is accepted: no free text and nothing about the sender. `show_file` must be exact; capitals and Unicode form of `entry` and `value` do not matter when two flags are compared. A flag asks for removal only; to change an entry, flag it and share the right one.
+
+**One flag changes nothing.** The job answers `waiting_second_install`, keeps the text at the intake and remembers the report in its state. The entry is removed when either:
+
+- a second flag of the same entry arrives from another network, or
+- the show's wiki disagrees: it has no page or redirect with those words. This is asked for `names` and `phrases` only, and only of a wiki the maintainer chose: the list `SHARED_ONLY_WIKIS` in `tools/glossary_flags.py`, else this repository's own `glossaries/<show_file>`. The address in the shared repository is never read. A show in neither place, a failed or partial page list, or an empty one is no disagreement, and the flag waits. "Not listed" can also mean the dub spells a name differently from the wiki; `restore` is the remedy. The wiki is asked when the flag arrives, not again later.
+
+Then every waiting report of the entry is answered `published` with the pull request. A flag of an entry that cannot be removed is refused at once: `not_found`, `already_removed`, `protected`, `restored` or `bad_flag`.
+
+**Never removed by flags:** any entry of a glossary marked `_curated`, and any entry in its `verified` list (for a hard_fix, either spelling). `verified` is also written by the verify step, not only by a person, so this protects more than what a person checked.
+
+**What "another network" can and cannot prevent.** The intake knows a sender only by a keyed hash of its IPv4 address or IPv6 /64; there is no install id. The same household, however many installs or retries, counts once. The same person with a VPN, a phone connection or a second address counts twice, and two people behind one carrier-grade NAT count once. So two addresses are enough to remove any unprotected entry: it is a brake on mistakes, not on someone who means to do it. The remedy is `restore`.
+
+To withdraw a waiting report, delete its text at the intake (`DELETE /v1/queue/{id}/body`): it no longer counts. A waiting report does not expire and holds one of the intake's 1,000 open places.
+
+### Removals and undo
+
+Each removal is one line of `removals.jsonl` in the glossary repository: the show, field, entry (and value), the second signal (`second_install` or `wiki`) and the ids of the reports. No address or hash is written there. A later `glossary` submission does not add a removed entry back.
+
+```sh
+python3 tools/submission_job.py restore <the same options> \
+  --show-file "<Show> (Year) {tvdb-N}.json" --field names --entry Quorra --publish
+```
+
+A removed hard_fix also needs `--value`. Without `--publish` it only says what it would do. A restored entry can no longer be removed by flags. A removal changes the shared repository only: an install that already merged the entry keeps it.
 
 ## Before going live
 

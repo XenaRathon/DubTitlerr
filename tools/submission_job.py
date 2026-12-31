@@ -31,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from common import write_json_atomic
+from tools import glossary_flags as flags
 from tools import submission_content as content
 from tools import submission_remote as remote
 
@@ -78,6 +79,7 @@ class Config:
     publish: bool = False
     pause_file: Path | None = None
     sleep: Callable = time.sleep
+    wiki: Callable = lambda target: False  # whether the show's wiki disagrees with a flagged entry
 
 
 def log(message: str) -> None:
@@ -161,23 +163,25 @@ def lock(path: Path):
 
 
 class State:
-    """What a later run needs after this one dies: results not yet delivered, branch names, alerts already sent and
-    the new shows counted per network. Read and written only under the lock."""
+    """What a later run needs after this one dies: results not yet delivered, branch names, alerts already sent, the new
+    shows counted per network and the glossary flags waiting for a second signal. Read and written only under the lock."""
 
     def __init__(self, directory: Path):
         self.path = Path(directory) / "state.json"
-        self.outbox, self.branches, self.alerted, self.new_shows = {}, {}, [], []
+        self.outbox, self.branches, self.alerted, self.new_shows, self.flags = {}, {}, [], [], {}
         if not self.path.exists():
             return
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             self.outbox, self.branches = dict(data["outbox"]), dict(data["branches"])
             self.alerted, self.new_shows = list(data["alerted"]), list(data["new_shows"])
+            self.flags = dict(data.get("flags", {}))  # not in a state file written before flags
         except (ValueError, KeyError, TypeError) as exc:
             raise content.RepoError(f"{self.path} is damaged; look at it before running again: {exc}") from exc
 
     def save(self) -> None:
         data = {"outbox": self.outbox, "branches": self.branches, "alerted": self.alerted, "new_shows": self.new_shows}
+        data["flags"] = self.flags
         write_json_atomic(str(self.path), data, mode=0o600)
 
     def count_new_show(self, item_id: str, network: str, now: float) -> None:
@@ -274,12 +278,59 @@ def _deliver(cfg: Config, state: State, item_id: str) -> None:
     state.save()
 
 
+def _another_network(cfg: Config, waiting: list, network: str) -> bool:
+    """Whether an earlier report of the entry came from another network and still stands. A report without a network
+    hash proves nothing, and one whose text the maintainer deleted at the intake is withdrawn."""
+    unknown = ("", "None")
+    if network in unknown:
+        return False
+    return any(
+        row["ip_hash"] not in (*unknown, network) and cfg.intake.stored_body(row["id"], content.MAX_BODY_BYTES + 1) is not None
+        for row in waiting
+    )
+
+
+def _decide_flag(cfg: Config, state: State, item: dict, payload: dict) -> dict:
+    """The result of one flag (#232). The first report only waits. A report from a second network, or the show's wiki
+    disagreeing, removes the entry. What happens to the entry answers the earlier reports too; they go into the outbox
+    here and are saved with this item's result."""
+    item_id, name, repo = item["id"], f"contrib/{item['id']}", cfg.glossaries
+    target = flags.parse_flag(payload)
+    waiting = [row for row in state.flags.get(target.key, []) if row["id"] != item_id]
+    try:
+        # Before any check: once merged, the entry is gone and checking again would refuse it.
+        url = _settle(cfg, repo, state, name)
+        if url is None:
+            with _worktree(repo) as tree:
+                flags.check_flag(tree, target)
+            if _another_network(cfg, waiting, item["ip_hash"]):
+                reason = "second_install"
+            elif cfg.wiki(target):
+                reason = "wiki"
+            else:
+                state.flags[target.key] = [*waiting, {"id": item_id, "ip_hash": item["ip_hash"]}]
+                return {"state": "waiting_second_install"}
+            reports = [row["id"] for row in waiting] + [item_id]
+            url = _publish(cfg, repo, state, name, lambda tree: flags.apply_removal(tree, target, reason, reports))
+    except content.Refused as exc:
+        answer = {"state": "refused", "reasons": list(exc.reasons)}
+    else:
+        answer = {"state": "published", "pr_url": url}
+    for row in waiting:
+        state.outbox[row["id"]] = answer
+    state.flags.pop(target.key, None)
+    return answer
+
+
 def _decide(cfg: Config, state: State, item: dict) -> dict:
     """The intake result for one queued item, publishing it on the way when it passes."""
     item_id, name = item["id"], f"contrib/{item['id']}"
     kind = None
     try:
         kind, payload = content.parse(cfg.intake.body(item_id, content.MAX_BODY_BYTES + 1))
+        if kind == "flag":
+            kind = None  # the intake's results do not know this kind
+            return _decide_flag(cfg, state, item, payload)
         repo, apply_item = (cfg.subs, content.apply_lines) if kind == "lines" else (cfg.glossaries, content.apply_glossary)
 
         def apply(tree):
@@ -313,7 +364,8 @@ def _process(cfg: Config, state: State) -> None:
         log(f"{item_id}: {result['state']}{f' ({codes})' if codes else ''}")
         state.outbox[item_id] = result
         state.save()
-        _deliver(cfg, state, item_id)
+        for answered in list(state.outbox):  # a flag also answers the earlier reports of its entry
+            _deliver(cfg, state, answered)
 
 
 # --- takedowns -----------------------------------------------------------------------------
@@ -354,8 +406,8 @@ def _is_for(body: bytes, key: str) -> bool | None:
         return None
     if isinstance(payload.get("episode_key"), str):
         return content._fold(payload["episode_key"]) == content._fold(key)
-    if data.get("kind") == "glossary" and isinstance(payload.get("show_file"), str):
-        return False  # a glossary belongs to no episode
+    if data.get("kind") in ("glossary", "flag") and isinstance(payload.get("show_file"), str):
+        return False  # a glossary and a flag on one belong to no episode
     return None
 
 
@@ -462,6 +514,32 @@ def remove(cfg: Config, key: str, takedown_id: str | None = None) -> int:
     return 0
 
 
+def restore(cfg: Config, target: flags.Target) -> int:
+    """The maintainer's undo of one applied flag."""
+
+    def apply(tree):
+        return flags.apply_restore(tree, target)
+
+    try:
+        if not cfg.publish:
+            with _throwaway_clone(cfg.glossaries) as tree:
+                changed = apply(tree).changed
+                log(f"DRY RUN: would {'put the entry back' if changed else 'change nothing, it is already back'}")
+            return 0
+        with lock(cfg.state_dir / "job.lock"):
+            state = State(cfg.state_dir)
+            name = f"contrib/restore-{hashlib.sha256(target.key.encode('utf-8')).hexdigest()[:24]}"
+            earlier = _settle(cfg, cfg.glossaries, state, name)  # finishes or closes what a run that died left open
+            url = _publish(cfg, cfg.glossaries, state, name, apply) or earlier
+            state.branches.pop(name, None)
+            state.save()
+            log(f"put back by {url}" if url else "it is already back")
+    except (content.Refused, *STOPS) as exc:
+        log(f"not restored: {exc}")
+        return 1
+    return 0
+
+
 def list_takedowns(cfg: Config) -> int:
     """Open and notified requests with their contact details, on the maintainer's screen only."""
     try:
@@ -486,12 +564,15 @@ def _dry_run(cfg: Config) -> None:
     try:
         kind, payload = content.parse(cfg.intake.body(item["id"], content.MAX_BODY_BYTES + 1))
         repo, apply_item = (cfg.subs, content.apply_lines) if kind == "lines" else (cfg.glossaries, content.apply_glossary)
+        if kind == "flag":
+            repo, apply_item = cfg.glossaries, lambda tree, flag: flags.check_flag(tree, flags.parse_flag(flag))
         with _throwaway_clone(repo) as tree:
             apply_item(tree, payload)
     except content.Refused as exc:
         log(f"DRY RUN: {item['id']} would be refused ({', '.join(r.split(':')[0] for r in exc.reasons)})")
         return
-    log(f"DRY RUN: {item['id']} would be published to {repo.slug}")
+    outcome = "wait for a second signal or be applied" if kind == "flag" else "be published"
+    log(f"DRY RUN: {item['id']} would {outcome} ({repo.slug})")
 
 
 def run(cfg: Config) -> int:
@@ -517,7 +598,7 @@ def run(cfg: Config) -> int:
 
 def _arguments(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", nargs="?", choices=("run", "takedowns", "remove"), default="run")
+    parser.add_argument("command", nargs="?", choices=("run", "takedowns", "remove", "restore"), default="run")
     parser.add_argument("--intake-url", required=True)
     parser.add_argument("--subs-repo", required=True, type=Path, help="local clone of the shared subtitle repository")
     parser.add_argument("--glossary-repo", required=True, type=Path, help="local clone of the shared glossary repository")
@@ -530,9 +611,15 @@ def _arguments(argv):
     parser.add_argument("--publish", action="store_true", help="really publish; without it nothing is written")
     parser.add_argument("--key", help="remove: show/season/episode")
     parser.add_argument("--takedown-id", help="remove: the request to close")
+    parser.add_argument("--show-file", help="restore: the glossary's file name")
+    parser.add_argument("--field", choices=flags.FIELDS, help="restore: where the entry was")
+    parser.add_argument("--entry", help="restore: the removed entry")
+    parser.add_argument("--value", help="restore: what a removed hard_fix wrote")
     args = parser.parse_args(argv)
     if args.command == "remove" and not args.key:
         parser.error("remove needs --key")
+    if args.command == "restore" and not (args.show_file and args.field and args.entry):
+        parser.error("restore needs --show-file, --field and --entry")
     return args
 
 
@@ -558,7 +645,16 @@ def main(argv=None) -> int:
         state_dir=args.state_dir,
         publish=args.publish,
         pause_file=args.pause_file,
+        wiki=flags.wiki_check(Path(__file__).resolve().parents[1] / "glossaries", log),
     )
+    if args.command == "restore":
+        given = {"show_file": args.show_file, "field": args.field, "entry": args.entry}
+        try:
+            target = flags.parse_flag(given | ({} if args.value is None else {"value": args.value}))
+        except content.Refused as exc:
+            print(f"submissions: {exc}", file=sys.stderr)
+            return 2
+        return restore(cfg, target)
     if args.command == "takedowns":
         return list_takedowns(cfg)
     if args.command == "remove":
