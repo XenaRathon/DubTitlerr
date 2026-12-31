@@ -6,7 +6,7 @@ repair; the published ``.ass`` is what the video carries. This takes the dialogu
 ``.ass``, rewrites the ``.srt`` when its cues differ, and updates ``files.srt.sha256`` and the
 entry's ``sha256``. It needs only a checkout of the subtitles repository: no media, no GPU.
 
-Usage:  python3 tools/derive_published_srt.py --repo <checkout> [--drop-uncovered <list>] [--apply]
+Usage:  python3 tools/derive_published_srt.py --repo <checkout> [--drop-uncovered <list> [--approved-cues <file>]] [--apply]
 
 Without ``--apply`` nothing is written. Run it while the publisher is not running. Each episode is
 written as it is finished, so a killed run is completed by running it again.
@@ -24,6 +24,12 @@ after the last dialogue line (a cut-short track). Each dropped cue is printed as
 uncovered cue keeps all of them, stays ``incomplete`` and names each as ``cannot drop:``. Every other refusal applies to
 listed episodes too. A list that cannot be read, is empty or names an episode that is not published stops the run before
 anything is written.
+
+``--approved-cues`` names single cues that may be dropped although those two rules block them, one per line:
+episode key, start in milliseconds and the cue's text (as printed), separated by tabs. All three must be equal; any other
+blocked cue still refuses the episode. It needs ``--drop-uncovered``, and every episode it names must be on that list.
+An unreadable or empty file or a malformed line also stops the run. An entry that matches no cue is ignored, so that a
+second run over dropped cues works.
 
 The exit status is 1 when something was wrong (mismatch, unparseable, error).
 """
@@ -94,6 +100,21 @@ def read_listing(path: str) -> set:
         return {line for line in lines if line and not line.startswith("#")}
 
 
+def read_approved(path: str) -> dict:
+    """{episode key: {(start ms, text)}}; ValueError on a malformed line."""
+    approved: dict = collections.defaultdict(set)
+    with open(path, encoding="utf-8-sig") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            fields = line.split("\t")
+            if len(fields) != 3 or not fields[1].isdecimal():
+                raise ValueError(f"not <episode>TAB<start ms>TAB<text>: {line!r}")
+            approved[fields[0]].add((int(fields[1]), " ".join(fields[2].split())))
+    return dict(approved)
+
+
 def published_keys(manifests: list) -> set:
     """The episodes of every readable manifest; the run itself reports the unreadable ones."""
     keys = set()
@@ -106,13 +127,20 @@ def published_keys(manifests: list) -> set:
     return keys
 
 
-def blocked_cues(subs, dialogue: list, cues: list) -> list:
+def cue_words(cue) -> str:
+    return " ".join(cue.plaintext.split())
+
+
+def blocked_cues(subs, dialogue: list, cues: list, approved=frozenset()) -> list:
     """(cue, why) for each of these uncovered cues that may not be dropped: it ends after the last dialogue line, or
-    less than half of it (a cue of no duration: its instant) is inside the song events."""
+    less than half of it (a cue of no duration: its instant) is inside the song events. A cue whose (start ms, text) is in
+    ``approved`` is never blocked."""
     last = max(ev.end for ev in dialogue)
     songs = _song_spans(subs)
     blocked = []
     for cue in cues:
+        if (cue.start, cue_words(cue)) in approved:
+            continue
         if cue.end > cue.start:
             sung = 2 * sum(max(0, min(cue.end, e) - max(cue.start, s)) for s, e in songs) >= cue.end - cue.start
         else:
@@ -125,13 +153,13 @@ def blocked_cues(subs, dialogue: list, cues: list) -> list:
 
 
 def cue_line(cue) -> str:
-    return f"{cue.start / 1000:.1f}-{cue.end / 1000:.1f}s: {' '.join(cue.plaintext.split())}"
+    return f"{cue.start / 1000:.1f}-{cue.end / 1000:.1f}s: {cue_words(cue)}"
 
 
-def plan_entry(repo: str, entry: dict, may_drop: bool = False) -> tuple:
+def plan_entry(repo: str, entry: dict, may_drop: bool = False, approved=frozenset()) -> tuple:
     """(outcome, detail, write) for one manifest entry. ``write`` is None unless the outcome is
     "rebuild", then (srt path, new bytes, updated entry, the .srt cues it drops). ``may_drop`` lets uncovered cues go
-    when ``blocked_cues`` refuses none of them."""
+    when ``blocked_cues`` refuses none of them; ``approved`` is passed to it."""
     files = entry.get("files") or {}
     if not files.get("ass") or not files.get("srt"):
         return "no-pair", "it does not publish both an .ass and an .srt", None
@@ -160,7 +188,7 @@ def plan_entry(repo: str, entry: dict, may_drop: bool = False) -> tuple:
         return "unparseable", "the .srt has no readable cues, so the .ass cannot be checked against it", None
     lost = set(uncovered_cues(subs, [(c.start, c.end) for c in old_cues]))
     dropped = [c for c in old_cues if (c.start, c.end) in lost]
-    blocked = blocked_cues(subs, dialogue, dropped) if may_drop else []
+    blocked = blocked_cues(subs, dialogue, dropped, approved) if may_drop else []
     if dropped and (not may_drop or blocked):
         detail = f"{len(dropped)} of {len(old_cues)} .srt cues are not covered by the .ass dialogue"
         detail = f"{detail}, the first at {dropped[0].start / 1000:.1f}s"
@@ -214,6 +242,7 @@ def main(argv=None) -> int:
     parser.add_argument("--repo", required=True, help="checkout of the published subtitles")
     parser.add_argument("--apply", action="store_true", help="write the files (default: only report)")
     parser.add_argument("--drop-uncovered", metavar="LIST", help="file of the only episodes that may lose cues")
+    parser.add_argument("--approved-cues", metavar="FILE", help="single cues of listed episodes that may go too")
     args = parser.parse_args(argv)
 
     manifests = sorted(glob.glob(os.path.join(glob.escape(args.repo), "manifest", "*.json")))
@@ -234,6 +263,23 @@ def main(argv=None) -> int:
             print(f"error: {args.drop_uncovered} lists no episode", file=sys.stderr)
         if unknown or not listed:
             return 1
+    approved: dict = {}
+    if args.approved_cues is not None:
+        if args.drop_uncovered is None:
+            print("error: --approved-cues needs --drop-uncovered", file=sys.stderr)
+            return 1
+        try:
+            approved = read_approved(args.approved_cues)
+        except (OSError, ValueError) as exc:
+            print(f"error: cannot read {args.approved_cues}: {exc}", file=sys.stderr)
+            return 1
+        unlisted = sorted(set(approved) - listed)
+        for key in unlisted:
+            print(f"error: approved cue for an episode that is not listed: {key}", file=sys.stderr)
+        if not approved:
+            print(f"error: {args.approved_cues} approves no cue", file=sys.stderr)
+        if unlisted or not approved:
+            return 1
     counts = collections.Counter()
     for manifest_path in manifests:
         try:
@@ -249,12 +295,13 @@ def main(argv=None) -> int:
             name = os.path.basename(manifest_path)
             try:
                 name = episode_key(entry)
-                outcome, detail, write = plan_entry(args.repo, entry, may_drop=name in listed)
+                outcome, detail, write = plan_entry(args.repo, entry, name in listed, approved.get(name, frozenset()))
                 if write:
                     srt_path, data, updated, dropped = write
                     outcome = "would-rebuild"
                     for cue in dropped:
-                        print(f"drop: {name}: {cue_line(cue)}")
+                        mark = " (approved)" if (cue.start, cue_words(cue)) in approved.get(name, ()) else ""
+                        print(f"drop: {name}: {cue_line(cue)}{mark}")
                     if args.apply:
                         current = [*entries[:index], updated, *entries[index + 1 :]]
                         apply_write(srt_path, data, manifest_path, current)

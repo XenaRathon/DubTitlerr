@@ -540,3 +540,143 @@ def test_a_cue_half_inside_a_song_is_dropped(tmp_path, capsys):
     assert _override(repo, _list(tmp_path, KEY)) == 0
 
     assert f"drop: {KEY}: 0.0-1.0s: Line 0\n" in capsys.readouterr().out
+
+
+# --approved-cues: single cues the override may drop although the rules block them.
+
+
+def _approved(tmp_path, *entries):
+    path = tmp_path / "cues.txt"
+    path.write_text("".join(f"{e}\n" for e in entries), encoding="utf-8")
+    return str(path)
+
+
+def _cue(start, text, key=KEY):
+    return f"{key}\t{start}\t{text}"
+
+
+def _both(repo, tmp_path, *entries, keys=(KEY,), apply=True):
+    extra = ("--approved-cues", _approved(tmp_path, *entries), *(["--apply"] if apply else []))
+    return _override(repo, _list(tmp_path, *keys), *extra)
+
+
+@pytest.mark.parametrize(
+    "ass, cue",
+    [(_kept(*range(1, 20)), _cue(0, "Line 0")), (_kept(*range(19)), _cue(38000, "Line 19"))],
+    ids=["outside-a-song", "after-the-last-line"],
+)
+def test_an_approved_cue_is_dropped_and_printed_as_approved(tmp_path, capsys, ass, cue):
+    repo = tmp_path / "repo"
+    srt = _publish(repo, ass, _srt(_cues(20)))
+
+    assert _both(repo, tmp_path, "# approved", "", cue) == 0
+
+    assert len(pysubs2.load(str(srt), format_="srt")) == 19
+    out = capsys.readouterr().out
+    assert f"drop: {KEY}: " in out
+    assert " (approved)\n" in out
+    assert "cannot drop: " not in out
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [_cue(1, "Line 0"), _cue(0, "line 0"), _cue(0, "Line 0", key=f"{SHOW}/{SEASON}/{OTHER}")],
+    ids=["start-off-by-1ms", "other-text", "other-episode"],
+)
+def test_an_approval_that_does_not_name_the_cue_exactly_leaves_it_blocked(tmp_path, capsys, entry):
+    repo = tmp_path / "repo"
+    _publish(repo, _kept(*range(1, 20)), _srt(_cues(20)))
+    _publish(repo, _kept(*range(20)), _srt(_cues(20)), title=OTHER)
+    before = _tree(repo)
+
+    assert _both(repo, tmp_path, entry, keys=(KEY, f"{SHOW}/{SEASON}/{OTHER}")) == 0
+
+    assert _tree(repo) == before
+    assert f"cannot drop: {KEY}: 0.0-1.0s: Line 0 " in capsys.readouterr().out
+
+
+def test_an_unapproved_cue_beside_an_approved_one_still_refuses_the_episode(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    _publish(repo, _kept(*range(2, 20)), _srt(_cues(20)))
+    before = _tree(repo)
+
+    assert _both(repo, tmp_path, _cue(0, "Line 0")) == 0
+
+    assert _tree(repo) == before
+    out = capsys.readouterr().out
+    assert out.count("cannot drop: ") == 1
+    assert f"cannot drop: {KEY}: 2.0-3.0s: Line 1 " in out
+    assert "\ndrop: " not in f"\n{out}"
+
+
+@pytest.mark.parametrize(
+    "ass, extra, outcome, status",
+    [
+        (_ass([_dub(0, 1000, "A sign", style="Signs")]), {}, "empty", 0),
+        (_kept(*range(1, 20)), {"status": "reviewed"}, "kept-reviewed", 0),
+        (_kept(*range(1, 20)), {"sha256": "0" * 64}, "mismatch", 1),
+    ],
+    ids=["no-dialogue", "reviewed", "hash-mismatch"],
+)
+def test_an_approved_cue_does_not_lift_another_refusal(tmp_path, capsys, ass, extra, outcome, status):
+    repo = tmp_path / "repo"
+    _publish(repo, ass, _srt(_cues(20)), **extra)
+    before = _tree(repo)
+
+    assert _both(repo, tmp_path, _cue(0, "Line 0")) == status
+
+    assert _tree(repo) == before
+    assert f"{outcome}: {KEY}" in capsys.readouterr().out
+
+
+def test_a_second_run_with_approved_cues_changes_nothing(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    _publish(repo, _kept(*range(1, 20)), _srt(_cues(20)))
+    _both(repo, tmp_path, _cue(0, "Line 0"))
+    after_first = _tree(repo)
+    capsys.readouterr()
+
+    assert _both(repo, tmp_path, _cue(0, "Line 0")) == 0
+
+    assert _tree(repo) == after_first
+    assert "matches=1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [],
+        ["# nothing"],
+        [f"{KEY}\t0"],
+        [f"{KEY}\t0.0\tLine 0"],
+        [f"{KEY}\t0\t"],
+        [_cue(0, "Line 0"), _cue(0, "Line 0", key=f"{SHOW}/{SEASON}/{OTHER}")],
+        [_cue(0, "Line 0", key=SHOW)],
+    ],
+    ids=["empty", "comment-only", "two-fields", "seconds", "no-text", "unlisted-episode", "show-wide"],
+)
+def test_a_bad_approved_cue_file_stops_the_run(tmp_path, capsys, entries):
+    repo = tmp_path / "repo"
+    _publish(repo, _kept(*range(1, 20)), _srt(_cues(20)))
+    before = _tree(repo)
+
+    assert _both(repo, tmp_path, *entries) == 1
+
+    assert _tree(repo) == before
+    assert "error: " in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("path, listed", [("missing.txt", True), ("cues.txt", False)], ids=["unreadable", "no-list"])
+def test_approved_cues_need_a_readable_file_and_an_episode_list(tmp_path, capsys, path, listed):
+    repo = tmp_path / "repo"
+    _publish(repo, _kept(*range(1, 20)), _srt(_cues(20)))
+    _approved(tmp_path, _cue(0, "Line 0"))
+    before = _tree(repo)
+    args = ["--repo", str(repo), "--approved-cues", str(tmp_path / path), "--apply"]
+    if listed:
+        args += ["--drop-uncovered", _list(tmp_path, KEY)]
+
+    assert derive.main(args) == 1
+
+    assert _tree(repo) == before
+    assert "error: " in capsys.readouterr().err
