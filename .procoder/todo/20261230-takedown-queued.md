@@ -1,6 +1,6 @@
 # fix(contribute): a takedown also deletes queued submissions for that episode
 
-Status: open
+Status: closed 2026-12-31
 Created: 2026-12-30
 Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,10 +14,37 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-purge, branch fix/takedown-queued
 
 ## Acceptance criteria
 
-- [ ] Tests with a fake intake: matching queued bodies are deleted across more than one page; other episodes' bodies stay; a failed delete leaves the takedown open; dry run deletes nothing.
-- [ ] `procoder check` has no blocking finding and the suite passes.
+- [x] Tests with a fake intake: matching queued bodies are deleted across more than one page; other episodes' bodies stay; a failed delete leaves the takedown open; dry run deletes nothing.
+- [x] `procoder check` has no blocking finding and the suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=5374cb51acbff1e8c153da01206b6225b3a067e4504128910f3b048a44a2568c -->
+
+Head: fb40cbe61d29589690e7db77616952e58cfaf664
+Criteria sha256: d102ed850383dfc20741099aa86bca90aa790eeb591db3b4a84e5aa4d0615d77
+
+- reviewer: dubtitlerr-reviewer; review_sha fb40cbe61d29589690e7db77616952e58cfaf664; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-takedown-queued/reviewer-fb40cbe.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha fb40cbe61d29589690e7db77616952e58cfaf664; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-takedown-queued/critic-fb40cbe.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52886137760/job/163726664958 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52886137760/job/163726665332 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52886137760/job/163726665406 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163727076656                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52886135667/job/163740714813 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52886135667/job/163740715597 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52886135667/job/163740773840 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52886135667/job/163740713590 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52886135667/job/163740715471 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52886135667/job/163740715905 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -67,4 +94,8 @@ criteria 1/2 met; not met: 1 (Verified 156/156 passed in tests/test_submission_j
 
 ea8b35c reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261230-takedown-queued/reviewer-ea8b35c.json
 criteria 2/2 met
+
 1. [N2] `tools/submission_job.py:384` — nit: The seen cache misses on unreadable texts because _is_for returns None and seen.get(item_id) is also None when the id is absent. Concrete state: an episode only queued with one matching readable submission and one unparseable one (e.g. b'nonsense'): remove() downloads the unparseable body twice (once in apply and once in _purge) instead of once per run, though the takedown correctly stays open and the matching body is still downloaded once. Verified by running that scenario against World: matching body GET count 1, unparseable body GET count 2.
+
+fb40cbe reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261230-takedown-queued/reviewer-fb40cbe.json
+criteria 2/2 met
