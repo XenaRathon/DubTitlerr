@@ -836,7 +836,7 @@ def _keep_contributed(prior: dict, prior_record: dict | None, record: dict | Non
     from tools import submission_content  # late: it imports this module
 
     if prior_record is None or record is None or not isinstance(prior.get("corrections"), dict):
-        raise _KeepPublished("it is contributed and its checked or corrected lines cannot be counted")
+        raise _KeepPublished("it is contributed and its checked, corrected or removed lines cannot be counted")
     try:
         theirs, mine = submission_content.publisher_scores(
             prior, prior_record["lines"], record["lines"], lambda start, end: _was_removed(start, end, removed)
@@ -844,7 +844,7 @@ def _keep_contributed(prior: dict, prior_record: dict | None, record: dict | Non
     except submission_content.RepoError as exc:
         raise _KeepPublished(f"it is contributed and {exc}") from exc
     if mine <= theirs:
-        raise _KeepPublished(f"the contributed file has {theirs} checked or corrected line(s) and this export {mine}")
+        raise _KeepPublished(f"the contributed file has {theirs} checked, corrected or removed line(s) and this export {mine}")
 
 
 def _blocked_keys(out_root: str) -> set:

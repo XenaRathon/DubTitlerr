@@ -338,7 +338,7 @@ def apply_lines(root: Path, payload: dict) -> Change:
         before, after, corrections = _corrections(entry, old, new_lines)
         if after <= before:
             raise Refused(
-                f"not_more_corrected: the published file has {before} checked or corrected line(s) and this one {after}"
+                f"not_more_corrected: the published file has {before} checked, corrected or removed line(s) and this one {after}"
             )
 
     show_is_new = not entries

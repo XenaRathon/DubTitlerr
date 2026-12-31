@@ -1,5 +1,5 @@
 """The publisher respects what the submission job published and removed: a contributed file is replaced only by one with
-more human-checked or corrected lines, a blocklisted episode is not published, and the two share one lock."""
+more human-checked, corrected or removed lines, a blocklisted episode is not published, and the two share one lock."""
 
 import json
 import os
@@ -123,7 +123,7 @@ def test_a_contributed_file_with_as_many_or_more_corrected_lines_is_not_replaced
     assert _run_export(tmp_path) == 0
 
     assert _tree(tmp_path) == before
-    assert f"the contributed file has 2 checked or corrected line(s) and this export {mine}" in capsys.readouterr().err
+    assert f"the contributed file has 2 checked, corrected or removed line(s) and this export {mine}" in capsys.readouterr().err
 
 
 def test_lines_i_approved_that_the_contributed_file_also_holds_count_for_both(tmp_path, capsys):
@@ -136,7 +136,7 @@ def test_lines_i_approved_that_the_contributed_file_also_holds_count_for_both(tm
     assert _run_export(tmp_path) == 0
 
     assert _tree(tmp_path) == before
-    assert "the contributed file has 5 checked or corrected line(s) and this export 3" in capsys.readouterr().err
+    assert "the contributed file has 5 checked, corrected or removed line(s) and this export 3" in capsys.readouterr().err
 
 
 def test_a_contributed_file_with_fewer_corrected_lines_is_replaced(tmp_path):
@@ -179,7 +179,7 @@ def test_an_export_that_still_has_a_removed_line_does_not_replace_the_file(tmp_p
     assert _run_export(tmp_path) == 0
 
     assert _tree(tmp_path) == before
-    assert "the contributed file has 1 checked or corrected line(s) and this export 1" in capsys.readouterr().err
+    assert "the contributed file has 1 checked, corrected or removed line(s) and this export 1" in capsys.readouterr().err
 
 
 def test_a_line_i_removed_myself_counts_for_my_export(tmp_path):
