@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer)
 Owns: deploy/, docs/submission-job.md, the publisher image definition if it lacks flock, their tests, changelog.d/, .procoder/todo/
 Review: single
-Route: liaison
+Route: none
 
 ## Description
 
@@ -45,3 +45,8 @@ All three criteria are met. Committed on `fix/publisher-unit-lock`, not pushed. 
 1. Outside `Owns:`: `docs/AGENT-GUIDE.md` describes the publish unit and its settings but not `SUBMISSION_STATE_DIR`.
 2. To take effect, the host needs the new unit installed, an image whose script knows `--state-dir`, and the variable set. Setting it with an older image stops publishing with `unknown argument`.
 3. #487 still blocks `--publish`.
+
+## Review
+
+00bcb6f reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261230-publisher-unit-lock/reviewer-00bcb6f.json
+criteria 3/3 met
