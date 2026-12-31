@@ -14,6 +14,9 @@ that passes is exported with a checked-lines record (`review_record`), and its m
 status comes from that record: `"partially_reviewed"` when a published line reads what a human
 verdict says it should, `"unreviewed"` otherwise, `"reviewed"` only for a declared record. A
 status is never lowered and an export that would lose human review keeps the published files.
+A file the submission job published (`origin: "contributed"`) gives way only to an export with
+more human-checked or corrected lines, and an episode on the repository's `blocklist.json` is
+never published.
 Nothing here marks an episode `"reviewed"`, because unflagged lines may still need fixes.
 The repository README says so up front. Decision 11 is untouched; export_reviewed.py's
 stricter manifest remains the tool for a future reviewed release.
@@ -100,6 +103,7 @@ STATUS_RANK = {status: rank for rank, status in enumerate(("unreviewed", "partia
 DIALOGUE_STYLE = "Dubtitles"
 # How far a published cue's times may sit from those of the removed conf.json card it came from.
 REMOVED_CUE_MS = 250
+BLOCKED = "not published: it was taken down (blocklist.json)"
 
 
 class PublishedFilesRestoreError(RuntimeError):
@@ -822,10 +826,45 @@ def _read_published(path: str, sha256: str) -> bytes:
     return data
 
 
+def _keep_contributed(prior: dict, prior_record: dict | None, record: dict | None) -> None:
+    """A contributed file gives way only to a track with more human-checked or corrected lines, counted by the submission
+    job's own rule over each record. A tie, or lines that cannot be counted, keeps the published file.
+
+    Only the job's "published" score is used, on both sides: its score for a new contribution counts every changed line as
+    corrected, and a re-transcription changes lines that nobody has looked at."""
+    from tools import submission_content  # late: it imports this module
+
+    if prior_record is None or record is None:
+        raise _KeepPublished("it is contributed and its checked or corrected lines cannot be counted")
+    try:
+        theirs, mine = (submission_content._corrections(prior, r["lines"], r["lines"])[0] for r in (prior_record, record))
+    except submission_content.RepoError as exc:
+        raise _KeepPublished(f"it is contributed and {exc}") from exc
+    if mine <= theirs:
+        raise _KeepPublished(f"the contributed file has {theirs} checked or corrected line(s) and this export {mine}")
+
+
+def _blocked_keys(out_root: str) -> set:
+    """The episodes taken down, folded as the submission job compares them. `blocklist.json` sits beside the `subtitles/`
+    directory `out_root`. A list that cannot be read raises: nothing may be published without it."""
+    from tools import submission_content  # late: it imports this module
+
+    root = os.path.dirname(os.path.abspath(out_root))
+    return {submission_content._fold(key) for key in submission_content._blocklist(root)}
+
+
+def _is_blocked(key: str, blocked: set) -> bool:
+    from tools import submission_content
+
+    return submission_content._fold(key) in blocked
+
+
 def _protection(out_root: str | None, prior: dict | None) -> str | None:
     """Why the backfill must leave a published entry alone, or None."""
     if not prior:
         return None
+    if prior.get("origin") == "contributed":  # a backfilled record starts with no checked line, so it cannot outrank one
+        return "published entry is contributed"
     if prior.get("status") in ("reviewed", "partially_reviewed"):
         return f"published entry is {prior['status']}"
     if out_root is None:
@@ -1206,6 +1245,8 @@ def export_episode(
             label = _status_for_episode(stem, store, floor)
         else:
             label = review_record.manifest_status(record)
+        if prior and prior.get("origin") == "contributed":
+            _keep_contributed(prior, prior_record, record)
         if prior and prior.get("sha256") != digest:
             if prior_status == "reviewed":
                 raise _KeepPublished("it is reviewed and the new export differs")
@@ -1757,6 +1798,7 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, pers
     )
     published_once = set()
     manifest_map = dict(published)
+    blocked = _blocked_keys(out_root)
     # Sorted, because two encodes of one episode publish ONE name and the walk order must
     # not decide which: an alternating winner republishes the pair on every sweep forever.
     for stem in sorted(stems):
@@ -1768,6 +1810,10 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, pers
             )
         except Exception as exc:
             print(f"export: skipping {stem}: {exc}", file=sys.stderr)
+            stats["skipped"] += 1
+            continue
+        if _is_blocked(key, blocked):
+            print(f"export: {key}: {BLOCKED}", file=sys.stderr)
             stats["skipped"] += 1
             continue
         if key in published_once:
@@ -2000,11 +2046,15 @@ def backfill_candidates(
         except Exception as exc:
             why = f"no .dubtitles.done record; cannot be checked ({exc}); skipped"
             rows.append(_backfill_row(show, episode, why, "skipped", stem))
+    blocked = _blocked_keys(out_root) if out_root else set()
     for row in rows:
+        key = entry_key(show, os.path.basename(os.path.dirname(row["stem"])), row["episode"])
+        if _is_blocked(key, blocked):
+            row["why"] += f"; {BLOCKED}"
+            row["status"] = "skipped"
         if row["status"] == "skipped" or not published:
             continue
-        season = os.path.basename(os.path.dirname(row["stem"]))
-        reason = _protection(out_root, published.get(entry_key(show, season, row["episode"])))
+        reason = _protection(out_root, published.get(key))
         if reason:
             row["why"] += f"; {reason}, so it is kept"
             row["status"] = "skipped"
@@ -2045,14 +2095,22 @@ def plan_backfill(rows: list, out_root: str, published: dict, *, store=None, per
     }
     published_once = set()
     manifest_map = dict(published)
+    blocked = _blocked_keys(out_root)
     for row in sorted(rows, key=lambda r: (r.get("stem", ""), r.get("why", ""))):
         stem = row.get("stem")
-        if not stem or row.get("status") == "skipped":
+        if not stem:
             stats["skipped"] += 1
             continue
         show, season = show_for(stem), os.path.basename(os.path.dirname(stem))
         title = published_title(os.path.basename(stem))
         key = entry_key(show, season, title)
+        if _is_blocked(key, blocked):
+            print(f"export: {key}: {BLOCKED}", file=sys.stderr)
+            stats["skipped"] += 1
+            continue
+        if row.get("status") == "skipped":
+            stats["skipped"] += 1
+            continue
         if key in published_once:
             stats["duplicate"] += 1
             continue
@@ -2197,7 +2255,11 @@ def main(argv=None):
     store = _load_decision_store(args.show, args.decisions_dir)
     if args.backfill_list:
         published = read_manifest(args.manifest) if args.manifest else {}
-        rows = backfill_candidates(args.show, args.media_root, store, out_root=args.out, published=published)
+        try:
+            rows = backfill_candidates(args.show, args.media_root, store, out_root=args.out, published=published)
+        except Exception as exc:
+            print(f"export: {args.show}: failed: {exc}", file=sys.stderr)
+            return 1
         print(format_backfill_list(rows))
         return 0
 
