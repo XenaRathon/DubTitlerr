@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: the publisher (tools/export_subtitles.py and its publish script), its tests, changelog.d/, .procoder/todo/
 Review: full
-Route: liaison
+Route: none
 
 ## Description
 
@@ -69,3 +69,14 @@ Unverified or not covered:
 8. That the publisher image has `flock` is unverified. Without it a run given `--state-dir` refuses (exit 3).
 9. The `--backfill` list without `PUBLISH_APPLY` reads the local checkout, so it can miss a takedown or contribution not yet pulled. A real run reads the fetched branch.
 10. The publisher finds a contributed entry by exact name. A contribution whose name differs only in case from your file's would get a second copy beside it, not be replaced.
+
+## Review
+
+fcac494 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261230-publisher-contributed/reviewer-fcac494.json
+criteria 2/2 met
+
+fcac494 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261230-publisher-contributed/critic-fcac494.json
+criteria 2/2 met
+1. [N1] `tools/publish_subtitles.sh:187` — nit: When job.lock does not exist yet, `(umask 0 && : >>"$lock_file")` creates a world-writable 0666 file (explicitly asserted by test_the_publish_script_holds_the_jobs_lock_while_it_exports so the job account can open a root-created file) and follows a symlink if one sits at that path. If state_dir is world-traversable rather than 0700/0750, any local user can hold flock on job.lock and stall both the publisher and the submission job. Ensure state_dir stays restricted, or share a group with mode 0660.
+2. [N2] `tools/export_subtitles.py:1819` — nit: blocklist.json is enforced in plan_export, backfill_candidates, and plan_backfill, but not inside export_episode itself (verified '_blocked_keys' and '_is_blocked' do not appear in export_episode). Every current publisher path goes through plan_export or plan_backfill, so this is non-blocking, but a future direct caller of export_episode could bypass the blocklist.
+3. [I1] `tools/export_subtitles.py:829` — info: Verified safety checks: (a) a symlink at blocklist.json raises RepoError via _safe_join_under; (b) NFD blocklisted key matches NFC uppercase candidate; (c) non-iterable corrections.lines raises _KeepPublished (fails closed); (d) _check_published_lines does not mutate disk when computing the contributed file's score; (e) deploy/dubtitlerr-publish.service not yet passing --state-dir, docs/submission-job.md drift, and exact-case prior lookup are already escalated under Result.
