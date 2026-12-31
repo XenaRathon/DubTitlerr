@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-writer), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: compose.yaml, the settings help text, README.md, docs/, changelog.d/, .procoder/todo/
 Review: single
-Route: liaison
+Route: none
 
 ## Description
 
@@ -42,3 +42,9 @@ Checks:
 - Full suite, `python -m pytest -n auto`: 9529 passed, 2 skipped.
 - documentation-writer and humanize passes: re-read the added lines after the first commit and reworded two `compose.yaml` comments. The 9529-test run came before that comment-only edit; the parsed comparison, the uncomment check and the settings tests were repeated after it.
 - `procoder check --paths-from` on the four changed files: 4 clean, 0 unformatted, 0 blocking (info findings only: four in files or lines this task did not change, plus two commit subjects over 72 characters).
+
+## Review
+
+4a3745d reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-compose-settings-help/reviewer-4a3745d.json
+criteria 2/2 met
+1. [I1] `CHANGELOG.md:198` — info: Point 4 of #339 (CHANGELOG.md:198 wrongly saying DUB_FANSUB_LOOK is editable in Settings) is not fixed in CHANGELOG.md itself because CHANGELOG.md is outside Owns:. The coder supplied the corrected fragment and the exact suggested line for the lead to apply, so this passes review for the writer's scope, but the lead should apply the suggested edit to CHANGELOG.md:198 before closing or consider point 4 handled only in changelog.d.
