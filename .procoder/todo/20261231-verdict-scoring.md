@@ -19,3 +19,34 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-238, branch fix/verdict-scoring, 
 - [ ] `procoder check` has no blocking finding and the suite passes.
 
 ## Evidence
+
+## Result
+
+Done. All three triage points were true and are closed in `tools/verdict_bakeoff.py`. No real model was called and nothing was pushed.
+
+### #238 acceptance points
+
+- **Accepted, rejected or corrected by kind of change:** met. Kinds are case only, punctuation only, name (needs `--glossary`) and wording; forced and removed lines are counted too.
+- **How often a turned-down repair was wanted:** met with `--queue SHOW_FOLDER`. The store records a forced verdict but not whether a rejected or corrected repair had been refused, so without the review queue files only the forced count is shown, and it says so.
+- **Another repair or decision model, or prompt, on the same lines:** met. `--models`, `--prompt-variant`, `--prompt-file`, `--decision-models`.
+- **Counts only:** met. The JSON no longer holds rows and the console no longer prints model replies.
+
+### What changed
+
+- `tools/verdict_bakeoff.py`: the above. It now also sends models the original line where the store kept it, not the lowercased key, and includes one-card rulings. `--model` and `--llamacpp-chat URL` became `--models` and `--llamacpp-chat NAME=URL`, as in `tools/bakeoff.py`. An unreadable store, or one with no verdict, exits with an error.
+- `tests/test_verdict_bakeoff.py`: new tests. `docs/AGENT-GUIDE.md`: one row. No changelog fragment (developer tool).
+
+### Evidence
+
+- Points 1 and 2 of #238: `test_report_without_a_model_counts_each_verdict_by_kind`, `test_queue_files_say_how_often_a_refused_repair_was_wanted`, `test_models_and_prompts_are_compared_on_the_same_lines_with_counts_only`, `test_a_decision_model_is_asked_yes_or_no_on_folded_text`.
+- No subtitle text: tests mark every subtitle string, model reply and error message, then check stdout, stderr and the JSON in the report, queue, repair, decision and failure paths.
+- `PYTEST_XDIST_AUTO_NUM_WORKERS=8 python -m pytest -n auto`: 9593 passed, 2 skipped (before a last change to two tests; that file then passed, 25 of 25). `ruff check .` passes; `procoder check --paths-from` on the changed files: 0 unformatted, 0 blocking.
+- TDD, checked in a scratch copy: with the old tool the 15 new test cases fail and the 10 old ones pass.
+
+### Limits
+
+- The store keeps no neighbouring lines or fansub reference, so prompts carry less context than production and scores are not production scores.
+- A repair that differs only by case is skipped in model runs.
+- Decision models get case-folded text, so they do not judge capitalisation. Their question wording is new and untried on a real model.
+- An entry with no saved original goes to models lowercased; the run prints how many.
+- Queue rows are matched by text pair across the whole folder given. A pair both refused and applied counts as refused.
