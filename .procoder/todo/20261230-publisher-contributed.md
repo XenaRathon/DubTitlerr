@@ -1,6 +1,6 @@
 # fix(publish): the publisher respects contributed and removed files, and shares the job's lock
 
-Status: open
+Status: closed 2026-12-31
 Created: 2026-12-30
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,10 +14,37 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-pubgap, branch fix/publisher-cont
 
 ## Acceptance criteria
 
-- [ ] Tests: a contributed file with more corrected lines is not replaced; one with fewer is; a blocklisted episode is not published; the publisher waits for or refuses on a held lock.
-- [ ] `procoder check` has no blocking finding and the suite passes.
+- [x] Tests: a contributed file with more corrected lines is not replaced; one with fewer is; a blocklisted episode is not published; the publisher waits for or refuses on a held lock.
+- [x] `procoder check` has no blocking finding and the suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=95bded646d1da1d2e28683a6ca3f402e1f82358750e63a21d505f3ce31562f9f -->
+
+Head: 919e8ce73f76ce46fb2f59a599ab0b089cc386ef
+Criteria sha256: 6ed63b4c148cd29fff4f20059434b0c35541993b40e68ee1c8c27664a32f8e49
+
+- reviewer: dubtitlerr-reviewer; review_sha 6589ef1294f578757211a679d8e9fb59b309e47a; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-publisher-contributed/reviewer-6589ef1.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha 6589ef1294f578757211a679d8e9fb59b309e47a; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-publisher-contributed/critic-6589ef1.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52881962270/job/163712614550 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52881962270/job/163712614622 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52881962270/job/163712614201 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163712857984                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52881963837/job/163712615810 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52881963837/job/163712616313 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52881963837/job/163712615543 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52881963837/job/163712615851 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52881963837/job/163712615803 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52881963837/job/163712615872 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -77,6 +104,10 @@ criteria 2/2 met
 
 fcac494 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261230-publisher-contributed/critic-fcac494.json
 criteria 2/2 met
+
 1. [N1] `tools/publish_subtitles.sh:187` — nit: When job.lock does not exist yet, `(umask 0 && : >>"$lock_file")` creates a world-writable 0666 file (explicitly asserted by test_the_publish_script_holds_the_jobs_lock_while_it_exports so the job account can open a root-created file) and follows a symlink if one sits at that path. If state_dir is world-traversable rather than 0700/0750, any local user can hold flock on job.lock and stall both the publisher and the submission job. Ensure state_dir stays restricted, or share a group with mode 0660.
 2. [N2] `tools/export_subtitles.py:1819` — nit: blocklist.json is enforced in plan_export, backfill_candidates, and plan_backfill, but not inside export_episode itself (verified '_blocked_keys' and '_is_blocked' do not appear in export_episode). Every current publisher path goes through plan_export or plan_backfill, so this is non-blocking, but a future direct caller of export_episode could bypass the blocklist.
 3. [I1] `tools/export_subtitles.py:829` — info: Verified safety checks: (a) a symlink at blocklist.json raises RepoError via _safe_join_under; (b) NFD blocklisted key matches NFC uppercase candidate; (c) non-iterable corrections.lines raises _KeepPublished (fails closed); (d) _check_published_lines does not mutate disk when computing the contributed file's score; (e) deploy/dubtitlerr-publish.service not yet passing --state-dir, docs/submission-job.md drift, and exact-case prior lookup are already escalated under Result.
+
+6589ef1 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261230-publisher-contributed/reviewer-6589ef1.json
+criteria 2/2 met
