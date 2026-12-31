@@ -105,7 +105,7 @@ _wave('RESTORE_PUNCTUATION', 'repair', 'Restore punctuation', 'Run the pass that
 _wave('REPAIR_AUTO_DISMISS_WORDS', 'repair', 'Auto-dismiss word change', 'Word-change size above which a rejected repair is hidden from the review queue.', 'int', 6, 'merge', 'next_merge_pass', min=0, max=1000)
 _wave('REPAIR_KEEP_NAME_PARTS', 'repair', 'Keep name parts', 'Stop repair from dropping part of a multi-word name the glossary knows.', 'bool', True, 'merge', 'next_merge_pass')
 _wave('REPAIR_EPISODE_DEADLINE', 'repair', 'Episode repair deadline (s)', 'Seconds repair may spend on one episode before giving up; 0 disables the limit.', 'int', 3600, 'merge', 'next_merge_pass', advanced=True, min=0, max=604800)
-_wave('DUB_FANSUB_FONT', 'output', 'Match the fansub font', 'Reuse the font the original fansub track asked for on merged signs.', 'bool', True, 'merge', 'next_merge_pass')
+_wave('DUB_FANSUB_FONT', 'output', 'Match the fansub font', "Use the original fansub's dialogue font for the dub lines in the merged .ass file; signs and songs keep their own styles. Only common fonts are reused, plus fonts attached to the video in mux mode; otherwise Trebuchet MS.", 'bool', True, 'merge', 'next_merge_pass')
 _add(
     "DUB_FANSUB_LOOK",
     "output",
