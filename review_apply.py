@@ -613,7 +613,7 @@ def _accept_glossary(stem: str, verdict):
     try:
         path = os.path.join(decisions.GLOSSARY_DIR, show + ".json")
         stamp = (os.path.getmtime(path), _mtime_or_none(glossary.flags_path(path)))  # a flag changes what loads
-    except OSError:
+    except (OSError, ValueError):
         return None  # no glossary to read: the ruling gets the full profile, as with no show
     return _show_glossary(stem, decisions.GLOSSARY_DIR, stamp)
 

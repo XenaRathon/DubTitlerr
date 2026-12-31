@@ -2,6 +2,7 @@
 rewritten, can be restored, and is sent through Contribute as the job's `flag` payload. Invented shows only."""
 
 import json
+import os
 
 import pytest
 
@@ -295,3 +296,45 @@ def test_without_an_address_hiding_works_and_nothing_is_offered(path, monkeypatc
     assert post("flag", "names", "Quorra")[0] == 200
     assert not used(glossary.load(str(path)), "names", "Quorra")
     assert contribute.preview_flag(SHOW, "names", "Quorra")["state"] == "refused"
+
+
+# --- no request reaches a path outside the glossary folder ---------------------------------
+
+TRAVERSALS = ["../outside", "../../outside", "a/../../outside", "/etc/passwd", "..", "..\\outside"]
+
+
+@pytest.mark.parametrize("show", TRAVERSALS)
+def test_a_show_name_cannot_leave_the_glossary_folder(path, intake, show):
+    root = os.path.realpath(path.parent)
+    outside = path.parent.parent / "outside.json"
+    outside.write_text(json.dumps(DOC), encoding="utf-8")
+    body = {"show": show, "expected_version": "x", "op": "flag", "key": "names", "term": "Quorra"}
+
+    assert review_glossary.read_show(show)[0] != 200
+    assert review_glossary.handle("POST", "/api/glossary", body)[0] != 200
+    assert contribute.preview_flag(show, "names", "Quorra")["state"] == "refused"
+    assert contribute.preview_glossary(show)["state"] == "refused"
+    # The path builders hold on their own, without the check in front of them.
+    assert os.path.dirname(review_glossary._path(show)) == root
+    assert glossary.flags_path(review_glossary._path(show)).startswith(root + os.sep)
+    assert not (path.parent.parent / ".flagged").exists()
+
+
+@pytest.mark.parametrize("entry", TRAVERSALS)
+def test_an_entry_is_never_part_of_a_path(path, entry):
+    post("flag", "names", entry)
+
+    assert not (path.parent / ".flagged").exists()
+
+
+def test_a_flag_record_that_resolves_outside_the_folder_is_refused(path):
+    elsewhere = path.parent.parent / "elsewhere"
+    elsewhere.mkdir()
+    (path.parent / ".flagged").symlink_to(elsewhere)
+
+    with pytest.raises(ValueError):
+        glossary.flags_path(str(path))
+    assert review_glossary.read_show(SHOW)[0] == 500
+    assert post("flag", "names", "Quorra", version="x")[0] != 200
+    assert list(elsewhere.iterdir()) == []
+    assert glossary.load(str(path))["names"] == []

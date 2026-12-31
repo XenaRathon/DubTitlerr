@@ -51,7 +51,13 @@ def _dir():
 
 
 def _path(show):
-    return os.path.join(_dir(), show + ".json")
+    """The show's glossary file, never outside the glossary folder. The file itself is not resolved: opening it refuses a
+    symlink."""
+    root = os.path.realpath(_dir())
+    path = os.path.normpath(os.path.join(root, os.path.basename(show + ".json")))
+    if not path.startswith(os.path.join(root, "")):
+        raise _Refused(400, "invalid show")
+    return path
 
 
 def list_shows(gdir=None):
@@ -407,7 +413,7 @@ def _write_flag(show, path, raw, cfg, records, body, operator):
             _write(path, new_bytes)
             raw = new_bytes
         _write_flags(path, records)
-    except OSError:
+    except (OSError, ValueError):
         return 500, {"error": "glossary write failed"}
     log(
         f"glossary edit: operator={operator} show={json.dumps(show)} op={body['op']} "

@@ -201,8 +201,13 @@ FLAG_FIELDS = ("names", "phrases", "hard_fixes")
 
 def flags_path(path: str) -> str:
     """Where this install records the entries its user flagged (#231): beside the glossary, not in it, so that
-    replacing the glossary with a newer shared copy does not bring them back."""
-    return os.path.join(os.path.dirname(path), FLAG_DIR, os.path.basename(path))
+    replacing the glossary with a newer shared copy does not bring them back. Raises ValueError when the record would
+    resolve outside the glossary's own folder."""
+    root = os.path.realpath(os.path.dirname(path))
+    target = os.path.realpath(os.path.join(root, FLAG_DIR, os.path.basename(path)))
+    if not target.startswith(os.path.join(root, "")):
+        raise ValueError("the flag record resolves outside the glossary folder")
+    return target
 
 
 def flag_key(field: str, entry, value=None) -> tuple:
