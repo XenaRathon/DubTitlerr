@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: tools/submission_job.py, tools/submission_content.py, the glossary flag and publisher comparison code, their tests, docs/, changelog.d/, .procoder/todo/
 Review: full
-Route: liaison
+Route: none
 
 ## Description
 
@@ -67,3 +67,12 @@ criteria 3/4 met; not met: 2 (Reproduced three mass-deletion bypasses against ap
 2. [F2] `tools/submission_content.py:255` — should-fix: Because _dropped() and _check_mass_removal() treat any 1 ms overlap with any fresh cue as 'edited or merged', 20 ms '.' placeholder cues reset cumulative removals and convert deletions into corrected points (in addition to the coder-noted stretched-line limit). Verified live on DENSE (30 lines, 61 s): (1) after removing 6/30 lines (at the 20% limit), dropping 6 more real lines while inserting six 20 ms '.' cues in the first 6 gaps was ACCEPTED (12/30 real lines gone, removed==6); (2) dropping 15/30 lines with 20 ms '.' cues at their start times was ACCEPTED (removed==0, corrected==15); (3) stretch-deleting 20/30 lines into 10 kept lines was ACCEPTED (removed==0).
 3. [F3] `tools/submission_content.py:281` — should-fix: Retiming a removed line by 1 ms evades replaced and earns a corrected point, contradicting docs/submission-job.md:71 ('Putting back a line an earlier contribution replaced or removed does not count, even retimed'). Verified live: after removing line 2 (5000..6500) from CARDS, restoring it exact plus editing line 0 was REFUSED (before=1, after=1), whereas restoring it at 5001..6500 plus editing line 0 was ACCEPTED (before=1, after=2, line 2 back in .srt and added to corrections['lines']). Restoring it at 5001..6500 plus dropping line 3 (zero edits) was also ACCEPTED (before=1, after=2, line 2 back in .srt). Check overlap with was_removed (or normalized text/time window in replaced) before crediting a line in corrected.
 4. [F4] `tools/submission_content.py:293` — info: Confirmed escalation: publisher_scores() still compares counts, so an export with 2+ local checked/corrected lines overwrites a contributed file with 1 removed line and restores it. Verified live: contributed file with line 2 removed (theirs=1) vs local export keeping line 2 plus 2 checked lines (mine=2) returns (1, 2) and overwrites.
+
+a589603 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-sharing-rules/reviewer-a589603.json
+criteria 4/4 met
+
+a589603 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-sharing-rules/critic-a589603.json
+criteria 4/4 met
+prior findings: F1 fixed, F2 fixed, F3 fixed, F4 confirmed
+1. [N1] `tools/submission_content.py:414` — nit: _remembered() rejects non-int baseline (including bool) but does not check baseline < 0; low risk because only the job writes corrections.baseline.
+2. [F4] `tools/submission_content.py:480` — info: Confirmed escalation (unchanged): publisher_scores() compares counts, so a local export with 2+ checked/corrected lines can still overwrite a contributed file with 1 removed line; now explicitly documented in docs/submission-job.md.
