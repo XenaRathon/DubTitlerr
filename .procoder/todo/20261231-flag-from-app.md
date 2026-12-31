@@ -58,6 +58,14 @@ Done: a shared-glossary entry can be flagged on the Glossary page, stops being u
 7. The job docs show `rights_text_version` as `"1"`; the app sends `1`, as for other kinds. The job's parser takes both; the intake Worker's check is unverified.
 8. The flag does not touch the glossary file, so mining or verification may still read the raw entry; `load` hides it from transcription and repair.
 
+### CodeQL follow-up on PR 496 (`7427ebb6`, merged with `origin/main` `74fa2795` in `5a5b07ff`)
+
+- **Not reachable before the change.** Every request path ran `_check_show`, which accepts only a name already listed in the glossary folder, and entry text never goes into a path. Verified: the request calls in `test_a_show_name_cannot_leave_the_glossary_folder` were refused without the fix; only the direct calls to the path builders failed.
+- **Contained where the paths are built:** `review_glossary._path` (basename, resolved folder, prefix check; the file itself stays unresolved so a symlinked glossary is still refused) and `glossary.flags_path` (resolved path, prefix check).
+- **One behaviour change:** a `.flagged` folder or record that is a symlink to somewhere outside the glossary folder is now refused, and that show's glossary is not used.
+- Verified: `python -m pytest` 9490 passed, 2 skipped; `flag.spec.ts`, `contribute.spec.ts` and the glossary browser specs 52 passed; `procoder check` 0 blocking.
+- **Unverified:** that CodeQL now clears both alerts. It runs only on a push.
+
 ## Review
 
 4159abd reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-flag-from-app/reviewer-4159abd.json
