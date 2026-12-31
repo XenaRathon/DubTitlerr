@@ -7,9 +7,12 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-import conftest
-
 ROOT = Path(__file__).resolve().parent.parent
+
+# By path: tests/conftest.py takes the bare name ``conftest``, and these tests are about the root one.
+_SPEC = importlib.util.spec_from_file_location("root_conftest", ROOT / "conftest.py")
+conftest = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(conftest)
 
 
 def test_the_dev_extra_asks_for_xdist_and_addopts_stays_serial():
