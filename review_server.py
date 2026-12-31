@@ -63,6 +63,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import common
+import contribute
 import decisions
 import feedback_prompt
 import review_apply
@@ -80,6 +81,9 @@ from decisions import show_for
 review_auth.register_routes(settings_api.ROLE_ENTRIES)
 review_auth.register_routes({("GET", "/api/runs/current"): "user", ("POST", "/api/redeliver"): "user"})
 review_auth.register_routes({("GET", "/api/feedback"): "admin", ("POST", "/api/feedback"): "admin"})
+review_auth.register_routes(
+    {("GET", "/api/contribute"): "admin", ("POST", "/api/contribute/preview"): "admin", ("POST", "/api/contribute/send"): "admin"}
+)
 
 REVIEW_PORT = int(os.environ.get("REVIEW_PORT", "8842"))
 UI_DIST = Path(__file__).resolve().parent / "web" / "dist"
@@ -288,6 +292,8 @@ _JSON_REQUIRED = frozenset(
         ("POST", "/api/settings/reset"),
         ("POST", "/api/glossary"),
         ("POST", "/api/glossary/wiki-test"),
+        ("POST", "/api/contribute/preview"),
+        ("POST", "/api/contribute/send"),
         ("POST", "/api/users"),
         ("PUT", "/api/me/password"),
     )
@@ -310,6 +316,23 @@ ADMIN_ROUTES[("POST", "/api/glossary/wiki-test")] = review_glossary.wiki_test
 ADMIN_ROUTES[("PUT", "/api/schedule")] = lambda body: review_requests.handle(
     "PUT", "/api/schedule", body, anime_root=_anime_root()
 )
+
+
+def _contribute_preview(body: dict) -> tuple:
+    """POST /api/contribute/preview: what would be sent for one episode or one show's glossary (#223)."""
+    if body.get("kind") == "glossary":
+        return 200, contribute.preview_glossary(body.get("show"))
+    if body.get("kind") != "lines":
+        return 400, {"error": "kind must be lines or glossary"}
+    ep = _resolve(str(body.get("stem", "")))
+    if ep is None:
+        return 200, {"state": "refused", "reasons": ["unknown_episode: unknown episode"]}
+    return 200, contribute.preview_lines(ep, _store_for(ep, {}))
+
+
+ADMIN_ROUTES[("GET", "/api/contribute")] = lambda _query: (200, {"enabled": contribute.enabled()})
+ADMIN_ROUTES[("POST", "/api/contribute/preview")] = _contribute_preview
+ADMIN_ROUTES[("POST", "/api/contribute/send")] = lambda body: (200, contribute.send(body.get("token"), body.get("confirmed")))
 
 
 def _stems_ttl(elapsed: float) -> float:
