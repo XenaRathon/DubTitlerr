@@ -834,7 +834,7 @@ def _keep_contributed(prior: dict, prior_record: dict | None, record: dict | Non
     corrected, and a re-transcription changes lines that nobody has looked at."""
     from tools import submission_content  # late: it imports this module
 
-    if prior_record is None or record is None:
+    if prior_record is None or record is None or not isinstance(prior.get("corrections"), dict):
         raise _KeepPublished("it is contributed and its checked or corrected lines cannot be counted")
     try:
         theirs, mine = (submission_content._corrections(prior, r["lines"], r["lines"])[0] for r in (prior_record, record))
@@ -1246,7 +1246,11 @@ def export_episode(
         else:
             label = review_record.manifest_status(record)
         if prior and prior.get("origin") == "contributed":
-            _keep_contributed(prior, prior_record, record)
+            # A verdict can settle a line the published file already holds: count it there too, or it would only
+            # ever raise this export's score.
+            settled = _check_published_lines(stem, out_root, key, prior, store)
+            theirs = review_record.load_record(settled[0]) if settled else prior_record
+            _keep_contributed(prior, theirs, record)
         if prior and prior.get("sha256") != digest:
             if prior_status == "reviewed":
                 raise _KeepPublished("it is reviewed and the new export differs")

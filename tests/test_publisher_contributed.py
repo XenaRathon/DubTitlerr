@@ -126,6 +126,19 @@ def test_a_contributed_file_with_as_many_or_more_corrected_lines_is_not_replaced
     assert f"the contributed file has 2 checked or corrected line(s) and this export {mine}" in capsys.readouterr().err
 
 
+def test_lines_i_approved_that_the_contributed_file_also_holds_count_for_both(tmp_path, capsys):
+    """A verdict that reads the same in both files cannot lift this export above the contributed one."""
+    _contributed_with_two_corrections(tmp_path)
+    _own_delivery(tmp_path, TEXTS)
+    _save_store(_paths(tmp_path)[3], {"decisions": [{"orig": decisions.key(TEXTS[n]), "verdict": "reject"} for n in (5, 6, 7)]})
+    before = _tree(tmp_path)
+
+    assert _run_export(tmp_path) == 0
+
+    assert _tree(tmp_path) == before
+    assert "the contributed file has 5 checked or corrected line(s) and this export 3" in capsys.readouterr().err
+
+
 def test_a_contributed_file_with_fewer_corrected_lines_is_replaced(tmp_path):
     _contributed_with_two_corrections(tmp_path)
     _own_delivery(tmp_path, _verdicts(tmp_path, 3))
@@ -162,12 +175,14 @@ def test_the_published_cues_rule_still_keeps_a_file_the_export_would_shorten(tmp
     assert "cues of the published" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("damage", ["no pointer", "bad corrections"])
+@pytest.mark.parametrize("damage", ["no pointer", "bad corrections", "no corrections"])
 def test_a_contributed_file_whose_lines_cannot_be_counted_is_kept(tmp_path, capsys, damage):
     _contributed_with_two_corrections(tmp_path)
     entry = _entries(tmp_path)[0]
     if damage == "no pointer":
         del entry["review"]
+    elif damage == "no corrections":
+        del entry["corrections"]
     else:
         entry["corrections"] = ["not", "a", "mapping"]
     es.write_manifest(str(_paths(tmp_path)[2]), [entry])
