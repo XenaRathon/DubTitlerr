@@ -8,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import threading
+import unicodedata
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -73,7 +74,7 @@ class FakeIntake(Server):
 
     def __init__(self):
         self.items, self.takedowns, self.page = [], [], 2
-        self.crash_on = None
+        self.fail = {}  # (method, "stored"/"body") or (method, item id) -> the status to answer
         super().__init__(self.handle)
 
     def queue(self, n, data, ip="net-a"):
@@ -92,6 +93,16 @@ class FakeIntake(Server):
         if headers.get("Authorization") != f"Bearer {JOB_KEY}":
             return 401, {"error": "Unauthorized"}
         parts = path.removeprefix("/v1/queue/").split("/")
+        if (status := self.fail.get((method, parts[0]))) is not None:
+            return status, {"error": "made-up failure"}
+        if parts == ["stored"]:
+            after = int(query.get("after", ["0"])[0])
+            held = [(n, i) for n, i in enumerate(self.items, 1) if n > after and i["body"] is not None]
+            if after and ("GET", "stored after the first page") in self.fail:
+                return 503, {"error": "Paused"}
+            page, more = held[: self.page], len(held) > self.page
+            listed = [{"id": i["id"], "received_at": n} for n, i in page]
+            return 200, {"submissions": listed, "more": more} | ({"next": str(page[-1][0])} if more else {})
         if parts == ["next"]:
             for i in self.items:
                 if i["state"] == "queued" and i["body"] is not None:
@@ -109,6 +120,8 @@ class FakeIntake(Server):
         if parts[1] == "body":
             if method == "DELETE":
                 i["body"] = None
+                if i["state"] == "queued":
+                    i["state"], i["result"] = "refused", {"state": "refused", "reasons": ["removed"]}
                 return 200, {"ok": True}
             return (200, i["body"]) if i["body"] is not None else (404, {"error": "Not found"})
         result = json.loads(data)
@@ -608,6 +621,145 @@ def test_remove_is_a_dry_run_unless_publishing(world, capsys):
     assert TITLE in capsys.readouterr().out
 
 
+# --- takedowns: the stored submissions ------------------------------------------------------
+
+
+def stored(key=KEY, **over) -> bytes:
+    return json.dumps({"kind": "lines", "payload": {"episode_key": key}} | over).encode()
+
+
+def held(world) -> list:
+    """The numbers of the items whose text the intake still holds."""
+    return [int(i["id"], 16) for i in world.intake.items if i["body"] is not None]
+
+
+def deletes(world) -> list:
+    return [int(path.split("/")[3], 16) for method, path, *_ in world.intake.requests if method == "DELETE"]
+
+
+@pytest.fixture
+def published(world):
+    """The episode is published, its own submission's text is gone, and there is a takedown request for it."""
+    world.intake.queue(1, body("lines", payload()))
+    world.intake.take_down(2)
+    assert world.run() == 0
+    world.intake.requests.clear()
+    return world
+
+
+def test_a_takedown_deletes_every_stored_submission_for_the_episode(published):
+    world = published
+    other = f"{SHOW}/Season 01/{SHOW} - S01E02"
+    world.intake.queue(10, stored())
+    world.intake.queue(11, stored(other))
+    world.intake.queue(12, stored(KEY.upper()))
+    world.intake.queue(13, body("glossary", glossary_payload(["Quorra"])))
+    world.intake.queue(14, b"\xef\xbb\xbf" + stored(unicodedata.normalize("NFD", KEY), schema=99, extra=True))
+    world.intake.queue(15, stored(other))
+    world.intake.queue(16, stored(kind="glossary"))
+    world.intake.item(16)["state"] = "waiting_second_install"
+    assert job.remove(world.config(), KEY, item_id(2)) == 0
+    assert held(world) == [11, 13, 15]
+    assert deletes(world) == [10, 12, 14, 16]
+    assert world.intake.takedowns[0]["state"] == "closed"
+
+
+@pytest.mark.parametrize("method", ["GET", "DELETE"])
+def test_a_failed_read_or_delete_leaves_the_takedown_open(published, capsys, method):
+    world = published
+    for n in (10, 11, 12):
+        world.intake.queue(n, stored())
+    world.intake.fail[(method, item_id(10))] = 503
+    assert job.remove(world.config(), KEY, item_id(2)) == 1
+    assert held(world) == [10] and world.intake.takedowns[0]["state"] == "notified"
+    assert item_id(10) in capsys.readouterr().out
+    world.intake.fail.clear()
+    assert job.remove(world.config(), KEY, item_id(2)) == 0
+    assert held(world) == [] and world.intake.takedowns[0]["state"] == "closed"
+
+
+def test_a_text_that_is_already_gone_does_not_hold_the_takedown_open(published):
+    world = published
+    world.intake.queue(10, stored())
+    world.intake.fail[("GET", item_id(10))] = 404
+    assert job.remove(world.config(), KEY, item_id(2)) == 0
+    assert world.intake.takedowns[0]["state"] == "closed"
+
+
+@pytest.mark.parametrize("failing", ["stored", "stored after the first page"])
+def test_a_list_that_cannot_be_read_to_its_end_leaves_the_takedown_open(published, capsys, failing):
+    world = published
+    for n in (10, 11, 12):
+        world.intake.queue(n, stored())
+    world.intake.fail[("GET", failing)] = 503
+    assert job.remove(world.config(), KEY, item_id(2)) == 1
+    assert world.intake.takedowns[0]["state"] == "notified"
+    out = capsys.readouterr().out
+    assert "stays open" in out and "not removed" not in out
+    assert world.published(f"subtitles/{KEY}.srt") is None
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"nonsense",
+        b"[1]",
+        b'{"payload": {"episode_key": "a/b/c", "episode_key": "d/e/f"}}',
+        b'{"payload": {"episode_key": 7}}',
+        b'{"payload": "text"}',
+        b'{"kind": "glossary", "payload": {}}',
+        stored("another/Season 01/one") + b" " * (1024 * 1024),
+    ],
+)
+def test_a_text_that_cannot_be_ruled_out_is_reported_and_leaves_the_takedown_open(published, capsys, data):
+    world = published
+    world.intake.queue(10, data)
+    world.intake.queue(11, stored())
+    assert job.remove(world.config(), KEY, item_id(2)) == 1
+    assert held(world) == [10] and world.intake.takedowns[0]["state"] == "notified"
+    out = capsys.readouterr().out
+    assert item_id(10) in out and "nonsense" not in out
+
+
+def test_an_episode_that_is_only_queued_can_be_taken_down(world):
+    world.intake.queue(1, stored())
+    world.intake.take_down(2)
+    assert job.remove(world.config(), KEY, item_id(2)) == 0
+    assert held(world) == [] and json.loads(world.published("blocklist.json")) == [KEY]
+    assert world.intake.takedowns[0]["state"] == "closed"
+
+
+def test_a_key_that_only_cannot_be_looked_up_removes_nothing(world):
+    world.intake.queue(1, stored())
+    world.intake.fail[("GET", "stored")] = 503
+    before = world.refs(world.subs_origin)
+    assert job.remove(world.config(), KEY) == 1
+    assert world.refs(world.subs_origin) == before and held(world) == [1]
+
+
+def test_a_pull_request_left_open_for_a_deleted_submission_is_closed(published):
+    world = published
+    world.forge.rule = True
+    world.intake.queue(10, body("lines", payload(episode_key=f"{SHOW}/Season 01/{SHOW} - S01E02")))
+    assert world.run() == 1
+    assert [p["open"] for p in world.forge.pulls][-1] is True
+    world.forge.rule = False
+    assert job.remove(world.config(), f"{SHOW}/Season 01/{SHOW} - S01E02") == 0
+    assert held(world) == [] and [p["open"] for p in world.forge.pulls if p["open"]] == []
+
+
+def test_a_dry_run_takedown_deletes_nothing(published, capsys):
+    world = published
+    for n in (10, 11, 12):
+        world.intake.queue(n, stored())
+    head = world.refs(world.subs_origin)
+    assert job.remove(world.config(publish=False), KEY, item_id(2)) == 0
+    assert held(world) == [10, 11, 12] and world.refs(world.subs_origin) == head
+    assert {method for method, *_ in world.intake.requests} == {"GET"}
+    out = capsys.readouterr().out
+    assert all(item_id(n) in out for n in (10, 11, 12))
+
+
 # --- the command line -----------------------------------------------------------------------
 
 
@@ -739,3 +891,19 @@ def test_an_intake_reply_with_a_bad_id_is_not_used(api):
     api.replies[("GET", "/v1/queue/next")] = (200, {"id": "../../x", "ip_hash": "a"})
     with pytest.raises(remote.RemoteError):
         remote.Intake(api.base, JOB_KEY).next()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"submissions": "none", "more": False},
+        {"submissions": [{"id": "../../x"}], "more": False},
+        {"submissions": [], "more": True},
+        {"submissions": [], "more": True, "next": "again"},
+        {"submissions": []},
+    ],
+)
+def test_a_stored_list_that_cannot_be_trusted_is_an_error(api, reply):
+    api.replies[("GET", "/v1/queue/stored")] = (200, reply)
+    with pytest.raises(remote.RemoteError):
+        remote.Intake(api.base, JOB_KEY).stored()

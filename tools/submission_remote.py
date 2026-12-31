@@ -103,18 +103,31 @@ class Intake:
         status, _body = self.client.call("POST", f"/v1/queue/{_checked_id(item_id)}/result", result, ok=(200, 404, 409))
         return status == 200
 
+    def stored_body(self, item_id: str, cap: int) -> bytes | None:
+        """As `body`, but None when the intake no longer holds the text."""
+        status, body = self.client.call("GET", f"/v1/queue/{_checked_id(item_id)}/body", ok=(200, 404), cap=cap)
+        return None if status == 404 else body
+
     def delete_body(self, item_id: str) -> None:
         self.client.call("DELETE", f"/v1/queue/{_checked_id(item_id)}/body", ok=(200, 404))
 
     def takedowns(self, state: str = "open") -> list:
         """Every takedown in `state`, all pages."""
+        return self._pages("/v1/queue/takedowns", "takedowns", {"state": state})
+
+    def stored(self) -> list:
+        """Every submission whose text the intake still holds, all pages."""
+        return self._pages("/v1/queue/stored", "submissions", {})
+
+    def _pages(self, path: str, name: str, query: dict) -> list:
+        """A list that does not come to its end raises: part of it is never returned as all of it."""
         found, after, seen = [], None, set()
         while True:
-            query = {"state": state} | ({"after": after} if after else {})
-            page = self.client.json("GET", "/v1/queue/takedowns?" + urllib.parse.urlencode(query))
-            items = page.get("takedowns")
+            asked = urllib.parse.urlencode(query | ({"after": after} if after else {}))
+            page = self.client.json("GET", f"{path}?{asked}" if asked else path)
+            items = page.get(name)
             if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-                raise RemoteError("the intake's takedown list cannot be read")
+                raise RemoteError(f"the intake's list of {name} cannot be read")
             for item in items:
                 _checked_id(item.get("id"))
             found += items
@@ -122,7 +135,7 @@ class Intake:
                 return found
             after = page.get("next")
             if page.get("more") is not True or not isinstance(after, str) or after in seen:
-                raise RemoteError("the intake's takedown list does not end")
+                raise RemoteError(f"the intake's list of {name} does not end")
             seen.add(after)
 
     def mark_takedown(self, item_id: str, state: str) -> None:
