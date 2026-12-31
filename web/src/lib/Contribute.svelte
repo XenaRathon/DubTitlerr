@@ -19,10 +19,15 @@
     api,
     target,
     label,
+    offered = false,
   }: {
     api: (path: string, body?: object) => Promise<any>;
-    target: { kind: 'lines'; stem: string } | { kind: 'glossary'; show: string };
+    target:
+      | { kind: 'lines'; stem: string }
+      | { kind: 'glossary'; show: string }
+      | { kind: 'flag'; show: string; field: string; entry: string; value?: string };
     label: string;
+    offered?: boolean; // the caller has already asked whether there is an intake address
   } = $props();
 
   // Hidden until the server says an intake address is configured.
@@ -35,6 +40,10 @@
   let dialog = $state<HTMLDialogElement>();
 
   onMount(async () => {
+    if (offered) {
+      enabled = true;
+      return;
+    }
     try {
       enabled = (await api('/api/contribute')).enabled === true;
     } catch {

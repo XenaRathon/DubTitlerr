@@ -904,7 +904,7 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 | GET    | `/api/status`             | `user`    | Read builder status, active sweeps, and heartbeat                                                            |
 | GET    | `/api/runs/current`       | `user`    | What the generate and merge loops are doing now                                                              |
 | GET    | `/api/glossary`           | `user`    | List glossary shows or read one show glossary                                                                |
-| POST   | `/api/glossary`           | `user`*   | Add, update, or delete glossary terms (*editing `wiki` requires `admin`)                                     |
+| POST   | `/api/glossary`           | `user`*   | Add, update, delete, flag or restore glossary terms (*editing `wiki` requires `admin`)                       |
 | GET    | `/api/me`                 | `user`    | Return authenticated username and role                                                                       |
 | PUT    | `/api/me/password`        | `user`    | Self-service password change for currently signed-in user                                                    |
 | POST   | `/api/logout`             | `user`    | End session and revoke session token                                                                         |

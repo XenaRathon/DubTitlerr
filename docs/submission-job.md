@@ -115,7 +115,7 @@ python3 tools/submission_job.py restore <the same options> \
   --show-file "<Show> (Year) {tvdb-N}.json" --field names --entry Quorra --publish
 ```
 
-A removed hard_fix also needs `--value`. Without `--publish` it only says what it would do. A restored entry can no longer be removed by flags. A removal changes the shared repository only: an install that already merged the entry keeps it.
+A removed hard_fix also needs `--value`. Without `--publish` it only says what it would do. A restored entry can no longer be removed by flags. A removal changes the shared repository only: an install that already merged the entry keeps it until its user flags it on the Glossary page.
 
 ## Before going live
 

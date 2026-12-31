@@ -23,7 +23,7 @@ import decisions
 import glossary
 import glossary_lock
 import glossary_verify
-from common import log
+from common import log, write_json_atomic
 
 EDITABLE = ("names", "phrases", "hard_fixes")
 OPS = ("add", "update", "delete")
@@ -51,7 +51,13 @@ def _dir():
 
 
 def _path(show):
-    return os.path.join(_dir(), show + ".json")
+    """The show's glossary file, never outside the glossary folder. The file itself is not resolved: opening it refuses a
+    symlink."""
+    root = os.path.realpath(_dir())
+    path = os.path.normpath(os.path.join(root, os.path.basename(show + ".json")))
+    if not path.startswith(os.path.join(root, "")):
+        raise _Refused(400, "invalid show")
+    return path
 
 
 def list_shows(gdir=None):
@@ -109,19 +115,98 @@ def _version(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+def _flags(show):
+    """The entries flagged on this install, or a _Refused when the record cannot be read."""
+    try:
+        return glossary.read_flags(_path(show))
+    except (OSError, ValueError):
+        raise _Refused(500, "the flag record for this glossary cannot be read") from None
+
+
 def read_show(show):
     try:
         raw, cfg = _load(_check_show(show))
+        flagged = _flags(show)
     except _Refused as r:
         return r.reply
+    used = glossary.drop_flagged(cfg, flagged)
     return 200, {
         "show": show,
         "version": _version(raw),
-        "names": list(cfg.get("names") or []),
-        "phrases": list(cfg.get("phrases") or []),
-        "hard_fixes": dict(cfg.get("hard_fixes") or {}),
+        "names": list(used.get("names") or []),
+        "phrases": list(used.get("phrases") or []),
+        "hard_fixes": dict(used.get("hard_fixes") or {}),
         "wiki": cfg["wiki"] if isinstance(cfg.get("wiki"), str) else "",
+        "flagged": flagged,
     }
+
+
+def _requested(req, stored_value):
+    """(field, entry, value) a flag or restore request names."""
+    key = req.get("key")
+    if key not in EDITABLE:
+        raise _Refused(400, "key must be names, phrases or hard_fixes")
+    term = _text(req.get("term"), key, "term", stored=True)
+    value = _text(req.get("value"), key, "value", stored=True) if stored_value and key == "hard_fixes" else None
+    return key, term, value
+
+
+def _flag(cfg, records, req):
+    """The records with the named entry of ``cfg`` added. The entry and what it writes are stored as the file has them."""
+    field, term, _ = _requested(req, stored_value=False)
+    have = cfg.get(field) or ([] if field != "hard_fixes" else {})
+    stored = next((item for item in have if _fold(item) == _fold(term)), None)
+    if stored is None:
+        raise _Refused(400, "no such term")
+    record = {"field": field, "entry": stored} | ({"value": have[stored]} if field == "hard_fixes" else {})
+    key = glossary.flag_key(field, stored, record.get("value"))
+    if any(glossary.flag_key(r["field"], r["entry"], r.get("value")) == key for r in records):
+        raise _Refused(400, "already flagged")
+    return [*records, record], record
+
+
+def _restore(cfg, records, req):
+    """(records without the named one, the record, ``cfg`` with its entry put back, or None when it is still there)."""
+    field, term, value = _requested(req, stored_value=True)
+    key = glossary.flag_key(field, term, value)
+    record = next((r for r in records if glossary.flag_key(r["field"], r["entry"], r.get("value")) == key), None)
+    if record is None:
+        raise _Refused(400, "no such flag")
+    kept = [r for r in records if r is not record]
+    have = cfg.get(field) or ([] if field != "hard_fixes" else {})
+    stored = next((item for item in have if _fold(item) == _fold(record["entry"])), None)
+    if field != "hard_fixes":
+        return kept, record, None if stored is not None else {**cfg, field: [*have, record["entry"]]}
+    if stored is None:
+        return kept, record, {**cfg, field: {**have, record["entry"]: record.get("value")}}
+    if _fold(have[stored]) != _fold(record.get("value")):
+        raise _Refused(400, f"the glossary now writes {have[stored]} for this spelling; delete that fix before restoring")
+    return kept, record, None
+
+
+def _not_flagged(cfg, records, body):
+    """The edit ``body`` asks for, against the flags: a flagged entry cannot be added back by hand, and adding a flagged
+    hard fix's spelling with another replacement corrects it."""
+    op, key = body.get("op"), body.get("key")
+    if op not in ("add", "update") or key not in EDITABLE:
+        return body
+    term = _text(body.get("term"), key, "term", stored=op != "add")
+    value = _text(body.get("value"), key, "value") if key == "hard_fixes" or op == "update" else None
+    written = value if op == "update" and key != "hard_fixes" else term
+    flagged = {glossary.flag_key(r["field"], r["entry"], r.get("value")) for r in records}
+    if glossary.flag_key(key, written, value) in flagged:
+        raise _Refused(400, "this entry is flagged as wrong here; restore it instead")
+    if op == "add" and key == "hard_fixes":
+        for spelling, written_now in (cfg.get(key) or {}).items():
+            if _fold(spelling) == _fold(term) and glossary.flag_key(key, spelling, written_now) in flagged:
+                return {**body, "op": "update"}
+    return body
+
+
+def _write_flags(path, records):
+    target = glossary.flags_path(path)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    write_json_atomic(target, {"entries": records}, trailing_newline=True, indent=2, ensure_ascii=False)
 
 
 def _text(value, key, what, *, stored=False):
@@ -314,6 +399,29 @@ def _write(path, new_bytes):
     return os.path.basename(backup)
 
 
+def _write_flag(show, path, raw, cfg, records, body, operator):
+    """Flag or restore one entry, under the glossary lock. Flagging leaves the glossary file alone; restoring writes it
+    only when the entry has gone from it, and does that before the flag is dropped."""
+    new = None
+    if body["op"] == "flag":
+        records, record = _flag(cfg, records, body)
+    else:
+        records, record, new = _restore(cfg, records, body)
+    try:
+        if new is not None:
+            new_bytes = _dump(raw, new)
+            _write(path, new_bytes)
+            raw = new_bytes
+        _write_flags(path, records)
+    except (OSError, ValueError):
+        return 500, {"error": "glossary write failed"}
+    log(
+        f"glossary edit: operator={operator} show={json.dumps(show)} op={body['op']} "
+        f"key={record['field']} term={json.dumps(record['entry'], ensure_ascii=False)}"
+    )
+    return 200, {"ok": True, "show": show, "version": _version(raw)}
+
+
 def write_show(body, operator, role="user"):
     try:
         if len(json.dumps(body, ensure_ascii=False).encode("utf-8", "surrogatepass")) > MAX_BODY:
@@ -331,8 +439,12 @@ def write_show(body, operator, role="user"):
             raw, cfg = _load(show)  # re-read under the lock: the version check and the write see one file
             if _version(raw) != expected:
                 return 409, {"error": "version conflict", "version": _version(raw)}
+            records = _flags(show)
+            if body.get("op") in ("flag", "restore"):
+                return _write_flag(show, path, raw, cfg, records, body, operator)
             new, term, value = cfg, None, None
             if "op" in body or "wiki" not in body:
+                body = _not_flagged(cfg, records, body)
                 new, term, value = apply_op(cfg, body)
             wiki = None
             if "wiki" in body:

@@ -231,6 +231,8 @@ def main():
                         (base / "config" / stale).unlink(missing_ok=True)
                     (base / "stop").unlink(missing_ok=True)
                     (base / "schedule.json").unlink(missing_ok=True)
+                    for record in glossary_dir.glob(".flagged/*.json"):
+                        record.unlink()
                     for show in ("Neon Harbor", "Paper Moon"):
                         (glossary_dir / f"{show}.json").write_text(json.dumps({"show": show}))
                     for stem, cards in original_cards.items():

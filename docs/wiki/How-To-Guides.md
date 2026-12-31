@@ -847,6 +847,20 @@ The Contribute buttons are shown to admins, and only when `CONTRIBUTE_URL` holds
 
 Sent: the episode key (show, season, episode), its length, and its spoken lines with their times; or the glossary's shareable terms. A submission with something that looks like a path, an address, an email or a key is refused before anything leaves. If no answer comes back, **Send again** sends the very same bytes.
 
+## Flag a wrong shared-glossary entry
+
+**Problem:** an entry you got from a shared glossary is wrong, and updating the glossary would bring it back.
+
+1. On the Glossary page, choose **Flag** beside the entry. It stops being used here at once, for episodes processed from now on. It moves to **Flagged as wrong** below the list.
+2. To use it again, choose **Restore** there. If an update has since removed the entry from your glossary, Restore adds it back.
+3. To report it, an admin chooses **Send flag**, which shows everything that would be sent and needs the statement ticked. The button is there only when `CONTRIBUTE_URL` is set; hiding works without it.
+
+Sent: the glossary's file name, the list it is in, the entry, and for a hard fix the spelling it writes. Nothing about you. One flag changes nothing in the shared glossary: it is removed after a second report from another network, or when the show's wiki disagrees. An entry that is only in your own glossary is answered `not_found`.
+
+The flag is kept in `GLOSSARY_DIR/.flagged/<Show>.json`, so copying a newer shared glossary over your file does not undo it. Keep that folder when you move your glossaries. If the record cannot be read, the show's glossary is not used at all until it is repaired or deleted; the log says `glossary load failed`. Restoring does not take back a flag you already sent.
+
+To correct a flagged hard fix, add the same misheard text with the right replacement. A hard fix that writes a flagged name is a separate entry: flag it too if it is wrong. A flagged name is also taken out of the name list in the transcription prompt; a mention in a prompt you wrote as a sentence stays, so edit that by hand.
+
 ## Share your glossaries and verdicts
 
 **Problem:** curated glossaries and reviewed seasons are trapped on one machine.

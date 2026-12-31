@@ -589,8 +589,15 @@ def queued_card_indices(cards: list, queue: list, episode: str | None = None) ->
     return queued
 
 
+def _mtime_or_none(path: str) -> int | None:
+    try:
+        return os.stat(path).st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
 @functools.lru_cache(maxsize=1)
-def _show_glossary(stem: str, gloss_dir: str, _stamp: float):
+def _show_glossary(stem: str, gloss_dir: str, _stamp: tuple):
     """The episode's show glossary, or None: what lets an accepted name-only fix fit as it did in repair (#452)."""
     show = decisions.show_for(stem, gloss_dir)
     return glossary.load(os.path.join(gloss_dir, show + ".json")) if show else None
@@ -604,8 +611,9 @@ def _accept_glossary(stem: str, verdict):
     if not show:
         return None
     try:
-        stamp = os.path.getmtime(os.path.join(decisions.GLOSSARY_DIR, show + ".json"))
-    except OSError:
+        path = os.path.join(decisions.GLOSSARY_DIR, show + ".json")
+        stamp = (os.path.getmtime(path), _mtime_or_none(glossary.flags_path(path)))  # a flag changes what loads
+    except (OSError, ValueError):
         return None  # no glossary to read: the ruling gets the full profile, as with no show
     return _show_glossary(stem, decisions.GLOSSARY_DIR, stamp)
 

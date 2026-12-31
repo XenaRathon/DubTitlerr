@@ -7,6 +7,7 @@
   import { Search } from '@lucide/svelte';
 
   type Key = 'names' | 'phrases' | 'hard_fixes';
+  type Flag = { field: Key; entry: string; value?: string };
 
   // The same authenticated fetch wrapper App.svelte uses: GET when body is absent, POST otherwise.
   // `dirty` is bound by App.svelte so leaving this view with unsaved text can ask first.
@@ -25,6 +26,9 @@
   let names = $state<string[]>([]);
   let phrases = $state<string[]>([]);
   let hardFixes = $state<Record<string, string>>({});
+  let flagged = $state<Flag[]>([]);
+  // Sending a flag is an admin's Contribute action and needs an intake address; hiding needs neither.
+  let canSend = $state(false);
   let wiki = $state('');
   let wikiDraft = $state('');
   let wikiResult = $state<{ ok: boolean; text: string } | null>(null);
@@ -90,12 +94,14 @@
         phrases: string[];
         hard_fixes: Record<string, string>;
         wiki?: string;
+        flagged?: Flag[];
       };
       version = data.version;
       names = data.names;
       phrases = data.phrases;
       hardFixes = data.hard_fixes;
       wiki = data.wiki ?? '';
+      flagged = data.flagged ?? [];
       if (clearForm) {
         wikiDraft = wiki;
         wikiResult = null;
@@ -148,6 +154,40 @@
       // The button that was just pressed is disabled while saving, which drops focus to <body>: put it back.
       await tick();
       (op === 'add' ? newTermEl : searchEl)?.focus();
+    }
+  }
+
+  async function setFlag(op: 'flag' | 'restore', field: Key, term: string, value?: string) {
+    if (saving) return;
+    errorMsg = '';
+    status = '';
+    note = '';
+    saving = true;
+    try {
+      await api('/api/glossary', {
+        show,
+        op,
+        key: field,
+        term,
+        value: value ?? null,
+        expected_version: version,
+      });
+      await loadDetail({ quiet: true, clearForm: false });
+      note =
+        op === 'flag'
+          ? 'Flagged. Not used on this install from the next episode processed.'
+          : 'Restored. Used again from the next episode processed.';
+    } catch (exc) {
+      if (exc instanceof ApiError) {
+        if (exc.status === 409) await loadDetail({ quiet: true, clearForm: false });
+        errorMsg = describeError(exc.status, exc.payload as { error?: string });
+      } else {
+        errorMsg = exc instanceof Error ? exc.message : 'Request failed. Please try again.';
+      }
+    } finally {
+      saving = false;
+      await tick();
+      searchEl?.focus(); // the row that was pressed is gone
     }
   }
 
@@ -228,6 +268,11 @@
   }
 
   onMount(() => {
+    if (isAdmin(role)) {
+      api('/api/contribute')
+        .then((res) => (canSend = res.enabled === true))
+        .catch(() => (canSend = false));
+    }
     void (async () => {
       loading = true;
       try {
@@ -426,6 +471,16 @@
                     >
                       Delete
                     </button>
+                    <button
+                      class="secondary"
+                      type="button"
+                      disabled={saving}
+                      aria-label="Flag {term}"
+                      title="Wrong entry from the shared glossary: stop using it here"
+                      onclick={() => void setFlag('flag', tab, term)}
+                    >
+                      Flag
+                    </button>
                   </td>
                 {/if}
               </tr>
@@ -478,6 +533,16 @@
                     >
                       Delete
                     </button>
+                    <button
+                      class="secondary"
+                      type="button"
+                      disabled={saving}
+                      aria-label="Flag {term}"
+                      title="Wrong entry from the shared glossary: stop using it here"
+                      onclick={() => void setFlag('flag', tab, term)}
+                    >
+                      Flag
+                    </button>
                   </td>
                 {/if}
               </tr>
@@ -486,6 +551,40 @@
             {/each}
           </tbody>
         </table>
+      {/if}
+
+      {#if flagged.length}
+        <section class="glossary-flagged" aria-labelledby="glossary-flagged-title">
+          <h2 id="glossary-flagged-title">Flagged as wrong</h2>
+          <p class="page-sub">
+            Not used on this install, also after the shared glossary is updated. Restoring does not take back
+            a flag you already sent.
+          </p>
+          <ul>
+            {#each flagged as item (JSON.stringify(item))}
+              <li>
+                <span class="flagged-entry">
+                  {item.entry}{#if item.value}&nbsp;→ {item.value}{/if}
+                  <span class="page-sub">{TAB_LABELS[item.field]}</span>
+                </span>
+                <button
+                  class="secondary"
+                  type="button"
+                  disabled={saving}
+                  aria-label="Restore {item.entry}"
+                  onclick={() => void setFlag('restore', item.field, item.entry, item.value)}
+                >
+                  Restore
+                </button>
+                {#if canSend}
+                  {#key show}
+                    <Contribute {api} target={{ kind: 'flag', show, ...item }} label="Send flag" offered />
+                  {/key}
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        </section>
       {/if}
     {/if}
   {/if}
@@ -575,6 +674,24 @@
   .glossary-table td input {
     width: 100%;
   }
+  /* A phone has no room for three buttons beside the term: they stack. */
+  @media (max-width: 640px) {
+    .glossary-table td:last-child {
+      white-space: normal;
+    }
+    .glossary-table td button,
+    .glossary-table td button + button {
+      display: block;
+      width: 100%;
+      margin: 2px 0;
+    }
+    .glossary-table td {
+      padding: 8px;
+    }
+    .glossary-table td:not(:last-child) {
+      overflow-wrap: anywhere;
+    }
+  }
   /* The inline edit label is read by screen readers; sighted users see the field in place of the term. */
   .glossary-table td label {
     position: absolute;
@@ -583,5 +700,32 @@
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+  .glossary-flagged {
+    margin-top: 24px;
+  }
+  .glossary-flagged h2 {
+    font-size: 14px;
+    margin: 0;
+  }
+  .glossary-flagged ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .glossary-flagged li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .flagged-entry {
+    flex: 1 1 12rem;
+    overflow-wrap: anywhere;
+  }
+  .flagged-entry .page-sub {
+    margin-left: 8px;
   }
 </style>
