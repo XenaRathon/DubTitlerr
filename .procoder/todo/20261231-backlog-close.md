@@ -1,6 +1,6 @@
 # chore(backlog): close the v0.2.0 hardening and Buffy epics, correct CHANGELOG claims (#51)
 
-Status: open
+Status: closed 2026-12-31
 Created: 2026-12-31
 Type: code
 Assigned: coder (dubtitlerr-writer), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,10 +14,37 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-51, branch chore/backlog-close, f
 
 ## Acceptance criteria
 
-- [ ] Every point of #51 is done, or named as not done with the reason.
-- [ ] `procoder check` has no blocking finding.
+- [x] Every point of #51 is done, or named as not done with the reason.
+- [x] `procoder check` has no blocking finding.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=9253b63d08976c8fbc46667f69fea9330515c81828bd6e956d818606d5279a9e -->
+
+Head: 27947b8f380e0448319deb811ffafb5cc22072b7
+Criteria sha256: b5473e3e9d59dc7c01ea2fd4d561da1fa6611a88825136dec49e6e119711a970
+
+- reviewer: dubtitlerr-reviewer; review_sha 6a529a80837707f3a89de0a4880e329697ec393f; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-backlog-close/reviewer-6a529a8.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53031974649/job/164210362743 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53031974649/job/164210363238 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53031974649/job/164210363156 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/164210624740                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53031976893/job/164210364426 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53031976880/job/164210364793 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53031976880/job/164210364794 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53031976880/job/164210364437 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53031976880/job/164210364942 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53031976880/job/164210364757 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53031976880/job/164210364906 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -61,4 +88,5 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-51, branch chore/backlog-close, f
 
 6a529a8 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-backlog-close/reviewer-6a529a8.json
 criteria 2/2 met
+
 1. [I1] `CHANGELOG.md:1128` — info: Deviations from #51 left open for the lead's decision (all explicitly reported and escalated by the coder in the task's Result, none hidden): (1) the four superseded/folded/moved stories and epic v0-2-0-hardening remain Status: open because procoder's close-story controller refused with no ticked criteria and empty evidence and has no drop/supersede verb — closing them requires a user/lead decision (tick & close with honest evidence, or leave open with the Outcome notes). (2) CHANGELOG correction 3a's date was set to 2026-12-31 and its wording updated to past tense ('Fixed in 0.4.0') rather than #51's stale 2026-11-05 'planned fix in 0.5.0' — verified true against the code, and consistent with the workspace rule never to claim more than is true. (3) The S-18/S-19 stale neighbouring claims in the 0.2.0 bullet remain unfixed because #51 allowed only three corrections. (4) `community-glossary-sync` epic was superseded by `community-sharing` on 2026-12-23 while #51 dated its C-4/C-5 decision 2026-11-05.
