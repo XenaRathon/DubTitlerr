@@ -1,6 +1,6 @@
 # feat(contribute): the job that checks queued submissions and publishes them
 
-Status: open
+Status: closed 2026-12-31
 Created: 2026-12-30
 Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,11 +14,39 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-job, branch feat/submission-job. 
 
 ## Acceptance criteria
 
-- [ ] Tests cover: accepted, refused by a check, hostile path or oversize input, the more-checked-lines rule including a tie, a takedown, a crash between items (nothing lost or published twice), and dry run writing nothing.
-- [ ] Setup doc lists what the maintainer must configure, by name.
-- [ ] `procoder check` has no blocking finding and the suite passes.
+- [x] Tests cover: accepted, refused by a check, hostile path or oversize input, the more-checked-lines rule including a tie, a takedown, a crash between items (nothing lost or published twice), and dry run writing nothing.
+- [x] Setup doc lists what the maintainer must configure, by name.
+- [x] `procoder check` has no blocking finding and the suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=243b297b3bc265c2ae41470b8b80bc4999007dde81694ebbafe167b02054c9b3 -->
+
+Head: deb46f98e4d62d22e3da737fcaf834d9dab8e19a
+Criteria sha256: 7633eb0f60d38a2f00ee16757aeaac243556ff6d245c3f22c27717cab3fdcec9
+
+- reviewer: dubtitlerr-reviewer; review_sha deb46f98e4d62d22e3da737fcaf834d9dab8e19a; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-submission-job/reviewer-deb46f9.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+- critic: dubtitlerr-critic; review_sha deb46f98e4d62d22e3da737fcaf834d9dab8e19a; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-submission-job/critic-deb46f9.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52876044781/job/163692968345 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52876044781/job/163692967924 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52876044781/job/163692967603 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163693291036                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52876049540/job/163692977969 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52876049483/job/163692977859 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52876049483/job/163692977545 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52876049483/job/163692977957 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52876049483/job/163692978118 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52876049483/job/163692977970 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52876049483/job/163692977973 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -82,13 +110,21 @@ Noticed, not fixed:
 
 c839805 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261230-submission-job/reviewer-c839805.json
 criteria 3/3 met
+
 1. [missing-or-corrupt-published-file-refuses-sender] `tools/submission_content.py:195` — nit: _published turns a manifest-listed published file that is missing (_read_or_none returns None) or corrupt (LZMAError -> ass=None, lines 198-220) into None, which check_contribution._published_state reports as a sender-side Refused ('published_unverifiable') rather than RepoError; this module's docstring defines Refused as the submission's fault and RepoError as the repository's fault that stops the job. Failure scenario (verified on a temp tree by publishing with apply_lines, deleting the published .srt, then sending a valid correction with the current base_sha256): apply_lines raises Refused ['published_unverifiable: ... the published .srt does not match its recorded hash'], so the job would deliver a final refusal to a valid sender and move the queue on instead of leaving it queued until the repository is fixed. Only occurs on a damaged repository; non-blocking.
 2. [queued-bodies-not-deleted-on-takedown] `tools/submission_job.py:271` — info: Design takedown-and-rollback step 'Delete the matching queued bodies' is not performed: remove() (line 341) removes published files/manifest entry and adds blocklist.json, and _deliver only calls intake.delete_body for state == 'published', never for refused (such as blocklist 'removed'). Failure scenario: a submission for episode X is already queued when X is taken down and the maintainer runs remove; the text is not deleted at takedown — it stays queued in intake until a future publishing run processes and refuses it 'removed', after which Worker scheduled cleanup clears refused bodies (REFUSED_KEEP, 1 day), or stays indefinitely while publishing is off/paused. Blocklist prevents publishing it, and the intake API has no route to find queued bodies by episode key, so resolving it spans the intake API and job; acceptance criterion's takedown coverage itself is met. Non-blocking.
 
 c839805 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261230-submission-job/critic-c839805.json
 criteria 3/3 met
 prior findings: missing-or-corrupt-published-file-refuses-sender confirmed, queued-bodies-not-deleted-on-takedown confirmed
+
 1. [N1] `tools/submission_content.py:402` — nit: apply_glossary sets original = path.read_bytes() if local else None. When an existing glossary file contains '{}' (empty JSON object), bool(local) is False so original is None; verified that a failing build_index.py/check_glossaries.py unlinks the existing file (and Change.new_show reports True). _publish discards the worktree on Refused so nothing is committed to git, but tracking exists = os.path.lexists(path) fixes the rollback directly.
 2. [N2] `tools/submission_content.py:336` — nit: _glossary_filename accepts Windows-reserved/special names ('CON.json', 'aux.json', 'Show:1.json', 'Show*.json', 'git~1.json'; verified directly), unlike episode_parts which rejects _GIT_SHORT_NAME. parse() (line 93) also accepts arbitrary non-string app_version and rights_text_version values (e.g. dicts or multi-KB strings). Low risk because check_glossaries.py validates real glossary filenames and payload checks are strict.
 3. [N3] `tools/submission_job.py:432` — nit: main() requires DISCORD_BOT_TOKEN and DISCORD_USER_ID whenever --publish is passed for remove, even though remove() never sends a Discord alert; remove() also merges the takedown PR before validating --takedown-id format (a malformed id fails only at mark_takedown after publishing).
 4. [I1] `tools/submission_content.py:247` — info: Verified _corrections edge cases: reverting line 0 while editing line 1 alone is refused (before=1, after=1); reverting line 0 while editing lines 1 and 2 is accepted with corrected=2 (reverted line 0 is not counted, matching the documented rule); re-editing line 0 alone is refused (before=1, after=1). Confirmed coder escalation #4: shifting all 40 lines by 20 ms yields score 40/40. Also confirmed apply_glossary rejects ordinary words in both names and exact_only when a full wordlist is present.
+
+deb46f9 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261230-submission-job/reviewer-deb46f9.json
+criteria 3/3 met
+
+1. [missing-or-corrupt-published-file-refuses-sender] `tools/submission_content.py:195` — nit: Carried forward unchanged from reviewer-c839805: a manifest-listed published file that is missing or corrupt is reported as sender-side Refused ('published_unverifiable') rather than RepoError, refusing a valid sender on a damaged repository. Non-blocking; untouched by this test-only change.
+2. [queued-bodies-not-deleted-on-takedown] `tools/submission_job.py:271` — info: Carried forward unchanged from reviewer-c839805: remove() does not delete already-queued bodies for the taken-down episode (intake API has no lookup by episode key); blocklist prevents publishing and cleanup removes them once processed. Non-blocking; untouched by this test-only change.
