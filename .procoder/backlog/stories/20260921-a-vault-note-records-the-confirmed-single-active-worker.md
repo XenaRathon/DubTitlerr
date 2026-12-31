@@ -23,3 +23,9 @@ Delivered by Task 21 of `.procoder/plans/v0-2-0-hardening.md` (sprint 014); the 
 
 <!-- Filled at close time: the commands run and what their output proved,
      one line per criterion. Empty evidence keeps the story open. -->
+
+## Outcome
+
+2026-11-05, user decision (#51); recorded 2026-12-31.
+
+Moved; the vault note was not written. A single active worker was confirmed on 2026-11-05, and the stopped builders on the other two hosts were set to `restart=no` the same day (verified by the operator). The mergerfs `pfrd`, `sdc1` writer and `llama-embed` items moved to the operator's homelab backlog (not DubTitlerr work).
