@@ -359,8 +359,20 @@ def _is_for(body: bytes, key: str) -> bool | None:
     return None
 
 
-def _stored_for(cfg: Config, key: str) -> tuple:
-    """(ids of the stored submissions for the episode, whether every stored text could be read and ruled in or out)."""
+def _close_open(cfg: Config, repo: Repo, state: State, name: str) -> None:
+    """Close every pull request left open under `name`. Unlike `_settle` it never merges one."""
+    for branch in sorted(set(state.branches.get(name, {})) | _remote_branches(repo, name)):
+        pr = cfg.forge.find_pr(repo.slug, branch)
+        if pr and pr["open"] and not pr["merged"]:
+            cfg.forge.close_pr(repo.slug, pr["number"])
+            pr = cfg.forge.find_pr(repo.slug, branch)
+            if pr is None or pr["open"] or pr["merged"]:
+                raise remote.RemoteError("an earlier pull request could not be closed")
+
+
+def _stored_for(cfg: Config, key: str, seen: dict) -> tuple:
+    """(ids of the stored submissions for the episode, whether every stored text could be read and ruled in or out).
+    `seen` keeps each answer by id: a stored text never changes, so it is downloaded once."""
     found, complete = [], True
     try:
         listed = cfg.intake.stored()
@@ -369,13 +381,15 @@ def _stored_for(cfg: Config, key: str) -> tuple:
         return found, False
     for row in listed:
         item_id = row["id"]
-        try:
-            body = cfg.intake.stored_body(item_id, content.MAX_BODY_BYTES + 1)
-        except remote.RemoteError as exc:
-            log(f"{item_id}: cannot be read: {exc}")
-            complete = False
-            continue
-        match = False if body is None else _is_for(body, key)
+        match = seen.get(item_id)
+        if match is None:
+            try:
+                body = cfg.intake.stored_body(item_id, content.MAX_BODY_BYTES + 1)
+            except remote.RemoteError as exc:
+                log(f"{item_id}: cannot be read: {exc}")
+                complete = False
+                continue
+            match = seen[item_id] = False if body is None else _is_for(body, key)
         if match is None:
             log(f"{item_id}: is not a readable submission, so it is not ruled out; look at it in the intake")
             complete = False
@@ -384,14 +398,14 @@ def _stored_for(cfg: Config, key: str) -> tuple:
     return found, complete
 
 
-def _purge(cfg: Config, state: State, key: str) -> bool:
+def _purge(cfg: Config, state: State, key: str, seen: dict) -> bool:
     """Delete every stored submission for the episode. False unless all of them are certainly gone."""
-    found, complete = _stored_for(cfg, key)
+    found, complete = _stored_for(cfg, key, seen)
     for item_id in found:
         name = f"contrib/{item_id}"
         try:
             # Once its text is gone the item is never handed out again, so what a run left open is closed now.
-            _settle(cfg, cfg.subs, state, name)
+            _close_open(cfg, cfg.subs, state, name)
             state.branches.pop(name, None)
             state.save()
             cfg.intake.delete_body(item_id)
@@ -404,11 +418,12 @@ def _purge(cfg: Config, state: State, key: str) -> bool:
 
 def remove(cfg: Config, key: str, takedown_id: str | None = None) -> int:
     """The maintainer's takedown of one episode: what is published, then what is still waiting at the intake."""
+    seen = {}
 
     def apply(tree):
         change = content.apply_takedown(tree, key)
         # A mistyped key must not pass for a takedown; an episode that is only queued is not one.
-        if change.changed and not change.found and not _stored_for(cfg, key)[0]:
+        if change.changed and not change.found and not _stored_for(cfg, key, seen)[0]:
             raise content.Refused("not_found: nothing is published or queued under this key")
         return change
 
@@ -418,7 +433,7 @@ def remove(cfg: Config, key: str, takedown_id: str | None = None) -> int:
                 apply(tree)
                 _git(tree, "add", "-A", "-f")
                 log(f"DRY RUN: would commit\n{_git(tree, 'status', '--short') or 'nothing'}")
-            found, complete = _stored_for(cfg, key)
+            found, complete = _stored_for(cfg, key, seen)
             for item_id in found:
                 log(f"DRY RUN: would delete the stored submission {item_id}")
             return 0 if complete else 1
@@ -431,7 +446,7 @@ def remove(cfg: Config, key: str, takedown_id: str | None = None) -> int:
             state.save()
             log(f"removed by {url}" if url else "it is already removed and blocked")
             # Only now: what arrives during the purge is stopped by the blocklist just published.
-            purged = _purge(cfg, state, key)
+            purged = _purge(cfg, state, key, seen)
     except (content.Refused, *STOPS) as exc:
         log(f"not removed: {exc}")
         return 1

@@ -733,6 +733,8 @@ def test_an_episode_that_is_only_queued_can_be_taken_down(world):
     assert job.remove(world.config(), KEY, item_id(2)) == 0
     assert held(world) == [] and json.loads(world.published("blocklist.json")) == [KEY]
     assert world.intake.takedowns[0]["state"] == "closed"
+    reads = [path for method, path, *_ in world.intake.requests if method == "GET" and path.endswith("/body")]
+    assert reads == [f"/v1/queue/{item_id(1)}/body"]  # looked up before the removal, not downloaded again after it
 
 
 def test_a_key_that_only_cannot_be_looked_up_removes_nothing(world):
@@ -752,6 +754,48 @@ def test_a_pull_request_left_open_for_a_deleted_submission_is_closed(published):
     world.forge.rule = False
     assert job.remove(world.config(), f"{SHOW}/Season 01/{SHOW} - S01E02") == 0
     assert held(world) == [] and [p["open"] for p in world.forge.pulls if p["open"]] == []
+
+
+def leave_open_pull_request(world, n):
+    """An open pull request for submission `n`, built on the head the repository has now, as a dead run records it."""
+    name = f"contrib/{item_id(n)}"
+    work = world.tmp / "leftover"
+    git(world.tmp, "clone", "-q", str(world.subs_origin), str(work))
+    base = git(work, "rev-parse", "HEAD").strip()
+    (work / "subtitles" / f"{KEY}.srt").parent.mkdir(parents=True, exist_ok=True)
+    (work / "subtitles" / f"{KEY}.srt").write_text("taken down\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", name)
+    git(work, "push", "-q", "origin", f"HEAD:refs/heads/{name}")
+    head = git(work, "rev-parse", "HEAD").strip()
+    state = job.State(world.tmp / "state")
+    state.branches[name] = {name: {"base": base, "head": head}}
+    state.save()
+    world.forge.create_pr(SLUGS["subs"], name, "master", name, "")
+
+
+def test_a_leftover_pull_request_is_never_merged_by_a_takedown(published):
+    world = published
+    assert job.remove(world.config(), KEY) == 0
+    leave_open_pull_request(world, 10)  # the repository does not move between this and the next removal
+    world.intake.queue(10, stored())
+    head = world.refs(world.subs_origin).split("refs/heads/master")[0].split()[-2]
+    assert job.remove(world.config(), KEY, item_id(2)) == 0
+    assert git(world.subs_origin, "rev-parse", "master").strip() == head
+    assert world.published(f"subtitles/{KEY}.srt") is None
+    assert (world.forge.pulls[-1]["open"], world.forge.pulls[-1]["merged"]) == (False, False)
+    assert held(world) == []
+
+
+@pytest.mark.parametrize("became", [{"open": True, "merged": False}, {"open": False, "merged": True}])
+def test_a_leftover_pull_request_that_does_not_close_keeps_the_text_and_the_takedown(published, monkeypatch, became):
+    world = published
+    assert job.remove(world.config(), KEY) == 0
+    leave_open_pull_request(world, 10)
+    world.intake.queue(10, stored())
+    monkeypatch.setattr(world.forge, "close_pr", lambda repo, number: world.forge.pulls[number - 1].update(became))
+    assert job.remove(world.config(), KEY, item_id(2)) == 1
+    assert held(world) == [10] and world.intake.takedowns[0]["state"] == "notified"
 
 
 def test_a_dry_run_takedown_deletes_nothing(published, capsys):
