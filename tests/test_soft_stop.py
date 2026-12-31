@@ -195,7 +195,7 @@ while True:
 """
 
 
-def _supervisor(tmp_path):
+def _supervisor(tmp_path, stubs=None):
     app = tmp_path / "app"
     app.mkdir()
     (app / "merge_pass.sh").write_text(_STUB_MERGE)
@@ -203,6 +203,8 @@ def _supervisor(tmp_path):
     (app / "review_server.py").write_text(_STUB_REVIEW)
     (app / "shell").mkdir()
     (app / "shell" / "lib.sh").write_text(open(LIB).read())
+    for name, body in (stubs or {}).items():
+        (app / name).write_text(body)
     log = tmp_path / "calls.log"
     log.write_text("")
     flag = tmp_path / "stop.flag"
@@ -246,6 +248,11 @@ def _reap(p):
     except ProcessLookupError:
         pass
     p.wait(timeout=10)
+    # Under _child_subreaper() the supervisor's orphans are this process's to reap, including
+    # those a failing run leaves; all of the group has just been killed, so this cannot block long.
+    with contextlib.suppress(ChildProcessError):
+        while True:
+            os.waitpid(-p.pid, 0)
 
 
 def test_supervisor_removes_a_stale_flag_and_soft_stops_on_sigterm(tmp_path):
@@ -307,6 +314,74 @@ def test_supervisor_fails_loud_when_gen_loop_dies_on_its_own(tmp_path):
             assert "soft stop complete" not in out
             time.sleep(0.5)
             assert not _pgroup_alive(p.pid), "merge/review loops must be killed and reaped too"
+        finally:
+            _reap(p)
+
+
+# A child that ignores TERM; `exec` keeps the ignored signal and leaves no grandchild behind.
+_DEAF_MERGE = """#!/bin/sh
+trap '' TERM
+echo "merge_pass ran" >> "$CALLLOG"
+exec sleep 60
+"""
+
+_DEAF_REVIEW = """import signal, time, os
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+open(os.environ["CALLLOG"], "a").write("review started\\n")
+time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize(
+    ("stubs", "stop", "expected"),
+    [
+        ({"merge_pass.sh": _DEAF_MERGE}, False, 7),
+        ({"review_server.py": _DEAF_REVIEW}, False, 7),
+        ({"review_server.py": _DEAF_REVIEW}, True, 0),
+    ],
+    ids=["die-deaf-merge", "die-deaf-review", "stop-deaf-review"],
+)
+def test_supervisor_exits_within_the_stop_grace_when_a_child_ignores_term(tmp_path, stubs, stop, expected):
+    with _child_subreaper():
+        p, log, flag = _supervisor(tmp_path, stubs)
+        try:
+            assert _wait_for(log, "gen_loop started")
+            assert _wait_for(log, "review started")
+            assert _wait_for(log, "merge_pass ran")
+            started = time.monotonic()
+            if stop:
+                p.send_signal(signal.SIGTERM)
+            else:
+                (tmp_path / "die").write_text("")
+            out, _ = p.communicate(timeout=20)
+            assert time.monotonic() - started < 10, out  # docker stop's default grace
+            assert p.returncode == expected, (p.returncode, out)
+            time.sleep(0.5)
+            assert not _pgroup_alive(p.pid), "the deaf child must be killed and reaped"
+        finally:
+            _reap(p)
+
+
+# The stored-secrets export that runs just before the review server is exec'd.
+_SLOW_EXPORT = """import os, sys, time
+if "--secrets-only" in sys.argv:
+    open(os.environ["CALLLOG"], "a").write("secrets export started\\n")
+    time.sleep(3)
+"""
+
+
+def test_supervisor_leaves_no_secrets_export_behind_when_gen_loop_dies(tmp_path):
+    with _child_subreaper():
+        p, log, flag = _supervisor(tmp_path, {"review_settings_write.py": _SLOW_EXPORT})
+        try:
+            assert _wait_for(log, "gen_loop started")
+            assert _wait_for(log, "secrets export started")
+            (tmp_path / "die").write_text("")
+            out, _ = p.communicate(timeout=20)
+            assert p.returncode == 7, (p.returncode, out)
+            time.sleep(0.5)
+            assert not _pgroup_alive(p.pid), "the export must not outlive the supervisor"
+            assert "review started" not in log.read_text()
         finally:
             _reap(p)
 

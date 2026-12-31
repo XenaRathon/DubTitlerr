@@ -67,8 +67,17 @@ stop_now=0
 launching=0
 # shellcheck disable=SC2329 # called from the loop subshells' TERM traps, not by name in the script
 kill_child() {
+	trap '' TERM # a second TERM must not restart the deadline below
 	if [ -n "$child_pid" ]; then
 		kill -TERM "$child_pid" 2>/dev/null
+		# A child that ignores TERM is killed after 8 s, so the supervisor still exits inside
+		# `docker stop`'s default 10 s grace. This also bounds the die path's waits below.
+		_waited=0
+		while kill -0 "$child_pid" 2>/dev/null && [ "$_waited" -lt 40 ]; do
+			sleep 0.2
+			_waited=$((_waited + 1))
+		done
+		kill -0 "$child_pid" 2>/dev/null && kill -KILL "$child_pid" 2>/dev/null
 		wait "$child_pid" 2>/dev/null
 		child_pid=
 	fi
@@ -147,6 +156,9 @@ merge_pid=$!
 # the server, so a restart picks up a changed secret. A missing or failing exporter leaves the container environment.
 # shellcheck disable=SC2329 # started in the background review loop below
 run_review_server() {
+	# A TERM during the export below waits for it to finish, then stops before the server
+	# starts; the default action would kill this shell and leave the exporter running.
+	trap 'exit 0' TERM
 	if [ -f "$APP_DIR/review_settings_write.py" ]; then
 		eval "$(python3 "$APP_DIR/review_settings_write.py" export --scope server --secrets-only 2>/dev/null)" || true
 	fi
@@ -192,8 +204,9 @@ if stop_requested; then
 		wait "$merge_pid"
 		kill -0 "$merge_pid" 2>/dev/null || break
 	done
-	# The review server drains its in-flight writes and exits on its own bound; do not let
-	# PID 1 exit first, which would cut that drain off. This cap is only a safety net.
+	# The review server drains its in-flight writes; do not let PID 1 exit first, which would
+	# cut that drain off. The loop's trap kills a server still running after 8 s (kill_child);
+	# this cap is only a safety net.
 	_waited=0
 	while kill -0 "$review_pid" 2>/dev/null && [ "$_waited" -lt 75 ]; do
 		sleep 0.2
