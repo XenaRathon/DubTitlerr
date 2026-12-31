@@ -348,11 +348,13 @@ def test_supervisor_exits_within_the_stop_grace_when_a_child_ignores_term(tmp_pa
             assert _wait_for(log, "gen_loop started")
             assert _wait_for(log, "review started")
             assert _wait_for(log, "merge_pass ran")
-            started = time.monotonic()
             if stop:
+                started = time.monotonic()
                 p.send_signal(signal.SIGTERM)
             else:
                 (tmp_path / "die").write_text("")
+                assert _wait_for(log, "gen_loop dying")  # the stub looks for the file once a second
+                started = time.monotonic()
             out, _ = p.communicate(timeout=20)
             assert time.monotonic() - started < 10, out  # docker stop's default grace
             assert p.returncode == expected, (p.returncode, out)

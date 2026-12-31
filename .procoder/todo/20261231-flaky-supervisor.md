@@ -51,7 +51,9 @@ Fixed in `347e13d0`, not pushed. The tests were written first and all four faile
 - Tests: `test_supervisor_exits_within_the_stop_grace_when_a_child_ignores_term` (die with a deaf merge pass, die and stop with a deaf review server; exit under 10 s, nothing left in the group) and `test_supervisor_leaves_no_secrets_export_behind_when_gen_loop_dies`.
 - Fail-loud test: 50/50 sequential runs, and 50/50 runs of `pytest -n auto tests/test_soft_stop.py` (8 workers). With the die path changed to `exit 0` it fails.
 - `pytest -n auto`: 9533 passed, 2 skipped. `shellcheck -s sh` and `bash --posix -n` clean. `procoder check`: 0 blocking.
-- **Unverified:** `dash`, the image's `sh`. Neither `dash` nor a Docker daemon is available here; `sh` in these tests is bash.
+- Deaf-child test: its clock now starts when the gen_loop stub dies, not when the die file is written; 10/10 `pytest -n auto tests/test_soft_stop.py` runs passed after that change.
+- One later `procoder check` on the timing change reported 1 blocking Python test failure without naming the test. A serial `pytest -q tools tests`, a second `procoder check` on the same files (0 blocking) and 15 serial runs of the supervisor tests all passed. Load average was 7 to 10. Which test failed is unknown.
+- **Unverified:** the image's `sh` (`Dockerfile.builder:12` builds on `mccloud/subgen:2026.06.2`, so probably `dash`). Neither `dash` nor a Docker daemon is available here; `sh` in these tests is bash.
 
 Escalations:
 
