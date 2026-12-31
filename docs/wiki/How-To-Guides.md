@@ -859,7 +859,7 @@ Sent: the episode key (show, season, episode), its length, and its spoken lines 
 2. To use it again, choose **Restore** there. If an update has since removed the entry from your glossary, Restore adds it back.
 3. Flagging works on every install and nothing is sent. Reporting a flag needs a submission intake, and no public one is running yet. With `CONTRIBUTE_URL` set, an admin also gets **Send flag**, which shows everything that would be sent and needs the statement ticked.
 
-Sent: the glossary's file name, the list it is in, the entry, and for a hard fix the spelling it writes. Nothing about you. One flag changes nothing in the shared glossary: it is removed after a second report from another network, or when the show's wiki disagrees. An entry that is only in your own glossary is answered `not_found`.
+Sent: the glossary's file name, the list it is in, the entry, and for a hard fix the spelling it writes. Nothing about you. One flag changes nothing in the shared glossary: it is removed after a second report from another network. An entry that is only in your own glossary is answered `not_found`.
 
 The flag is kept in `GLOSSARY_DIR/.flagged/<Show>.json`, so copying a newer shared glossary over your file does not undo it. Keep that folder when you move your glossaries. If the record cannot be read, the show's glossary is not used at all until it is repaired or deleted; the log says `glossary load failed`. Restoring does not take back a flag you already sent.
 

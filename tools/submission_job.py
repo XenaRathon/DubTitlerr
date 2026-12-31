@@ -79,7 +79,6 @@ class Config:
     publish: bool = False
     pause_file: Path | None = None
     sleep: Callable = time.sleep
-    wiki: Callable = lambda target: False  # whether the show's wiki disagrees with a flagged entry
 
 
 def log(message: str) -> None:
@@ -171,7 +170,7 @@ def lock(path: Path):
 
 class State:
     """What a later run needs after this one dies: results not yet delivered, branch names, alerts already sent, the new
-    shows counted per network and the glossary flags waiting for a second signal. Read and written only under the lock."""
+    shows counted per network and the glossary flags waiting for a second report. Read and written only under the lock."""
 
     def __init__(self, directory: Path):
         self.path = Path(directory) / "state.json"
@@ -298,9 +297,9 @@ def _another_network(cfg: Config, waiting: list, network: str) -> bool:
 
 
 def _decide_flag(cfg: Config, state: State, item: dict, payload: dict) -> dict:
-    """The result of one flag (#232). The first report only waits. A report from a second network, or the show's wiki
-    disagreeing, removes the entry. What happens to the entry answers the earlier reports too; they go into the outbox
-    here and are saved with this item's result."""
+    """The result of one flag (#232). The first report only waits. A report from a second network removes the entry.
+    What happens to the entry answers the earlier reports too; they go into the outbox here and are saved with this
+    item's result."""
     item_id, name, repo = item["id"], f"contrib/{item['id']}", cfg.glossaries
     target = flags.parse_flag(payload)
     waiting = [row for row in state.flags.get(target.key, []) if row["id"] != item_id]
@@ -310,15 +309,11 @@ def _decide_flag(cfg: Config, state: State, item: dict, payload: dict) -> dict:
         if url is None:
             with _worktree(repo) as tree:
                 flags.check_flag(tree, target)
-            if _another_network(cfg, waiting, item["ip_hash"]):
-                reason = "second_install"
-            elif cfg.wiki(target):
-                reason = "wiki"
-            else:
+            if not _another_network(cfg, waiting, item["ip_hash"]):
                 state.flags[target.key] = [*waiting, {"id": item_id, "ip_hash": item["ip_hash"]}]
                 return {"state": "waiting_second_install"}
             reports = [row["id"] for row in waiting] + [item_id]
-            url = _publish(cfg, repo, state, name, lambda tree: flags.apply_removal(tree, target, reason, reports))
+            url = _publish(cfg, repo, state, name, lambda tree: flags.apply_removal(tree, target, "second_install", reports))
     except content.Refused as exc:
         answer = {"state": "refused", "reasons": list(exc.reasons)}
     else:
@@ -580,7 +575,7 @@ def _dry_run(cfg: Config) -> None:
         _log_notes(f"DRY RUN: {item['id']}", exc.notes)
         log(f"DRY RUN: {item['id']} would be refused ({', '.join(r.split(':')[0] for r in exc.reasons)})")
         return
-    outcome = "wait for a second signal or be applied" if kind == "flag" else "be published"
+    outcome = "wait for a second report or be applied" if kind == "flag" else "be published"
     log(f"DRY RUN: {item['id']} would {outcome} ({repo.slug})")
 
 
@@ -654,7 +649,6 @@ def main(argv=None) -> int:
         state_dir=args.state_dir,
         publish=args.publish,
         pause_file=args.pause_file,
-        wiki=flags.wiki_check(Path(__file__).resolve().parents[1] / "glossaries", log),
     )
     if args.command == "restore":
         given = {"show_file": args.show_file, "field": args.field, "entry": args.entry}

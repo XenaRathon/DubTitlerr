@@ -1,5 +1,5 @@
 """The publisher respects what the submission job published and removed: a contributed file is replaced only by one with
-more human-checked or corrected lines, a blocklisted episode is not published, and the two share one lock."""
+more human-checked, corrected or removed lines, a blocklisted episode is not published, and the two share one lock."""
 
 import json
 import os
@@ -123,7 +123,7 @@ def test_a_contributed_file_with_as_many_or_more_corrected_lines_is_not_replaced
     assert _run_export(tmp_path) == 0
 
     assert _tree(tmp_path) == before
-    assert f"the contributed file has 2 checked or corrected line(s) and this export {mine}" in capsys.readouterr().err
+    assert f"the contributed file has 2 checked, corrected or removed line(s) and this export {mine}" in capsys.readouterr().err
 
 
 def test_lines_i_approved_that_the_contributed_file_also_holds_count_for_both(tmp_path, capsys):
@@ -136,7 +136,7 @@ def test_lines_i_approved_that_the_contributed_file_also_holds_count_for_both(tm
     assert _run_export(tmp_path) == 0
 
     assert _tree(tmp_path) == before
-    assert "the contributed file has 5 checked or corrected line(s) and this export 3" in capsys.readouterr().err
+    assert "the contributed file has 5 checked, corrected or removed line(s) and this export 3" in capsys.readouterr().err
 
 
 def test_a_contributed_file_with_fewer_corrected_lines_is_replaced(tmp_path):
@@ -159,6 +159,41 @@ def test_a_new_contributed_episode_is_kept_on_a_tie_of_none(tmp_path):
     assert _run_export(tmp_path) == 0
 
     assert _tree(tmp_path) == before
+
+
+def _contributed_with_a_removed_line(tmp_path):
+    _contribute(tmp_path, TEXTS)
+    lines = [{"start_ms": int(s * 1000), "end_ms": int(e * 1000), "text": t} for s, e, t in _events(TEXTS)]
+    del lines[2]
+    base = json.loads(_paths(tmp_path)[2].read_text(encoding="utf-8"))[0]["sha256"]
+    payload = {"episode_key": KEY, "rights_confirmed": True, "duration_seconds": 60.0, "base_sha256": base, "lines": lines}
+    sc.apply_lines(_out(tmp_path), payload)
+
+
+def test_an_export_that_still_has_a_removed_line_does_not_replace_the_file(tmp_path, capsys):
+    """One checked line of mine only ties the one removal."""
+    _contributed_with_a_removed_line(tmp_path)
+    _own_delivery(tmp_path, _verdicts(tmp_path, 1))
+    before = _tree(tmp_path)
+
+    assert _run_export(tmp_path) == 0
+
+    assert _tree(tmp_path) == before
+    assert "the contributed file has 1 checked, corrected or removed line(s) and this export 1" in capsys.readouterr().err
+
+
+def test_a_line_i_removed_myself_counts_for_my_export(tmp_path):
+    _contribute(tmp_path, TEXTS)
+    ep = _record_ep(tmp_path / "media", _events(TEXTS))
+    store = decisions.record({}, TEXTS[2], "", "remove", episode=ep, line_start=TIMES[2][0])
+    _save_store(_paths(tmp_path)[3], store)
+    kept = [event for n, event in enumerate(_events(TEXTS)) if n != 2]
+    _write_sidecar(ep, ".ass", _delivered_sidecar(".ass", kept), mtime=time.time() + 5.0)
+
+    assert _run_export(tmp_path) == 0
+
+    assert "origin" not in _entries(tmp_path)[0]
+    assert "pier 2." not in (_out(tmp_path) / "subtitles" / f"{KEY}.srt").read_text(encoding="utf-8")
 
 
 def test_the_published_cues_rule_still_keeps_a_file_the_export_would_shorten(tmp_path, capsys):

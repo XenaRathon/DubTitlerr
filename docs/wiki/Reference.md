@@ -763,7 +763,7 @@ after its last dialogue line, or an unreadable `conf.json`, is also refused. In 
 episode is reported and the published files are kept.
 
 **Contributed files and takedowns.** A file the submission job published
-(`origin: "contributed"`) is replaced only by an export with more human-checked or corrected
+(`origin: "contributed"`) is replaced only by an export with more human-checked, corrected or removed
 lines, and an episode on the subtitle repository's `blocklist.json` is not published again. Each
 skipped episode is reported with its reason.
 

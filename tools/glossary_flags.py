@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A flag on one entry of a shared glossary (#232): its strict form, what applying or undoing it does to a tree of the
-glossary repository, and the show wiki's say. The payload is documented in docs/submission-job.md.
+glossary repository. The payload is documented in docs/submission-job.md.
 
 When a flag is applied is `submission_job`'s decision. A removal is written down in the repository
 (`submission_content.REMOVALS`), so it can be undone and a later share does not add the entry again.
@@ -10,32 +10,18 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import unicodedata
-import urllib.parse
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import glossary_verify
 from common import write_json_atomic
 from tools import submission_content as content
 
 FIELDS = ("names", "phrases", "hard_fixes")
 MAX_ENTRY_CHARS = 200
-_MAX_LISTING_PAGES = 200  # 100,000 titles and redirects
-# The wikis of shows the shared repository holds and this one does not ship. Maintainer-owned: a new show has no wiki
-# signal until it is added here or shipped in `glossaries/`.
-SHARED_ONLY_WIKIS = {
-    "Chainsmoker Cat (2026) {tvdb-473423}.json": "https://chainsmoker-cat.fandom.com/api.php",
-    "Digimon Digital Monsters (1999) {tvdb-72241}.json": "https://digimon.fandom.com/api.php",
-    "MARRIAGETOXIN (2026) {tvdb-468734}.json": "https://marriagetoxin.fandom.com/api.php",
-    "One Piece (1999) {tvdb-81797}.json": "https://onepiece.fandom.com/api.php",
-    "Yu-Gi-Oh! Duel Monsters (2000) {tvdb-76894}.json": "https://yugioh.fandom.com/api.php",
-}
 
 
 @dataclass(frozen=True)
@@ -138,7 +124,7 @@ def _write(root: Path, path: Path, doc: dict, records: list) -> None:
 
 
 def apply_removal(root: Path, target: Target, reason: str, reports: list) -> content.Change:
-    """Remove the flagged entry. `reason` says what the second signal was, `reports` which submissions flagged it."""
+    """Remove the flagged entry. `reason` is why it goes, `reports` which submissions flagged it."""
     root = Path(root)
     path, doc, records, stored = _find(root, target)
     record = {"show_file": target.show_file, "field": target.field, "entry": stored, "reason": reason}
@@ -182,57 +168,3 @@ def apply_restore(root: Path, target: Target) -> content.Change:
         record["restored"] = True
     _write(root, path, doc, records)
     return content.Change()
-
-
-# --- the wiki's say ----------------------------------------------------------------------------
-
-
-def _words(text: str) -> list:
-    """Plain lower-case words, without accents, qualifiers' brackets, possessives or a plural s."""
-    plain = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)).casefold()
-    words = re.findall(r"[^\W_]+", re.sub(r"['’]s\b", "", plain))
-    return [word[:-1] if len(word) > 3 and word.endswith("s") else word for word in words]
-
-
-def _titles(api: str) -> list:
-    """Every page title and redirect of the wiki. A listing that does not come to its end raises."""
-    query = "?action=query&list=allpages&apnamespace=0&aplimit=500&format=json"
-    titles, after = [], None
-    for _page in range(_MAX_LISTING_PAGES):
-        url = api + query + (f"&apcontinue={urllib.parse.quote(after)}" if after else "")
-        found, after = glossary_verify.parse_allpages(glossary_verify._http_json(url))
-        titles += found
-        if not after:
-            return titles
-    raise ValueError("the wiki's page list does not end")
-
-
-def wiki_check(shipped: Path, log: Callable = print) -> Callable:
-    """A function that says whether the show's wiki disagrees with a flagged name or phrase: it lists no page or redirect
-    holding those words. The wiki's address comes only from `SHARED_ONLY_WIKIS` and the glossaries shipped in `shipped`,
-    never from the shared repository, where a sender could have set it. Anything short of a complete, non-empty listing is
-    no disagreement."""
-    listings = {}
-
-    def disagrees(target: Target) -> bool:
-        if target.field not in ("names", "phrases"):
-            return False
-        try:
-            address = SHARED_ONLY_WIKIS.get(target.show_file)
-            if address is None:
-                address = json.loads((Path(shipped) / target.show_file).read_text(encoding="utf-8"))["wiki"]
-            api = glossary_verify.normalize_api(address)
-            if api is None:
-                raise ValueError("no usable wiki address")
-            if api not in listings:
-                listings[api] = [f" {' '.join(_words(title))} " for title in _titles(api)]
-        except Exception as exc:  # any failure to ask the wiki is "unknown", never "disagrees"
-            log(f"no wiki signal for {target.show_file}: {type(exc).__name__}")
-            return False
-        words = _words(target.entry)
-        if not words or not listings[api]:
-            log(f"no wiki signal for {target.show_file}: nothing to compare")
-            return False
-        return not any(f" {' '.join(words)} " in title for title in listings[api])
-
-    return disagrees
