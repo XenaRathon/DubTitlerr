@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer)
 Owns: tests/, changelog.d/, .procoder/todo/
 Review: single
-Route: liaison
+Route: none
 
 ## Description
 
@@ -54,3 +54,8 @@ Before and after used the same machine and command: `python -m pytest -p no:cach
 
 - With the system Python 3.14, 6 tests fail on the base commit too (run there, same 6): four in `tests/test_export_subtitles.py` (`publish_backfill` ×3, `ffmpeg_reads_stdin`) and one deeply-nested-JSON test each in `tests/test_community_glossary.py` and `tests/test_review_webhooks.py`. The four in `test_export_subtitles.py` are a child interpreter not finding `pysubs2`; the two nested-JSON failures were not diagnosed. Because of them, `procoder check` blocks when that Python is first on `PATH`.
 - Further speed-up is available in the shell-loop suites (`merge_pass`, `gen_loop`, `sidecar_output`, about 100s together), which was not needed for this target.
+
+## Review
+
+f6cfce8 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261230-test-speed/reviewer-f6cfce8.json
+criteria 2/2 met
