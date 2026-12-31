@@ -77,11 +77,11 @@ A network may add at most three new shows a day.
 
 ### What counts
 
-- **A cue** must hold a letter or a digit to keep, rewrite, correct or restore a line.
+- **A cue** must hold a letter or a digit to keep, rewrite, correct or restore a line, and last at least 200 ms or half as long as that line.
 - **Kept:** a published line is kept by a cue with the same text that lasts at least half as long, or else by cues that each overlap it more than any other line and together last at least half as long as it. A cue stands for one line only.
 - **Corrected:** the text changed, or a start or end moved by more than 250 ms. A cue where nothing was published counts when it lasts at least 200 ms.
-- **Removed:** nothing keeps the line and no worded cue holds half of its time. A line merged or stretched over, or one an earlier contribution corrected, is gone without counting.
-- **Put back:** putting back a line an earlier contribution replaced or removed does not count, even retimed.
+- **Removed:** nothing keeps the line and no such cues hold half of its time. A line merged or stretched over, or one an earlier contribution corrected, is gone without counting.
+- **Put back:** putting back a line an earlier contribution replaced or removed does not count, even retimed. A gone line is forgotten only when a cue stands for it, as for a published line; short or partial cues leave it gone.
 - **Mass removal:** a version is refused (`mass_removal`) when more than 20% of the episode's lines are gone, counting earlier contributions. Lines that hold words and last at least 200 ms are counted, against the number the episode had when first published or first contributed to (`corrections.baseline`). Losing that many lines net is refused too, however they went.
 
 **The publisher compares counts.** An export with more human-checked, corrected or removed lines than the contributed file replaces it, even when it still has a line a contribution removed.

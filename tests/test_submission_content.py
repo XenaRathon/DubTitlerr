@@ -4,6 +4,7 @@ become files in the shared subtitle and glossary repositories, or a refusal. Inv
 import json
 import lzma
 import shutil
+import time
 from pathlib import Path
 
 import pytest
@@ -693,3 +694,70 @@ def test_an_unreadable_baseline_stops(repo, damage):
     export_subtitles.write_manifest(str(repo / "manifest" / f"{SHOW}.json"), [entry])
     with pytest.raises(sc.RepoError):
         publish(repo, without(DENSE, 2))
+
+
+def stretch_round(cards, starts):
+    """Stretch each line of `starts` over its neighbour, and pad the count with a 200 ms cue in a gap."""
+    cards = sorted(cards)
+    for start in starts:
+        n = next(i for i, card in enumerate(cards) if card[0] == start)
+        cards[n : n + 2] = [(cards[n][0], cards[n + 1][1], cards[n][2])]
+    return sorted(cards + [(start - 300, start - 100, "x") for start in starts])
+
+
+def test_stretching_and_padding_in_rounds_cannot_erode_the_file(repo):
+    publish(repo, DENSE, duration_seconds=64.0)
+    first = stretch_round(DENSE, [DENSE[n][0] for n in range(1, 13, 2)])
+    publish(repo, first, duration_seconds=64.0)
+    second = stretch_round(first, [DENSE[n][0] for n in range(13, 25, 2)])
+    assert refused(publish, repo, changed(second, l0="Edited.")) == {"mass_removal"}
+
+
+def test_short_same_text_cues_do_not_bring_removed_lines_back(repo):
+    publish(repo, DENSE)
+    publish(repo, without(DENSE, *range(6)))
+    stubs = [(DENSE[n][0], DENSE[n][0] + 200, DENSE[n][2]) for n in range(6)]
+    cards = changed(without(DENSE, *range(12)), l0="Edited.")
+    assert refused(publish, repo, stubs + cards) == {"mass_removal"}
+
+
+@pytest.mark.parametrize("pieces", [1, 2])
+def test_putting_part_of_a_removed_line_back_earns_nothing(repo, pieces):
+    publish(repo)
+    publish(repo, without(CARDS, 2))
+    start = CARDS[2][0]
+    back = [(start + 950 * n, start + 950 * n + 900, f"Pier two, part {n}.") for n in range(pieces)]
+    assert refused(publish, repo, [*CARDS[:2], *back, *CARDS[3:]]) == {"not_more_corrected"}
+
+
+def test_tiny_cues_cannot_stand_for_a_line(repo):
+    publish(repo)
+    start = CARDS[2][0]
+    tiny = [(start + 20 * n, start + 20 * n + 20, "x") for n in range(75)]
+    publish(repo, [*CARDS[:2], *tiny, *CARDS[3:]])
+    corrections = entries(repo)[0]["corrections"]
+    assert corrections["lines"] == [] and len(corrections["removed"]) == 1
+
+
+def test_a_removed_slot_filled_with_a_full_line_is_no_longer_gone(repo):
+    publish(repo, DENSE)
+    publish(repo, without(DENSE, *range(6)))
+    refill = [(DENSE[n][0], DENSE[n][1], f"Barrel {n}.") for n in range(6)]
+    cards = changed(without(DENSE, *range(12)), **{f"l{n}": f"Sack {n}." for n in range(8)})
+    publish(repo, refill + cards)
+    corrections = entries(repo)[0]["corrections"]
+    assert len(corrections["removed"]) + len(corrections["dropped"]) == 6
+
+
+def test_thousands_of_identical_lines_are_matched_quickly():
+    """A stranger chooses the text: matching must not grow with the square of the lines."""
+    digest = rr.text_sha256("x")
+    old = [
+        {"id": f"o{n}", "start_ms": 100 * n, "end_ms": 100 * n + 50, "text_sha256": digest, "checked": False} for n in range(4500)
+    ]
+    new = [{**line, "id": f"n{n}", "start_ms": line["start_ms"] + 1, "end_ms": line["end_ms"] + 1} for n, line in enumerate(old)]
+    entry = {"corrections": {"lines": [], "replaced": [[line["start_ms"], line["end_ms"], digest] for line in old]}}
+    began = time.process_time()
+    sc._check_mass_removal(entry, old, new, {digest})
+    sc._corrections(entry, old, new, {digest})
+    assert time.process_time() - began < 5
