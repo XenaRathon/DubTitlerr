@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from tools import export_subtitles
 MAX_BODY_BYTES = 1024 * 1024  # the intake's own cap
 MAX_PART_BYTES = 200  # a file name holds 255: this leaves room for the suffixes and the temporary names
 MAX_REASONS, MAX_REASON_CHARS = 50, 300
+MAX_REMOVED_SHARE = 0.2  # of an episode's lines, over all contributions to it
 BLOCKLIST = "blocklist.json"
 ORDINARY_NOTE = "ordinary words not added"
 REMOVALS = "removals.jsonl"  # glossary entries flags took out (#232); not `.json`, which the repository reads as a show
@@ -242,15 +244,35 @@ def _published_lines(key: str, published: dict) -> list:
     return review_record.legacy_record(key, export_subtitles._subtitle_hashes(ass, srt), cards)["lines"]
 
 
-def _corrections(entry: dict, old: list, new: list) -> tuple:
-    """(published score, new score, what the new entry remembers). A line's score counts once when it is checked or
-    corrected. A line is corrected when a contribution changed it; putting back a line an earlier contribution
-    replaced corrects nothing, so two senders cannot gain by undoing each other."""
+def _overlaps(one: tuple, lines: list) -> bool:
+    """Whether any of `lines` shares screen time with the fingerprint `one`."""
+    return any(line["start_ms"] < one[1] and one[0] < line["end_ms"] for line in lines)
+
+
+def _dropped(old: list, new: list) -> list:
+    """The published lines gone with nothing changed or new in their time: removed, not edited or merged."""
+    old_prints, new_prints = {_fingerprint(line) for line in old}, {_fingerprint(line) for line in new}
+    fresh = [line for line in new if _fingerprint(line) not in old_prints]
+    return [line for line in old if _fingerprint(line) not in new_prints and not _overlaps(_fingerprint(line), fresh)]
+
+
+def _remembered(entry: dict) -> tuple:
+    """(corrected line ids, replaced fingerprints, removed fingerprints) a manifest entry holds. `removed` is not in
+    an entry written before removals counted."""
     try:
         was = entry.get("corrections") or {"lines": [], "replaced": []}
-        was_ids, replaced = set(was["lines"]), {tuple(item) for item in was["replaced"]}
-    except (AttributeError, KeyError, TypeError) as exc:
+        removed = {(int(start), int(end), str(digest)) for start, end, digest in was.get("removed", [])}
+        return set(was["lines"]), {tuple(item) for item in was["replaced"]}, removed
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise RepoError(f"a manifest entry's corrections cannot be read: {exc}") from exc
+
+
+def _corrections(entry: dict, old: list, new: list) -> tuple:
+    """(published score, new score, what the new entry remembers). A line's score counts once when it is checked,
+    corrected or removed. A line is corrected when a contribution changed it, and removed when one dropped it;
+    putting back a line an earlier contribution replaced or removed corrects nothing, and neither does removing one
+    an earlier contribution corrected, so two senders cannot gain by undoing each other."""
+    was_ids, replaced, was_removed = _remembered(entry)
     old_prints, new_prints = {_fingerprint(line) for line in old}, {_fingerprint(line) for line in new}
     corrected = {
         line["id"]
@@ -258,9 +280,36 @@ def _corrections(entry: dict, old: list, new: list) -> tuple:
         if line["id"] in was_ids or (_fingerprint(line) not in old_prints and _fingerprint(line) not in replaced)
     }
     replaced |= {_fingerprint(line) for line in old if _fingerprint(line) not in new_prints and line["id"] not in was_ids}
-    before = sum(1 for line in old if line["checked"] or line["id"] in was_ids)
-    after = sum(1 for line in new if line["checked"] or line["id"] in corrected)
-    return before, after, {"lines": sorted(corrected), "replaced": sorted(list(item) for item in replaced)}
+    # A line back in a removed one's time, even retimed, ends that removal.
+    fresh = [line for line in new if _fingerprint(line) not in old_prints]
+    removed = {gone for gone in was_removed if not _overlaps(gone, fresh)}
+    removed |= {_fingerprint(line) for line in _dropped(old, new) if not line["checked"] and line["id"] not in was_ids}
+    before = sum(1 for line in old if line["checked"] or line["id"] in was_ids) + len(was_removed)
+    after = sum(1 for line in new if line["checked"] or line["id"] in corrected) + len(removed)
+    remembers = {"lines": sorted(corrected), "replaced": sorted(list(item) for item in replaced)}
+    return before, after, remembers | {"removed": sorted(list(item) for item in removed)}
+
+
+def publisher_scores(entry: dict, published: list, export: list, removed_here: Callable) -> tuple:
+    """(published score, export score) for the publisher. An export is credited with a removal only where it has no
+    line: an earlier contribution's, or one `removed_here(start_ms, end_ms)` says a person here made. A line its
+    transcription merely lacks counts for nothing."""
+    was_ids, _replaced, was_removed = _remembered(entry)
+    gone = was_removed | {_fingerprint(line) for line in published if removed_here(line["start_ms"], line["end_ms"])}
+    mine = sum(1 for line in export if line["checked"] or line["id"] in was_ids)
+    mine += sum(1 for one in gone if not _overlaps(one, export))
+    return _corrections(entry, published, published)[0], mine
+
+
+def _check_mass_removal(entry: dict, old: list, new: list) -> None:
+    """Refuse a file that lacks much of the episode, counting what earlier contributions removed."""
+    removed = _remembered(entry)[2]
+    gone = {one for one in removed if not _overlaps(one, new)} | {_fingerprint(line) for line in _dropped(old, new)}
+    if len(gone) > MAX_REMOVED_SHARE * (len(new) + len(gone)):
+        raise Refused(
+            f"mass_removal: {len(gone)} of {len(new) + len(gone)} lines would be gone "
+            f"(at most {MAX_REMOVED_SHARE:.0%} may be removed)"
+        )
 
 
 # --- lines ---------------------------------------------------------------------------------
@@ -282,10 +331,11 @@ def apply_lines(root: Path, payload: dict) -> Change:
     if not verdict.accepted:
         raise Refused(*(f"{reason.code}: {reason.message}" for reason in verdict.reasons))
 
-    corrections = {"lines": [], "replaced": []}
+    corrections = {"lines": [], "replaced": [], "removed": []}
     if entry is not None:
-        old = _published_lines(key, published)
-        before, after, corrections = _corrections(entry, old, review_record.load_record(verdict.record)["lines"])
+        old, new_lines = _published_lines(key, published), review_record.load_record(verdict.record)["lines"]
+        _check_mass_removal(entry, old, new_lines)
+        before, after, corrections = _corrections(entry, old, new_lines)
         if after <= before:
             raise Refused(
                 f"not_more_corrected: the published file has {before} checked or corrected line(s) and this one {after}"

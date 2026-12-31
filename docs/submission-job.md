@@ -68,7 +68,7 @@ python3 tools/submission_job.py remove <the same options> --key "<show>/<season>
 
 A body is `{"schema": 1, "kind", "app_version", "rights_text_version", "payload"}`.
 
-- `lines`: the payload of `contribution_checks.check_contribution`. When the episode is already published, the new version must have more checked or corrected lines, or the published one stays. A line counts as corrected when a contribution changed its text or timing; putting back a line an earlier contribution replaced does not count, and neither does deleting a line. The manifest entry gets `origin: "contributed"` and `corrections`.
+- `lines`: the payload of `contribution_checks.check_contribution`. When the episode is already published, the new version must have more checked, corrected or removed lines, or the published one stays. A line counts as corrected when a contribution changed its text or timing, and as removed when a contribution dropped it and put nothing changed or new in its time. Putting back a line an earlier contribution replaced or removed does not count, even retimed, and neither does removing a line an earlier contribution corrected. A version that lacks more than 20% of the episode's lines, counting earlier removals, is refused (`mass_removal`). The manifest entry gets `origin: "contributed"` and `corrections`.
 - `glossary`: `{"rights_confirmed": true, "show_file": "<Show> (Year) {tvdb-N}.json", "glossary": <share copy>}`. It only adds. An ordinary word among the new names is left out by the rule `tools/clean_glossaries.py` uses, and the job's log and dry run list each one. For a real name such as `Smoker`, add it to both `names` and `verified` in the published glossary. `verified` alone adds nothing: it only lets a later submission of that name through. A sender cannot set it, and `_curated` does not cover new names. The repository's `check_glossaries.py` and `build_index.py` run, without the job's secrets.
 - `flag`: one entry of a shared glossary is wrong. See [Flags](#flags).
 - `review` is refused (`unsupported_kind`) until it has its own checks.
@@ -93,10 +93,7 @@ A flag says that one entry of a shared glossary is wrong. It travels like every 
 
 No other field is accepted: no free text and nothing about the sender. `show_file` must be exact; capitals and Unicode form of `entry` and `value` do not matter when two flags are compared. A flag asks for removal only; to change an entry, flag it and share the right one.
 
-**One flag changes nothing.** The job answers `waiting_second_install`, keeps the text at the intake and remembers the report in its state. The entry is removed when either:
-
-- a second flag of the same entry arrives from another network, or
-- the show's wiki disagrees: it has no page or redirect with those words. This is asked for `names` and `phrases` only, and only of a wiki the maintainer chose: the list `SHARED_ONLY_WIKIS` in `tools/glossary_flags.py`, else this repository's own `glossaries/<show_file>`. The address in the shared repository is never read. A show in neither place, a failed or partial page list, or an empty one is no disagreement, and the flag waits. "Not listed" can also mean the dub spells a name differently from the wiki; `restore` is the remedy. The wiki is asked when the flag arrives, not again later.
+**One flag changes nothing.** The job answers `waiting_second_install`, keeps the text at the intake and remembers the report in its state. The entry is removed when a second flag of the same entry arrives from another network. The show's wiki has no say.
 
 Then every waiting report of the entry is answered `published` with the pull request. A flag of an entry that cannot be removed is refused at once: `not_found`, `already_removed`, `protected`, `restored` or `bad_flag`.
 
@@ -108,7 +105,7 @@ To withdraw a waiting report, delete its text at the intake (`DELETE /v1/queue/{
 
 ### Removals and undo
 
-Each removal is one line of `removals.jsonl` in the glossary repository: the show, field, entry (and value), the second signal (`second_install` or `wiki`) and the ids of the reports. No address or hash is written there. A later `glossary` submission does not add a removed entry back.
+Each removal is one line of `removals.jsonl` in the glossary repository: the show, field, entry (and value), why it was removed (`second_install`; an older record may say `wiki`) and the ids of the reports. No address or hash is written there. A later `glossary` submission does not add a removed entry back.
 
 ```sh
 python3 tools/submission_job.py restore <the same options> \

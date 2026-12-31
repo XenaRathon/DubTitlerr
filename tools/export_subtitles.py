@@ -15,7 +15,7 @@ status comes from that record: `"partially_reviewed"` when a published line read
 verdict says it should, `"unreviewed"` otherwise, `"reviewed"` only for a declared record. A
 status is never lowered and an export that would lose human review keeps the published files.
 A file the submission job published (`origin: "contributed"`) gives way only to an export with
-more human-checked or corrected lines, and an episode on the repository's `blocklist.json` is
+more human-checked, corrected or removed lines, and an episode on the repository's `blocklist.json` is
 never published.
 Nothing here marks an episode `"reviewed"`, because unflagged lines may still need fixes.
 The repository README says so up front. Decision 11 is untouched; export_reviewed.py's
@@ -826,18 +826,21 @@ def _read_published(path: str, sha256: str) -> bytes:
     return data
 
 
-def _keep_contributed(prior: dict, prior_record: dict | None, record: dict | None) -> None:
-    """A contributed file gives way only to a track with more human-checked or corrected lines, counted by the submission
-    job's own rule over each record. A tie, or lines that cannot be counted, keeps the published file.
+def _keep_contributed(prior: dict, prior_record: dict | None, record: dict | None, removed: list) -> None:
+    """A contributed file gives way only to a track with more human-checked, corrected or removed lines, counted by the
+    submission job's own rule over each record. A tie, or lines that cannot be counted, keeps the published file.
+    `removed` are the spans of the lines a person here removed.
 
-    Only the job's "published" score is used, on both sides: its score for a new contribution counts every changed line as
-    corrected, and a re-transcription changes lines that nobody has looked at."""
+    The job's score for a new contribution is not used: it counts every changed line as corrected, and a
+    re-transcription changes lines that nobody has looked at."""
     from tools import submission_content  # late: it imports this module
 
     if prior_record is None or record is None or not isinstance(prior.get("corrections"), dict):
         raise _KeepPublished("it is contributed and its checked or corrected lines cannot be counted")
     try:
-        theirs, mine = (submission_content._corrections(prior, r["lines"], r["lines"])[0] for r in (prior_record, record))
+        theirs, mine = submission_content.publisher_scores(
+            prior, prior_record["lines"], record["lines"], lambda start, end: _was_removed(start, end, removed)
+        )
     except submission_content.RepoError as exc:
         raise _KeepPublished(f"it is contributed and {exc}") from exc
     if mine <= theirs:
@@ -1250,7 +1253,7 @@ def export_episode(
             # ever raise this export's score.
             settled = _check_published_lines(stem, out_root, key, prior, store)
             theirs = review_record.load_record(settled[0]) if settled else prior_record
-            _keep_contributed(prior, theirs, record)
+            _keep_contributed(prior, theirs, record, _removed_spans(stem, store))
         if prior and prior.get("sha256") != digest:
             if prior_status == "reviewed":
                 raise _KeepPublished("it is reviewed and the new export differs")

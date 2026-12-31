@@ -1,4 +1,4 @@
-"""Flags on shared glossary entries (#232): what one does to a tree, the wiki signal and the job's run loop."""
+"""Flags on shared glossary entries (#232): what one does to a tree and the job's run loop."""
 
 import json
 
@@ -157,67 +157,6 @@ def test_a_damaged_removal_record_stops(glossaries):
         sc.apply_glossary(glossaries, glossary_payload(["Ostrel"]))
 
 
-# --- the wiki signal ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def wiki(tmp_path, monkeypatch):
-    """A shipped glossary naming a wiki, and the wiki's listing in two pages."""
-    (tmp_path / SHOW_FILE).write_text(json.dumps({"wiki": "https://mapleharbor.fandom.com/api.php"}))
-    replies = [
-        {"query": {"allpages": [{"title": "Vell Ostrander"}]}, "continue": {"apcontinue": "B"}},
-        {"query": {"allpages": [{"title": "Tin Lanterns (item)"}, {"title": "Sérah"}]}},
-    ]
-
-    def fetch(url):
-        reply = replies[1 if "apcontinue=B" in url else 0]
-        if isinstance(reply, Exception):
-            raise reply
-        return reply
-
-    monkeypatch.setattr(glossary_verify, "_http_json", fetch)
-    return tmp_path, replies
-
-
-@pytest.mark.parametrize(
-    "entry, field, expected",
-    [
-        ("Quorra", "names", True),
-        ("Vell", "names", False),  # a given name of a page counts
-        ("Serah", "names", False),
-        ("Tin Lantern", "phrases", False),
-        ("Vel", "names", True),
-    ],
-)
-def test_the_wiki_disagrees_only_with_what_it_does_not_list(wiki, entry, field, expected):
-    shipped, _replies = wiki
-    assert flags.wiki_check(shipped)(flags.parse_flag(flag(entry, field))) is expected
-
-
-@pytest.mark.parametrize(
-    "broken",
-    [OSError("down"), {"error": {"code": "x"}}, {"query": {"allpages": []}, "continue": {"apcontinue": "B"}}],
-    ids=["unreachable", "error", "never-ends"],
-)
-def test_a_listing_that_fails_or_does_not_end_says_nothing(wiki, broken):
-    shipped, replies = wiki
-    replies[1] = broken
-    assert flags.wiki_check(shipped)(flags.parse_flag(flag())) is False
-
-
-def test_an_empty_listing_and_an_unshipped_show_say_nothing(wiki):
-    shipped, replies = wiki
-    replies[0] = {"query": {"allpages": []}}
-    assert flags.wiki_check(shipped)(flags.parse_flag(flag())) is False
-    assert flags.wiki_check(shipped / "none")(flags.parse_flag(flag())) is False
-
-
-def test_the_wiki_says_nothing_about_a_hard_fix(wiki):
-    shipped, _replies = wiki
-    target = flags.parse_flag(flag("Kwora", "hard_fixes", value="Quorra"))
-    assert flags.wiki_check(shipped)(target) is False
-
-
 # --- the run loop ------------------------------------------------------------------------------
 
 
@@ -293,19 +232,6 @@ def test_a_report_under_a_misspelt_file_name_does_not_cancel_a_waiting_one(world
     assert outcome(world, 1)[0] == "published" and outcome(world, 3)[0] == "published"
 
 
-@pytest.mark.parametrize("show_file", sorted(flags.SHARED_ONLY_WIKIS))
-def test_a_show_only_the_shared_repository_has_is_asked_at_the_maintainers_address(tmp_path, monkeypatch, show_file):
-    asked = []
-
-    def fetch(url):
-        asked.append(url)
-        return {"query": {"allpages": [{"title": "Vell"}]}}
-
-    monkeypatch.setattr(glossary_verify, "_http_json", fetch)
-    assert flags.wiki_check(tmp_path)(flags.parse_flag(flag(filename=show_file))) is True
-    assert asked[0].startswith(flags.SHARED_ONLY_WIKIS[show_file] + "?")
-
-
 def test_reports_on_different_entries_do_not_add_up(world):
     publish_glossary(world)
     send(world, 1)
@@ -324,12 +250,31 @@ def test_a_report_the_maintainer_deleted_does_not_count(world):
     assert world.forge.pulls == [] and outcome(world, 2)[0] == "waiting_second_install"
 
 
-def test_a_wiki_that_disagrees_applies_one_report(world):
+def test_a_wiki_that_does_not_list_the_term_is_no_second_report(world, monkeypatch):
+    """Through `main`, where the job is wired up: whatever a wiki says, one report only waits."""
     publish_glossary(world)
     send(world, 1)
-    assert world.run(wiki=lambda target: target.entry == "Quorra") == 0
-    assert "Quorra" not in shared(world)["names"] and outcome(world, 1)[0] == "published"
-    assert '"wiki"' in world.published(sc.REMOVALS, world.gloss_origin)
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        return {"query": {"allpages": [{"title": "Vell"}]}}
+
+    monkeypatch.setattr(glossary_verify, "_http_json", fetch)
+    wiki = {SHOW_FILE: "https://mapleharbor.fandom.com/api.php"}
+    monkeypatch.setattr(flags, "SHARED_ONLY_WIKIS", wiki, raising=False)
+    monkeypatch.setattr(remote, "GitHub", lambda token: world.forge)
+    monkeypatch.setattr(remote, "Discord", lambda token, user: world.alert)
+    for name in (job.JOB_KEY_ENV, job.GITHUB_TOKEN_ENV, job.DISCORD_TOKEN_ENV, job.DISCORD_USER_ENV):
+        monkeypatch.setenv(name, test_submission_job.JOB_KEY)
+    cfg = world.config()
+    argv = ["--intake-url", world.intake.base, "--subs-repo", str(cfg.subs.path), "--glossary-repo", str(cfg.glossaries.path)]
+    argv += ["--subs-slug", cfg.subs.slug, "--glossary-slug", cfg.glossaries.slug, "--state-dir", str(cfg.state_dir)]
+
+    assert job.main([*argv, "--publish"]) == 0
+
+    assert world.intake.item(1)["result"] == {"state": "waiting_second_install"} and not asked
+    assert "Quorra" in shared(world)["names"] and world.forge.pulls == []
 
 
 @pytest.mark.parametrize(
@@ -338,7 +283,7 @@ def test_a_wiki_that_disagrees_applies_one_report(world):
 def test_a_flag_that_cannot_apply_is_refused_at_once(world, payload, code):
     publish_glossary(world)
     send(world, 1, payload)
-    assert world.run(wiki=lambda target: True) == 0
+    assert world.run() == 0
     assert set(world.intake.item(1)["result"]) == {"state", "reasons"}  # no `kind`: the intake would turn it away
     assert outcome(world, 1) == ("refused", [code]) and world.forge.pulls == []
 

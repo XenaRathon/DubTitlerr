@@ -1,6 +1,6 @@
 ### Fixed
 
-- **The publisher respects contributions and takedowns.** A file the submission job published is replaced only by an export with more human-checked or corrected lines, and an episode on `blocklist.json` is not published again. Each skipped episode is reported with its reason.
+- **The publisher respects contributions and takedowns.** A file the submission job published is replaced only by an export with more human-checked, corrected or removed lines, and an episode on `blocklist.json` is not published again. Each skipped episode is reported with its reason.
 
 ### Contract changes
 

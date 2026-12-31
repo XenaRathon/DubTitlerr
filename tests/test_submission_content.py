@@ -487,3 +487,78 @@ def test_a_glossary_the_repository_rejects_still_says_which_words_were_dropped(g
     with pytest.raises(sc.Refused) as exc:
         sc.apply_glossary(glossaries, glossary_payload(["REPOREJECT", "lantern"]))
     assert "lantern" in " ".join(exc.value.notes)
+
+
+# --- removals count as corrections ----------------------------------------------------------
+
+
+def without(cards, *indexes):
+    return [card for n, card in enumerate(cards) if n not in indexes]
+
+
+# Dense enough that dropping half of it still passes the absolute floors (coverage, lines per minute).
+DENSE = [(1000 + 2000 * n, 2500 + 2000 * n, f"Crate {n} goes to the boat.") for n in range(30)]
+
+
+def test_a_contribution_that_only_removes_a_line_is_accepted(repo):
+    publish(repo)
+    publish(repo, without(CARDS, 2))
+    assert "pier 2." not in (repo / "subtitles" / f"{KEY}.srt").read_text()
+    assert len(entries(repo)[0]["corrections"]["removed"]) == 1
+
+
+@pytest.mark.parametrize("shift", [0, 10], ids=["exact", "retimed"])
+def test_putting_a_removed_line_back_is_refused(repo, shift):
+    publish(repo)
+    publish(repo, without(CARDS, 2))
+    start, end, text = CARDS[2]
+    back = [*CARDS[:2], (start + shift, end, text), *CARDS[3:]]
+    assert refused(publish, repo, back) == {"not_more_corrected"}
+
+
+def test_an_edit_is_not_also_counted_as_a_removal(repo):
+    publish(repo)
+    publish(repo, changed(CARDS, l1="Corrected."))
+    assert entries(repo)[0]["corrections"]["removed"] == []
+
+
+def test_deleting_a_line_another_contribution_corrected_does_not_count(repo):
+    publish(repo)
+    publish(repo, changed(CARDS, l1="Corrected."))
+    assert refused(publish, repo, without(changed(CARDS, l1="Corrected."), 1)) == {"not_more_corrected"}
+
+
+def test_an_entry_from_before_removals_still_loads(repo):
+    publish(repo)
+    publish(repo, changed(CARDS, l1="Corrected."))
+    entry = entries(repo)[0]
+    del entry["corrections"]["removed"]
+    export_subtitles.write_manifest(str(repo / "manifest" / f"{SHOW}.json"), [entry])
+    publish(repo, without(changed(CARDS, l1="Corrected."), 3))
+    assert len(entries(repo)[0]["corrections"]["removed"]) == 1
+
+
+@pytest.mark.parametrize("damage", [5, [["x"]], [[1, 2, 3, 4]]])
+def test_unreadable_removals_stop(repo, damage):
+    publish(repo)
+    entry = entries(repo)[0]
+    entry["corrections"]["removed"] = damage
+    export_subtitles.write_manifest(str(repo / "manifest" / f"{SHOW}.json"), [entry])
+    with pytest.raises(sc.RepoError):
+        publish(repo, without(CARDS, 2))
+
+
+def test_a_mass_deletion_is_refused(repo):
+    publish(repo, DENSE)
+    before = tree(repo)
+    half = without(DENSE, *range(1, 29, 2))
+    assert refused(publish, repo, half) == {"mass_removal"}
+    assert refused(publish, repo, changed(half, l0="Edited.")) == {"mass_removal"}
+    assert tree(repo) == before
+
+
+def test_repeated_small_deletions_cannot_add_up_to_a_mass_deletion(repo):
+    publish(repo, DENSE)
+    publish(repo, without(DENSE, 1, 3, 5))
+    publish(repo, without(DENSE, 1, 3, 5, 7, 9, 11))  # 6 of 30: the limit
+    assert refused(publish, repo, without(DENSE, 1, 3, 5, 7, 9, 11, 13)) == {"mass_removal"}
