@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: the glossary page and contribute client code, their tests, docs/, changelog.d/, .procoder/todo/
 Review: full
-Route: liaison
+Route: none
 
 ## Description
 
@@ -57,3 +57,15 @@ Done: a shared-glossary entry can be flagged on the Glossary page, stops being u
 6. A curated prompt that mentions a flagged name in a sentence, not in a list, keeps it. Flagging a name that is in the prompt changes the prompt, so `tools/reapply_glossary.py` reports that show's transcripts as transcription-stale. It is the only caller of `stale_tier` found; nothing requeues them by itself (unverified beyond that search).
 7. The job docs show `rights_text_version` as `"1"`; the app sends `1`, as for other kinds. The job's parser takes both; the intake Worker's check is unverified.
 8. The flag does not touch the glossary file, so mining or verification may still read the raw entry; `load` hides it from transcription and repair.
+
+## Review
+
+4159abd reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-flag-from-app/reviewer-4159abd.json
+criteria 4/4 met
+
+4159abd critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-flag-from-app/critic-4159abd.json
+criteria 4/4 met
+1. [N1] `glossary.py:249` — nit: _without() has two minor prompt-cleanup misses: (a) it matches NFC-folded `gone` terms against raw `prompt` without normalizing `prompt` to NFC, so flagging NFC 'Café' against a file with NFD 'Cafe\u0301' removes the entry from `names` but leaves 'Cafe\u0301' in `initial_prompt`; (b) removing the first item of a semicolon-delimited list ('Names: Quorra; Kaede.') leaves a stray semicolon ('Names:; Kaede.').
+2. [N2] `glossary.py:223` — nit: read_flags() checks isinstance(r.get('entry'), str) but does not require isinstance(r.get('value'), str) when r['field'] == 'hard_fixes'. A manually corrupted flag record with value=null is accepted without raising ValueError and leaves the hard_fix active in glossary.load() instead of failing closed.
+3. [N3] `glossary.py:217` — nit: read_flags() opens GLOSSARY_DIR/.flagged/<show>.json without os.O_NOFOLLOW, unlike review_glossary._load() and contribute._keep(). Low risk since GLOSSARY_DIR is operator-owned.
+4. [I1] `contribute.py:446` — info: Additional verified properties and escalations: (a) case-changed hard_fix sync stays hidden while a corrected replacement becomes active; (b) flagging a name that is also in `phrases` leaves `phrases` and its prompt mention intact (matches per-field flagging); (c) Contribute.svelte suppresses the GitHub-read notice for kind='flag'; (d) worker-share/src/index.js only checks outer braces and NUL, so integer rights_text_version=1 works; (e) coder's stated escalations (files outside literal Owns, Flag shown on local-only rows since origin is unrecorded, hard_fix targeting a flagged name, unreadable flag record hiding the show glossary, stale_tier prompt change, rights_text_version doc note, raw-file readers) are accurate and noted for lead/user.
