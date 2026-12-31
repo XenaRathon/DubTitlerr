@@ -77,6 +77,7 @@ A network may add at most three new shows a day.
 ## Before going live
 
 - A takedown does not delete queued submissions for the same episode ([issue #487](https://github.com/XenaRathon/DubTitlerr/issues/487)), so one of them can publish it again. Keep `--publish` off until that is fixed.
+- A publisher that runs too needs an image with the checks for contributed files and `blocklist.json`, and the job's state directory: see [The publisher on the same host](#the-publisher-on-the-same-host). An older image can replace a contributed file or publish a removed episode again, without an error.
 
 ## The publisher on the same host
 
