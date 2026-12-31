@@ -755,3 +755,191 @@ def test_a_malformed_string_deleted_names_is_ignored_by_admit():
     """C3: a malformed tombstone value must not exclude names by single character."""
     added, queue = mine_glossary.admit({"X": 4}, {}, {"X"}, 1, set(), set(), deleted="Xold")
     assert added == ["X"] and queue == {}
+
+
+# --- #351: a run request reuses what the last mine read ---
+
+
+def _reuse_show(tmp_path, monkeypatch, texts, name="Some Show"):
+    """A show whose videos yield ``texts[filename]``; returns (show dir, glossary path, filenames read)."""
+    show = tmp_path / name
+    show.mkdir()
+    for fn in texts:
+        (show / fn).write_text(fn)
+    gloss = tmp_path / "gloss"
+    gloss.mkdir(exist_ok=True)
+    monkeypatch.setattr(mine_glossary, "GLOSS_DIR", str(gloss))
+    monkeypatch.setattr(mine_glossary, "MIN_COUNT", 3)
+    read = []
+    monkeypatch.setattr(mine_glossary, "eng_sub_text", lambda p: read.append(p.rsplit("/", 1)[1]) or texts[p.rsplit("/", 1)[1]])
+    return show, gloss / (name + ".json"), read
+
+
+def _mine_run(monkeypatch, show, reuse):
+    monkeypatch.setattr(sys, "argv", ["mine_glossary.py", str(show), *(["--reuse"] if reuse else [])])
+    mine_glossary.main()
+
+
+_SPREAD = {"E01.mkv": "I saw Luffy go.", "E02.mkv": "We met Luffy there.", "E03.mkv": "Then Luffy left."}
+
+
+def test_reuse_reads_only_the_new_episode_and_counts_the_others_too(tmp_path, monkeypatch):
+    """The name recurs once per episode: it reaches the floor only if the unread episodes are still counted."""
+    texts = dict(_SPREAD)
+    third = texts.pop("E03.mkv")
+    show, gpath, read = _reuse_show(tmp_path, monkeypatch, texts)
+    _mine_run(monkeypatch, show, reuse=False)
+    assert not gpath.exists()
+    read.clear()
+    texts["E03.mkv"] = third
+    (show / "E03.mkv").write_text("E03.mkv")
+    _mine_run(monkeypatch, show, reuse=True)
+    assert read == ["E03.mkv"]
+    assert json.loads(gpath.read_text())["names"] == ["Luffy"]
+
+
+def test_reuse_writes_the_same_glossary_as_reading_everything(tmp_path, monkeypatch):
+    texts = {
+        "E01.mkv": "I saw Zoro go. I met Brownbeard's crew. We like Door. a door, a door, a door, a door, a door, a door.",
+        "E02.mkv": "We met Zoro and Brownbeard. Then Zoro saw Brownbeard's men. Open the Door now.",
+        "E03.mkv": "Then Zoro left Brownbeard's ship. Shut the Door now.",
+    }
+    show, gpath, read = _reuse_show(tmp_path, monkeypatch, texts)
+    _mine_run(monkeypatch, show, reuse=False)
+    full = gpath.read_text()
+    gpath.unlink()
+    read.clear()
+    _mine_run(monkeypatch, show, reuse=True)
+    assert read == []
+    assert gpath.read_text() == full
+    cfg = json.loads(full)
+    assert cfg["names"] == ["Zoro"], "Door is dropped by the lowercase lane"
+    assert list(cfg["flagged"]) == ["Brownbeard"], "the possessive lane"
+
+
+def test_reuse_does_not_reprobe_an_episode_with_no_fansub_track(tmp_path, monkeypatch):
+    show, _, read = _reuse_show(tmp_path, monkeypatch, {"E01.mkv": ""})
+    _mine_run(monkeypatch, show, reuse=False)
+    read.clear()
+    _mine_run(monkeypatch, show, reuse=True)
+    assert read == []
+
+
+def test_without_reuse_every_video_is_read_again(tmp_path, monkeypatch):
+    show, _, read = _reuse_show(tmp_path, monkeypatch, _SPREAD)
+    _mine_run(monkeypatch, show, reuse=False)
+    read.clear()
+    _mine_run(monkeypatch, show, reuse=False)
+    assert sorted(read) == sorted(_SPREAD)
+
+
+def test_reuse_reads_a_replaced_video_again(tmp_path, monkeypatch):
+    show, _, read = _reuse_show(tmp_path, monkeypatch, _SPREAD)
+    _mine_run(monkeypatch, show, reuse=False)
+    read.clear()
+    (show / "E02.mkv").write_text("a different release")
+    _mine_run(monkeypatch, show, reuse=True)
+    assert read == ["E02.mkv"]
+
+
+def test_reuse_stops_counting_an_episode_subtitled_since(tmp_path, monkeypatch):
+    show, gpath, _ = _reuse_show(tmp_path, monkeypatch, _SPREAD)
+    monkeypatch.setattr(mine_glossary, "MIN_COUNT", 4)
+    _mine_run(monkeypatch, show, reuse=False)
+    monkeypatch.setattr(mine_glossary, "MIN_COUNT", 3)
+    (show / "E01.eng.dubtitles.srt").write_text("x")
+    _mine_run(monkeypatch, show, reuse=True)
+    assert not gpath.exists()
+
+
+def test_reuse_reads_again_past_a_damaged_cache(tmp_path, monkeypatch, capsys):
+    show, gpath, read = _reuse_show(tmp_path, monkeypatch, _SPREAD)
+    _mine_run(monkeypatch, show, reuse=False)
+    cache = gpath.parent / ".mined" / "Some Show.jsonl"
+    lines = cache.read_text().split("\n")
+    cache.write_text("\n".join(lines[:-2] + ["[1]", lines[-2][:20]]))
+    read.clear()
+    capsys.readouterr()
+    _mine_run(monkeypatch, show, reuse=True)
+    assert len(read) == 1
+    assert "mine cache" in capsys.readouterr().out
+    assert json.loads(gpath.read_text())["names"] == ["Luffy"]
+
+
+def test_an_unwritable_cache_does_not_stop_mining(tmp_path, monkeypatch, capsys):
+    show, gpath, _ = _reuse_show(tmp_path, monkeypatch, _SPREAD)
+    (gpath.parent / ".mined").write_text("not a directory")
+    _mine_run(monkeypatch, show, reuse=True)
+    assert json.loads(gpath.read_text())["names"] == ["Luffy"]
+    assert capsys.readouterr().out.count("cannot save the mine cache") == 1
+
+
+def test_a_stopped_mine_keeps_what_it_read(tmp_path, monkeypatch):
+    show, gpath, read = _reuse_show(tmp_path, monkeypatch, _SPREAD)
+    monkeypatch.setattr(mine_glossary, "stop_requested", lambda: len(read) >= 2)
+    _mine_run(monkeypatch, show, reuse=False)
+    assert not gpath.exists()
+    done = list(read)
+    read.clear()
+    monkeypatch.setattr(mine_glossary, "stop_requested", lambda: False)
+    _mine_run(monkeypatch, show, reuse=True)
+    assert sorted(done + read) == sorted(_SPREAD)
+
+
+_FAULTS = ["probe exits non-zero", "probe raises", "extract exits non-zero", "extract raises", "no output"]
+
+
+@pytest.mark.parametrize("fault", _FAULTS)
+def test_a_failed_read_is_tried_again(tmp_path, monkeypatch, fault):
+    """A video that could not be read must not be remembered as one with nothing in it."""
+    show = tmp_path / "Some Show"
+    show.mkdir()
+    (show / "E01.mkv").write_text("x")
+    monkeypatch.setattr(mine_glossary, "GLOSS_DIR", str(tmp_path / "gloss"))
+    probes = []
+
+    def run(cmd, **kw):
+        if cmd[0] == "ffprobe":
+            probes.append(cmd)
+            if fault == "probe raises":
+                raise OSError("I/O error")
+            if fault == "probe exits non-zero":
+                return types.SimpleNamespace(stdout="{}", returncode=1)
+            return types.SimpleNamespace(stdout=json.dumps({"streams": [_stream(2)]}), returncode=0)
+        if fault == "extract raises":
+            raise subprocess.TimeoutExpired(cmd, 1)
+        if fault == "extract exits non-zero":
+            sub = pysubs2.SSAFile()
+            sub.events = [pysubs2.SSAEvent(start=0, end=1000, text="half of it")]
+            sub.save(cmd[-1])
+            return types.SimpleNamespace(stdout="", returncode=1)
+        return types.SimpleNamespace(stdout="", returncode=0)
+
+    monkeypatch.setattr(
+        mine_glossary, "subprocess", types.SimpleNamespace(run=run, DEVNULL=-3, TimeoutExpired=subprocess.TimeoutExpired)
+    )
+    _mine_run(monkeypatch, show, reuse=False)
+    _mine_run(monkeypatch, show, reuse=True)
+    assert len(probes) == 2
+
+
+def test_a_sweep_that_cannot_read_keeps_what_it_knew(tmp_path, monkeypatch):
+    """#351 is about failing storage: one bad sweep must not make the next request read the whole show again."""
+    show, _, read = _reuse_show(tmp_path, monkeypatch, _SPREAD)
+    _mine_run(monkeypatch, show, reuse=False)
+    reading = mine_glossary.eng_sub_text
+
+    def failing(path):
+        mine_glossary._unread.add(path)
+        return ""
+
+    monkeypatch.setattr(mine_glossary, "eng_sub_text", failing)
+    _mine_run(monkeypatch, show, reuse=False)
+    walk = mine_glossary.os.walk
+    monkeypatch.setattr(mine_glossary.os, "walk", lambda _d: iter(()))
+    _mine_run(monkeypatch, show, reuse=False)
+    monkeypatch.setattr(mine_glossary.os, "walk", walk)
+    monkeypatch.setattr(mine_glossary, "eng_sub_text", reading)
+    read.clear()
+    _mine_run(monkeypatch, show, reuse=True)
+    assert read == []

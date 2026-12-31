@@ -25,6 +25,11 @@ release. `latest` never tracks `main`.
 **Stage order within `gen_loop.sh`:** `watch_queue.py` → `mine_glossary.py` →
 `glossary_acquire.py` → `glossary_verify.py` → `generate.py`
 
+A run request filtered by season or episode runs the miner with `--reuse`: a video it has already
+counted, and that has not changed since, is taken from `GLOSSARY_DIR/.mined/<show>.jsonl` instead of
+being read again. The sweep and whole-show requests read every unsubtitled video. Deleting
+`.mined/` is safe: the next mine reads the videos again.
+
 **Stage order within `merge_pass.sh`:** `repair.py` → `dub_signs_merge.py` → `mux.py` (delivery:
 a sidecar by default, a mux with `OUTPUT_MODE=mux`) → `plex_refresh.py`
 
