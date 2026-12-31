@@ -58,18 +58,18 @@ Rebuild (13): SAO S01E01 and E06-E14; One Pace S17E03, S17E04, S27E04.
 
 Under half inside a song event (10 episodes, 12 cues):
 
-| Episode       | Cue start (s) | Text                                    | Looks sung?                |
-| ------------- | ------------- | --------------------------------------- | -------------------------- |
-| JoJo S01E14   | 149.2         | "I don't know."                         | Unsure, may be speech      |
-| SAO S01E02    | 1332.1        | "wait"                                  | Unsure, may be speech      |
-| SAO S01E03    | 1335.7        | "Let's go."                             | Unsure, may be speech      |
-| One Pace S17E05 | 60.7        | "a place where there is If you're alive," | Probably                 |
-| One Pace S17E06 | 231.8       | "If you want to die, I will protect you from the moment" | Probably  |
-| One Pace S27E01 | 30.3        | "Oh I know what I'm supposed to do!"    | Probably                   |
-| One Pace S27E02 | 31.1        | "I know what I'm supposed to do to Don't let" | Probably             |
-| One Pace S27E03 | 30.0, 143.9 | "Oh, I know what I'm supposed to do..." and "Don't forget to fight together?" | Probably |
-| One Pace S27E05 | 352.1, 409.0 | "We fight together." and "Don't forget, we fight together." | Probably |
-| One Pace S27E06 | 30.2        | "All I know what I'm supposed to do?"   | Probably                   |
+| Episode         | Cue start (s) | Text                                                                          | Looks sung?           |
+| --------------- | ------------- | ----------------------------------------------------------------------------- | --------------------- |
+| JoJo S01E14     | 149.2         | "I don't know."                                                               | Unsure, may be speech |
+| SAO S01E02      | 1332.1        | "wait"                                                                        | Unsure, may be speech |
+| SAO S01E03      | 1335.7        | "Let's go."                                                                   | Unsure, may be speech |
+| One Pace S17E05 | 60.7          | "a place where there is If you're alive,"                                     | Probably              |
+| One Pace S17E06 | 231.8         | "If you want to die, I will protect you from the moment"                      | Probably              |
+| One Pace S27E01 | 30.3          | "Oh I know what I'm supposed to do!"                                          | Probably              |
+| One Pace S27E02 | 31.1          | "I know what I'm supposed to do to Don't let"                                 | Probably              |
+| One Pace S27E03 | 30.0, 143.9   | "Oh, I know what I'm supposed to do..." and "Don't forget to fight together?" | Probably              |
+| One Pace S27E05 | 352.1, 409.0  | "We fight together." and "Don't forget, we fight together."                   | Probably              |
+| One Pace S27E06 | 30.2          | "All I know what I'm supposed to do?"                                         | Probably              |
 
 After the last dialogue line, all of them during a song event (7 episodes, 61 cues): SAO S01E04 (5), E05 (8), E25 (8); One Pace S36E29 (1), E30 (19), E31 (1), E32 (19).
 
@@ -89,6 +89,7 @@ criteria 4/4 met
 
 678ec8d critic @ dubtitlerr-critic: REJECT, verdict file reviews/20261231-sung-lines-override/critic-678ec8d.json
 criteria 3/4 met; not met: 3 (No-dialogue, unreadable-srt, reviewed, hash-mismatch, late-sign (ATTACK 3 refused, rc=0, 2 cues kept) and trailing-truncation refusals apply to listed episodes, but plan_entry's only cut-short/damage check for may_drop=True is any(end > last for _, end in lost) (tools/derive_published_srt.py:138). Reproduced F1 live: a listed episode missing 98/100 middle dialogue lines (ATTACK 1) or 74/100 lines before the final cue (ATTACK 2), with zero song events in the .ass, returned rc=0 and dropped all those spoken lines.)
+
 1. [F1] `tools/derive_published_srt.py:138` — should-fix: The cut-short/damage guard for listed episodes checks only any(end > last for _, end in lost), so a listed episode whose .ass lost dialogue before the final dialogue event (front or middle damage) has those spoken lines silently dropped even when there are zero song events. Verified live against derive.main(..., --drop-uncovered, --apply): (1) ATTACK 1: 100-cue .srt with .ass keeping only cue 0 (0-2s) and cue 99 (396-398s), no songs -> rc=0, applied: rebuilt=1, 98 spoken lines dropped, 2 cues remaining; (2) ATTACK 2: 100-cue .srt with .ass keeping cues 0-24 and cue 99, no songs -> rc=0, 74 spoken lines dropped, 26 cues remaining. Fix: also require dropped cues to overlap a song event (e.g., export_subtitles._song_spans) or refuse when non-song cues / a large share of cues are missing before last.
 2. [F2] `tools/derive_published_srt.py:138` — info: Because may_drop=True does not check song-event overlap, the dry run also drops the three doubtful cues the coder flagged (JoJo S01E14 149.2-155.3s 'I don't know.' over a 2.4s opening credit, SAO S01E02 1332.1-1339.1s 'wait', SAO S01E03 1335.7-1338.5s 'Let's go.'). A song-overlap requirement (see F1) would protect these too.
 3. [F3] `tools/derive_published_srt.py:225` — info: Verified unlisted-episode and sign protections: exact string match refuses case mismatches (ATTACK 5: rc=1, 3 cues kept), late Signs-style events do not advance last (ATTACK 3: refused, 2 cues kept), and 0 of the 302 drop: lines in sung-override-dryrun.txt belong to unlisted episodes.
