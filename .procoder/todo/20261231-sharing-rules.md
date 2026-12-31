@@ -1,6 +1,6 @@
 # fix(share): count deletions, require two flag reports
 
-Status: open
+Status: closed 2026-12-31
 Created: 2026-12-31
 Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,12 +14,40 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-rules, branch fix/sharing-rules. 
 
 ## Acceptance criteria
 
-- [ ] A contribution that only removes a wrong line is accepted over an otherwise equal published file, and the publisher does not overwrite it with the unremoved line.
-- [ ] A mass deletion is still refused.
-- [ ] One flag report never removes an entry; two from different networks do.
-- [ ] `procoder check` has no blocking finding and the suite passes.
+- [x] A contribution that only removes a wrong line is accepted over an otherwise equal published file, and the publisher does not overwrite it with the unremoved line.
+- [x] A mass deletion is still refused.
+- [x] One flag report never removes an entry; two from different networks do.
+- [x] `procoder check` has no blocking finding and the suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=770314d5d0fae09c8e9d1f8c5d0038306b7ebad8f6b11ce486033ade6c107345 -->
+
+Head: 71e8ac8dd920287c994445d6cba439c9f2e2e76b
+Criteria sha256: 7a8ff70f6f25c47c6b22e703d9e5dd072317aa14882cbb66305a315bb145b383
+
+- reviewer: dubtitlerr-reviewer; review_sha 71e8ac8dd920287c994445d6cba439c9f2e2e76b; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-sharing-rules/reviewer-71e8ac8.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha 71e8ac8dd920287c994445d6cba439c9f2e2e76b; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-sharing-rules/critic-71e8ac8.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53007627084/job/164129195649 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53007627084/job/164129196024 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53007627084/job/164129195929 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/164129379653                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53007632053/job/164135035763 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53007631872/job/164129206970 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53007631872/job/164129207295 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53007631872/job/164129207401 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53007631872/job/164129207134 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53007631872/job/164129207421 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53007631872/job/164129207308 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -74,5 +102,13 @@ criteria 4/4 met
 a589603 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-sharing-rules/critic-a589603.json
 criteria 4/4 met
 prior findings: F1 fixed, F2 fixed, F3 fixed, F4 confirmed
+
 1. [N1] `tools/submission_content.py:414` — nit: _remembered() rejects non-int baseline (including bool) but does not check baseline < 0; low risk because only the job writes corrections.baseline.
 2. [F4] `tools/submission_content.py:480` — info: Confirmed escalation (unchanged): publisher_scores() compares counts, so a local export with 2+ checked/corrected lines can still overwrite a contributed file with 1 removed line; now explicitly documented in docs/submission-job.md.
+
+71e8ac8 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-sharing-rules/reviewer-71e8ac8.json
+criteria 4/4 met
+
+71e8ac8 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-sharing-rules/critic-71e8ac8.json
+criteria 4/4 met
+prior findings: F1 fixed, F2 fixed, F3 fixed, F4 confirmed, N1 confirmed
