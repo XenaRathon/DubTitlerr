@@ -1,6 +1,6 @@
 # fix(deploy): the publisher service uses the job's lock
 
-Status: open
+Status: closed 2026-12-31
 Created: 2026-12-30
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer)
@@ -14,11 +14,38 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-unit, branch fix/publisher-unit-l
 
 ## Acceptance criteria
 
-- [ ] The service passes the state directory when the maintainer has set one, and behaves as before when not; a test covers both.
-- [ ] flock is shown to exist in the publisher image, or added.
-- [ ] `procoder check` has no blocking finding and the suite passes.
+- [x] The service passes the state directory when the maintainer has set one, and behaves as before when not; a test covers both.
+- [x] flock is shown to exist in the publisher image, or added.
+- [x] `procoder check` has no blocking finding and the suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=8cea379c7eb22befce1eaea67404af091b7cf56f93f090e0c4b87a78ee100187 -->
+
+Head: 386c99379d2a732b741aba591a95bdba98485666
+Criteria sha256: 2f6b2f22640e3887099d0eb4088ff9ebd2a301d92c81b83b0e16c165053fc440
+
+- reviewer: dubtitlerr-reviewer; review_sha 386c99379d2a732b741aba591a95bdba98485666; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261230-publisher-unit-lock/reviewer-386c993.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52897615086/job/163764448777 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52897615086/job/163764448740 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52897615086/job/163764448557 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163764607559                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52897618318/job/163764454285 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52897618319/job/163764454643 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52897618319/job/163764454556 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52897618319/job/163764454822 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52897618319/job/163764454697 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52897618319/job/163764454615 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52897618319/job/163764454305 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -49,4 +76,7 @@ All three criteria are met. Committed on `fix/publisher-unit-lock`, not pushed. 
 ## Review
 
 00bcb6f reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261230-publisher-unit-lock/reviewer-00bcb6f.json
+criteria 3/3 met
+
+386c993 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261230-publisher-unit-lock/reviewer-386c993.json
 criteria 3/3 met
