@@ -338,13 +338,93 @@ def _alert_takedowns(cfg: Config, state: State) -> bool:
     return True
 
 
+def _is_for(body: bytes, key: str) -> bool | None:
+    """Whether a stored text is a submission for the episode; None when it cannot be ruled out. A wrong envelope is
+    still stored text, so `content.parse` is not used."""
+    if len(body) > content.MAX_BODY_BYTES:
+        return None
+    try:
+        data = json.loads(
+            body.decode("utf-8-sig"), object_pairs_hook=content._no_duplicates, parse_constant=content._no_constants
+        )
+    except (ValueError, RecursionError):
+        return None
+    payload = data.get("payload") if isinstance(data, dict) else None
+    if not isinstance(payload, dict):
+        return None
+    if isinstance(payload.get("episode_key"), str):
+        return content._fold(payload["episode_key"]) == content._fold(key)
+    if data.get("kind") == "glossary" and isinstance(payload.get("show_file"), str):
+        return False  # a glossary belongs to no episode
+    return None
+
+
+def _close_open(cfg: Config, repo: Repo, state: State, name: str) -> None:
+    """Close every pull request left open under `name`. Unlike `_settle` it never merges one."""
+    for branch in sorted(set(state.branches.get(name, {})) | _remote_branches(repo, name)):
+        pr = cfg.forge.find_pr(repo.slug, branch)
+        if pr and pr["open"] and not pr["merged"]:
+            cfg.forge.close_pr(repo.slug, pr["number"])
+            pr = cfg.forge.find_pr(repo.slug, branch)
+            if pr is None or pr["open"] or pr["merged"]:
+                raise remote.RemoteError("an earlier pull request could not be closed")
+
+
+def _stored_for(cfg: Config, key: str, seen: dict) -> tuple:
+    """(ids of the stored submissions for the episode, whether every stored text could be read and ruled in or out).
+    `seen` keeps each answer by id: a stored text never changes, so it is downloaded once."""
+    found, complete = [], True
+    try:
+        listed = cfg.intake.stored()
+    except remote.RemoteError as exc:
+        log(f"the stored submissions cannot be listed: {exc}")
+        return found, False
+    for row in listed:
+        item_id = row["id"]
+        match = seen.get(item_id)
+        if match is None:
+            try:
+                body = cfg.intake.stored_body(item_id, content.MAX_BODY_BYTES + 1)
+            except remote.RemoteError as exc:
+                log(f"{item_id}: cannot be read: {exc}")
+                complete = False
+                continue
+            match = seen[item_id] = False if body is None else _is_for(body, key)
+        if match is None:
+            log(f"{item_id}: is not a readable submission, so it is not ruled out; look at it in the intake")
+            complete = False
+        elif match:
+            found.append(item_id)
+    return found, complete
+
+
+def _purge(cfg: Config, state: State, key: str, seen: dict) -> bool:
+    """Delete every stored submission for the episode. False unless all of them are certainly gone."""
+    found, complete = _stored_for(cfg, key, seen)
+    for item_id in found:
+        name = f"contrib/{item_id}"
+        try:
+            # Once its text is gone the item is never handed out again, so what a run left open is closed now.
+            _close_open(cfg, cfg.subs, state, name)
+            state.branches.pop(name, None)
+            state.save()
+            cfg.intake.delete_body(item_id)
+            log(f"{item_id}: stored submission deleted")
+        except STOPS as exc:
+            log(f"{item_id}: not deleted: {exc}")
+            complete = False
+    return complete
+
+
 def remove(cfg: Config, key: str, takedown_id: str | None = None) -> int:
-    """The maintainer's takedown of one episode."""
+    """The maintainer's takedown of one episode: what is published, then what is still waiting at the intake."""
+    seen = {}
 
     def apply(tree):
         change = content.apply_takedown(tree, key)
-        if change.changed and not change.found:  # a mistyped key must not pass for a takedown
-            raise content.Refused("not_found: nothing is published under this key")
+        # A mistyped key must not pass for a takedown; an episode that is only queued is not one.
+        if change.changed and not change.found and not _stored_for(cfg, key, seen)[0]:
+            raise content.Refused("not_found: nothing is published or queued under this key")
         return change
 
     try:
@@ -353,7 +433,10 @@ def remove(cfg: Config, key: str, takedown_id: str | None = None) -> int:
                 apply(tree)
                 _git(tree, "add", "-A", "-f")
                 log(f"DRY RUN: would commit\n{_git(tree, 'status', '--short') or 'nothing'}")
-            return 0
+            found, complete = _stored_for(cfg, key, seen)
+            for item_id in found:
+                log(f"DRY RUN: would delete the stored submission {item_id}")
+            return 0 if complete else 1
         with lock(cfg.state_dir / "job.lock"):
             state = State(cfg.state_dir)
             name = f"contrib/takedown-{hashlib.sha256(key.encode('utf-8')).hexdigest()[:24]}"
@@ -362,8 +445,13 @@ def remove(cfg: Config, key: str, takedown_id: str | None = None) -> int:
             state.branches.pop(name, None)
             state.save()
             log(f"removed by {url}" if url else "it is already removed and blocked")
+            # Only now: what arrives during the purge is stopped by the blocklist just published.
+            purged = _purge(cfg, state, key, seen)
     except (content.Refused, *STOPS) as exc:
         log(f"not removed: {exc}")
+        return 1
+    if not purged:
+        log("stored submissions may remain, so the takedown stays open: run the same command again")
         return 1
     if takedown_id:
         try:
