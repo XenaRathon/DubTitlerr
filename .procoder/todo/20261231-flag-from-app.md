@@ -1,6 +1,6 @@
 # feat(app): flag a bad shared glossary entry from the app (#231)
 
-Status: open
+Status: closed 2026-12-31
 Created: 2026-12-31
 Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,12 +14,40 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-flagapp, branch feat/flag-from-ap
 
 ## Acceptance criteria
 
-- [ ] A flagged entry is no longer used locally, including after the shared glossary syncs again, and can be restored.
-- [ ] The preview shows exactly what is sent, with no personal data, and the job's parser accepts it (test).
-- [ ] The user needs no GitHub account; nothing is sent without an address and confirmation.
-- [ ] `procoder check` has no blocking finding and the suite passes.
+- [x] A flagged entry is no longer used locally, including after the shared glossary syncs again, and can be restored.
+- [x] The preview shows exactly what is sent, with no personal data, and the job's parser accepts it (test).
+- [x] The user needs no GitHub account; nothing is sent without an address and confirmation.
+- [x] `procoder check` has no blocking finding and the suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=c0269cfe561f7127b2b5568cb07c9e55ac531f1394bfa47b0f54a1993d4aac3c -->
+
+Head: 21ceb05e1e45b5cfb1f77533e40dc44c64392101
+Criteria sha256: 830af3d591d7ff585832836b0613a7f202b3487ffd6354599e9b5889adac887f
+
+- reviewer: dubtitlerr-reviewer; review_sha 21ceb05e1e45b5cfb1f77533e40dc44c64392101; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-flag-from-app/reviewer-21ceb05.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha 21ceb05e1e45b5cfb1f77533e40dc44c64392101; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-flag-from-app/critic-21ceb05.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52920278879/job/163838448703 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52920278879/job/163838449132 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52920278879/job/163838449104 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163838757393                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52920283564/job/163838458727 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52920283458/job/163838458906 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52920283458/job/163838458824 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52920283458/job/163838458424 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52920283458/job/163838458799 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52920283458/job/163838458687 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52920283458/job/163838458800 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -78,3 +106,6 @@ criteria 4/4 met
 2. [N2] `glossary.py:223` — nit: read_flags() checks isinstance(r.get('entry'), str) but does not require isinstance(r.get('value'), str) when r['field'] == 'hard_fixes'. A manually corrupted flag record with value=null is accepted without raising ValueError and leaves the hard_fix active in glossary.load() instead of failing closed.
 3. [N3] `glossary.py:217` — nit: read_flags() opens GLOSSARY_DIR/.flagged/<show>.json without os.O_NOFOLLOW, unlike review_glossary._load() and contribute._keep(). Low risk since GLOSSARY_DIR is operator-owned.
 4. [I1] `contribute.py:446` — info: Additional verified properties and escalations: (a) case-changed hard_fix sync stays hidden while a corrected replacement becomes active; (b) flagging a name that is also in `phrases` leaves `phrases` and its prompt mention intact (matches per-field flagging); (c) Contribute.svelte suppresses the GitHub-read notice for kind='flag'; (d) worker-share/src/index.js only checks outer braces and NUL, so integer rights_text_version=1 works; (e) coder's stated escalations (files outside literal Owns, Flag shown on local-only rows since origin is unrecorded, hard_fix targeting a flagged name, unreadable flag record hiding the show glossary, stale_tier prompt change, rights_text_version doc note, raw-file readers) are accurate and noted for lead/user.
+
+21ceb05 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-flag-from-app/reviewer-21ceb05.json
+criteria 4/4 met
