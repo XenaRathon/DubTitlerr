@@ -345,7 +345,8 @@ def record_removal(
     if card_scoped and (ls is None or le is None):
         return store
     _clear_restores(store, o, p, ep, ls, le)
-    _clear_card_rulings(store, o, ep, ls, le)
+    if card_scoped:
+        _clear_card_rulings(store, o, ep, ls, le)
     entry = {"orig": o, "proposed": p, "verdict": REMOVE_VERDICT, "run": "review", "at": time.time(), "episode": ep}
     if isinstance(orig, str) and orig.strip():
         entry["orig_text"] = orig
@@ -369,10 +370,11 @@ def record_removal(
             and _same_episode(e.get("episode", ""), ep)
         ):
             continue
-        if ls is not None and le is not None:
+        if ls is not None and le is not None and _optional_number(e.get("line_end")) is not None:
             same = same_card(e.get("episode"), e.get("orig"), e.get("line_start"), e.get("line_end"), ep, o, ls, le)
         else:
-            same = _same_line(e, ls) and _optional_number(e.get("line_end")) is None and le is None
+            # An entry stored without an end is the same line by its start.
+            same = _same_line(e, ls) and _optional_number(e.get("line_end")) is None
         if same:
             entries[i] = entry
             return store
@@ -603,10 +605,11 @@ def _clear_removals(store: dict, o: str, p: str, episode=None, line_start=None, 
 
 
 def _clear_card_rulings(store: dict, o: str, episode=None, line_start=None, line_end=None) -> None:
-    """A removal on a card supersedes any card-scoped correction on that same card.
+    """A card-scoped removal supersedes any card-scoped correction on that same card.
 
     Card-scoped rulings match by the shared four-part card identity, so a removal with no
-    end (or another card) leaves them untouched; a show-wide removal never runs this."""
+    end (or another card) leaves them untouched. A removal that is not card-scoped (from the
+    review queue) never runs this: the removal still hides the card."""
     entries = store.get("card_rulings")
     if not entries or not episode:
         return

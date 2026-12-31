@@ -101,8 +101,10 @@ episode the shared list shows, and only an entry saved with no episode applies a
 removal or restore made from **Show all lines** is card-scoped: corrections are stored in their
 own `card_rulings` list and removals in `removals`, keyed by episode, card timing and text, and
 changing only that card occurrence — an identical line in the same episode or another episode
-of the show keeps its text and card. A removal on a card supersedes any earlier card-scoped
-correction on that same card, so restoring it later shows the card's original text. Show-wide
+of the show keeps its text and card. A removal from **Show all lines** supersedes any earlier
+card-scoped correction on that same card, so restoring it later shows the card's original text.
+A removal from the repair queue hides the card but keeps that correction, so restoring the line
+brings the correction back. Show-wide
 readers (`lookup`, `corrected_text`, `forced_text`, `for_orig`, `undecided` and the export
 counts) never read `card_rulings`; `ruling_for`/`ruling_for_card` resolve it only for the named
 episode and timing, with priority over any show-wide verdict for that card, so a repair or mux

@@ -1018,3 +1018,58 @@ def test_attack_3_handle_episode_keeps_both_twins_visible_when_removal_matches_n
     assert decisions.save(store, "Show", str(decisions_dir))
     entry = review_server.handle_episode(stem)["entries"][0]
     assert entry["starts"] == [1.2, 10.0]
+
+
+@pytest.mark.parametrize(("card_scoped", "left"), [(False, 1), (True, 0)])
+def test_only_a_card_scoped_removal_clears_the_card_correction(card_scoped, left):
+    card = {"episode": "ep1", "line_start": 4.0, "line_end": 6.0}
+    store = decisions.record({}, "sing along", "sing along", "correct", text="Sing on.", card_scoped=True, **card)
+
+    store = decisions.record(store, "sing along", "Sing along.", "remove", card_scoped=card_scoped, **card)
+
+    assert len(store.get("card_rulings", [])) == left
+    assert len(decisions.removals_for(store, "ep1")) == 1
+
+
+def test_a_removal_that_gains_a_line_end_replaces_the_one_stored_without_it():
+    store = decisions.record({}, "sing along", "Sing along.", "remove", episode="ep1", line_start=0.0)
+
+    store = decisions.record(store, "sing along", "Sing along.", "remove", episode="ep1", line_start=0.0, line_end=2.0)
+
+    assert [r.get("line_end") for r in decisions.removals_for(store, "ep1")] == [2.0]
+
+
+@pytest.mark.parametrize("sends_start", [False, True])
+def test_a_queue_side_remove_stores_the_line_end_and_keeps_the_card_correction(tmp_path, monkeypatch, sends_start):
+    stem, _ = _server_episode(tmp_path, monkeypatch)
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    store = decisions.record(
+        {},
+        "sing along",
+        "sing along",
+        "correct",
+        text="Sing on.",
+        episode=stem,
+        line_start=0.0,
+        line_end=2.0,
+        card_scoped=True,
+    )
+    assert decisions.save(store, "Show", decisions.DECISIONS_DIR)
+    entry = review_server.handle_episode(stem)["entries"][0]
+    verdict = {"index": entry["index"], "id": entry["id"], "verdict": "remove"}
+    if sends_start:
+        verdict["line_start"] = 0.0
+
+    res = review_server.handle_decide_batch(stem, [verdict])
+
+    assert res["saved"] == 1 and not res.get("errors"), res
+    stored = decisions.load("Show", decisions.DECISIONS_DIR)
+    assert [(r["line_start"], r["line_end"]) for r in decisions.removals_for(stored, stem)] == [(0.0, 2.0)]
+    assert len(stored["card_rulings"]) == 1
+    # The removal still wins over the kept correction, which neither shows as stale nor blocks a declare.
+    monkeypatch.setattr(decisions, "show_for", lambda *_args: "Show")
+    assert review_server.handle_apply(stem)["removed"] == 1
+    assert _cues(stem + SRT) == [("00:00:02,000 --> 00:00:04,000", "keep this line")]
+    episode = review_server.handle_episode(stem)
+    assert episode["stale_changes"] == []
+    assert episode["review"]["can_declare"], episode["review"]
