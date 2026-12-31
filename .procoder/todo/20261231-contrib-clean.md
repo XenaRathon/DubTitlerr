@@ -1,6 +1,6 @@
 # feat(share): keep ordinary words out of contributed glossaries (#230)
 
-Status: open
+Status: closed 2026-12-31
 Created: 2026-12-31
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,12 +14,40 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-clean230, branch feat/contrib-cle
 
 ## Acceptance criteria
 
-- [ ] An ordinary word in a contributed glossary never reaches the published glossary, and the job says which and why.
-- [ ] Real names that are also ordinary words, as protected by the clean tool, still get through.
-- [ ] The job and the clean tool share one rule.
-- [ ] `procoder check` has no blocking finding and the suite passes.
+- [x] An ordinary word in a contributed glossary never reaches the published glossary, and the job says which and why.
+- [x] Real names that are also ordinary words, as protected by the clean tool, still get through.
+- [x] The job and the clean tool share one rule.
+- [x] `procoder check` has no blocking finding and the suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=7f822f687d9594c41cfbe7d6e686ae5fd75644551c1b444d97ce6f9477379c9f -->
+
+Head: cf70705f73c23381fb5021ec8a30347b41813e5a
+Criteria sha256: 7eeef361db1d1a57867333291c76f5a5d2687a81de119f1abf9830632625986a
+
+- reviewer: dubtitlerr-reviewer; review_sha c46f85e0c58e882afdb2d463725cca5af0fb9e36; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-contrib-clean/reviewer-c46f85e.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha c46f85e0c58e882afdb2d463725cca5af0fb9e36; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-contrib-clean/critic-c46f85e.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52941747406/job/163909421634 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52941747406/job/163909421580 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52941747406/job/163909421242 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163909711193                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52941750988/job/163909427009 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52941750895/job/163909426018 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52941750895/job/163909425850 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52941750895/job/163909425598 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52941750895/job/163909425799 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52941750895/job/163909426110 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52941750895/job/163909425927 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -53,4 +81,5 @@ criteria 4/4 met
 
 c46f85e critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-contrib-clean/critic-c46f85e.json
 criteria 4/4 met
+
 1. [I1] `tools/submission_content.py:442` — info: Adversarial probes confirmed: (a) published _curated=True does not shield a contributor's ordinary word; (b) sender-supplied verified/_curated are refused by validate_shared(); (c) duplicate/mixed-case ordinary words and their exact_only marks are all dropped and reported; (d) NFD ordinary words are dropped against an NFC word list and allowed when NFC-verified; (e) non-list published verified protects nothing; (f) _log_notes() logs the full ordinary-words note while redacting other notes to their code only. Coder's two stated escalations (unpublished shows cannot self-protect brand-new ordinary-word names; single ordinary words in hard_fixes are outside the clean tool's rule) are accurate and noted for lead/user.
