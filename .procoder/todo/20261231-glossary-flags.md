@@ -1,6 +1,6 @@
 # feat(contribute): apply a glossary flag only on a second signal (#232)
 
-Status: open
+Status: closed 2026-12-31
 Created: 2026-12-31
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,10 +14,38 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-flags, branch feat/glossary-flags
 
 ## Acceptance criteria
 
-- [ ] Tests: one report changes nothing shared; the same install twice counts once; a second report or a wiki disagreement applies it; a verified entry is never removed; an applied flag can be undone.
-- [ ] `procoder check` has no blocking finding and the suite passes.
+- [x] Tests: one report changes nothing shared; the same install twice counts once; a second report or a wiki disagreement applies it; a verified entry is never removed; an applied flag can be undone.
+- [x] `procoder check` has no blocking finding and the suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=1e566d5f0816e9499aae1ff1c2f75e0b22fce8ad08916de5a2351ddad086f973 -->
+
+Head: ece7cd83620992a13aacf3368ee2c429f169da83
+Criteria sha256: 81fcd120b1019e6ca4d2642b9e4b0b652a744b910b9c66a7de26eef449b69519
+
+- reviewer: dubtitlerr-reviewer; review_sha 15ebda93b67d6ee19e5e7c0ee99642070b19869b; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-glossary-flags/reviewer-15ebda9.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha 15ebda93b67d6ee19e5e7c0ee99642070b19869b; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261231-glossary-flags/critic-15ebda9.json; findings: 0 blocker, 0 should-fix, 3 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52906288477/job/163792782179 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52906288477/job/163792782136 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52906288477/job/163792782333 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/163793009155                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52906291205/job/163792786525 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52906291115/job/163792786370 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52906291115/job/163792786070 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52906291115/job/163792786465 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52906291115/job/163792786653 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52906291115/job/163792786395 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52906291115/job/163792786411 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -75,6 +103,7 @@ criteria 2/2 met
 
 15ebda9 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261231-glossary-flags/critic-15ebda9.json
 criteria 2/2 met
+
 1. [N1] `tools/submission_job.py:310` — nit: When a waiting report R1 is withdrawn by deleting its body at the intake, _another_network correctly ignores R1, but R1 stays in `waiting`. If R2 and R3 later trigger removal, R1 is still recorded in removals.jsonl's `reports` list and queued in state.outbox (receiving a 409 from the intake since it was already refused as 'removed'). Pruning withdrawn entries from `waiting` avoids recording a withdrawn report as a cause.
 2. [N2] `tools/submission_content.py:385` — nit: _without_removed pools all non-hard_fixes removals into a single `gone` set and filters names, phrases, and exact_only against it. Verified: removing 'Quorra' from `phrases` alone causes future glossary shares to drop 'Quorra' from `names` and `exact_only` too (left_out=['Quorra', 'Quorra']), unlike apply_removal which removes per field and keeps exact_only when the term stays in the other field.
 3. [N3] `tools/submission_job.py:307` — nit: Repeated waiting reports from the same ip_hash (e.g. differing only in casing or whitespace) are all appended to state.flags[target.key] rather than keeping one waiting entry per network. _another_network still counts them as one network and intake rate limits bound volume, so this is non-blocking.
