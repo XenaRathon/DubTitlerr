@@ -6,6 +6,7 @@ import pytest
 
 import decisions
 import repair
+import unresolved
 from tools import bakeoff, verdict_bakeoff
 from tools.verdict_bakeoff import judge
 
@@ -134,6 +135,15 @@ def _run(tmp_path, args):
     return json.loads((tmp_path / "out.json").read_text())
 
 
+def _clean(capsys, tmp_path):
+    """Asserts no subtitle text reached the console or the JSON -> what was printed."""
+    shown = capsys.readouterr()
+    written = tmp_path / "out.json"
+    for text in (shown.out, shown.err, written.read_text() if written.exists() else ""):
+        assert "secret" not in text.lower()
+    return shown.out
+
+
 def _chat(monkeypatch, reply):
     """Stubs the HTTP transport under bakeoff.ask -> the prompts each model was sent. ``reply(model, prompt)``."""
     sent = []
@@ -170,7 +180,7 @@ def test_report_without_a_model_counts_each_verdict_by_kind(tmp_path, capsys):
     assert report["total"] == {"accept": 1, "correct": 1, "reject": 1, "force": 2}
     assert report["removed"] == 1
     assert report["refused"] is None, "without queue files a turned-down rate has no denominator"
-    out = capsys.readouterr().out
+    out = _clean(capsys, tmp_path)
     assert "forced" in out and "--queue" in out
 
 
@@ -193,12 +203,30 @@ def test_queue_files_say_how_often_a_refused_repair_was_wanted(tmp_path, capsys)
     report = _run(tmp_path, [*_files(tmp_path), "--queue", str(tmp_path / "show")])["report"]
     assert report["refused"] == {"accept": 0, "correct": 0, "reject": 1, "force": 1, "wanted_rate": 0.5}
     assert report["origin"] == {"refused": 2, "shipped": 1, "unknown": 2}
-    assert "secret" not in capsys.readouterr().out.lower()
+    _clean(capsys, tmp_path)
 
 
-def test_a_queue_folder_with_no_queue_files_is_an_error(tmp_path):
+def test_rows_and_verdicts_as_the_pipeline_writes_them_still_match_once_resolved(tmp_path, capsys):
+    stem = str(tmp_path / "show" / "E01")
+    (tmp_path / "show").mkdir()
+    refused = ("secretline open the dor", "Secretline open the door")
+    shipped = ("secretline it worked now we run", "Secretline it worked. Now we run.")
+    assert unresolved.record(stem, "repair", "rejected_guard", original_text=refused[0], proposed_text=refused[1])
+    assert unresolved.record(stem, "repair_applied", "accepted", original_text=shipped[0], proposed_text=shipped[1])
+    store = {"decisions": []}
+    decisions.record(store, *refused, "force")
+    decisions.record(store, *shipped, "reject")
+    assert unresolved.resolve(stem, 0, True) and unresolved.resolve(stem, 1, False)
+    report = _run(tmp_path, [*_files(tmp_path, store), "--queue", str(tmp_path / "show")])["report"]
+    assert report["origin"] == {"refused": 1, "shipped": 1, "unknown": 0}
+    assert report["refused"]["wanted_rate"] == 1.0 and report["refused"]["force"] == 1
+    _clean(capsys, tmp_path)
+
+
+def test_a_queue_folder_with_no_queue_files_is_an_error(tmp_path, capsys):
     with pytest.raises(SystemExit, match="unresolved"):
         verdict_bakeoff.main([*_files(tmp_path), "--queue", str(tmp_path)])
+    _clean(capsys, tmp_path)
 
 
 def test_models_and_prompts_are_compared_on_the_same_lines_with_counts_only(tmp_path, monkeypatch, capsys):
@@ -224,10 +252,7 @@ def test_models_and_prompts_are_compared_on_the_same_lines_with_counts_only(tmp_
     assert good == bad and len(good) == 12
     assert any("secretline i saw Zolo go" in p for p in good), "the verbatim original, not the folded key"
     assert any(p.startswith("Mine: ") and "Zoro" in p for p in good)
-    shown = capsys.readouterr()
-    written = (tmp_path / "out.json").read_text()
-    for text in (shown.out, shown.err, written):
-        assert "secret" not in text.lower()
+    _clean(capsys, tmp_path)
 
 
 def test_a_dead_backend_is_counted_without_printing_what_it_said(tmp_path, monkeypatch, capsys):
@@ -237,16 +262,16 @@ def test_a_dead_backend_is_counted_without_printing_what_it_said(tmp_path, monke
     monkeypatch.setattr(bakeoff, "_post_json", post)
     data = _run(tmp_path, [*_files(tmp_path), "--models", "m", "--llamacpp-chat", "m=http://127.0.0.1:1/v1/chat/completions"])
     assert data["runs"]["m / production"]["tally"]["error"] == 4
-    shown = capsys.readouterr()
-    assert "secret" not in (shown.out + shown.err).lower()
+    _clean(capsys, tmp_path)
 
 
-def test_delay_is_slept_between_calls_but_not_before_the_first(tmp_path, monkeypatch):
+def test_delay_is_slept_between_calls_but_not_before_the_first(tmp_path, monkeypatch, capsys):
     _chat(monkeypatch, lambda m, p: "x")
     slept = []
     monkeypatch.setattr(verdict_bakeoff.time, "sleep", slept.append)
     _run(tmp_path, [*_files(tmp_path), "--models", "m", "--llamacpp-chat", "m=http://127.0.0.1:1/x", "--delay", "1.5"])
     assert slept == [1.5] * 3
+    _clean(capsys, tmp_path)
 
 
 def test_a_decision_model_is_asked_yes_or_no_on_folded_text(tmp_path, monkeypatch, capsys):
@@ -273,8 +298,7 @@ def test_a_decision_model_is_asked_yes_or_no_on_folded_text(tmp_path, monkeypatc
     # yes wanted: accept + the two forces, less the case-only one (identical once folded); no wanted: reject + correct
     assert data["decisions"]["my-local"] == {"n": 4, "yes": 2, "yes_agreed": 0, "no": 2, "no_agreed": 1, "error": 0}
     assert all(s == {k: decisions.key(v) for k, v in s.items()} for s in asked), "casing must not give the verdict away"
-    shown = capsys.readouterr()
-    assert "secret" not in (shown.out + shown.err + (tmp_path / "out.json").read_text()).lower()
+    _clean(capsys, tmp_path)
 
 
 def test_a_decision_failure_is_an_error_not_an_answer(tmp_path, monkeypatch, capsys):
@@ -295,7 +319,7 @@ def test_a_decision_failure_is_an_error_not_an_answer(tmp_path, monkeypatch, cap
         ],
     )
     assert data["decisions"]["m"] == {"n": 4, "yes": 2, "yes_agreed": 0, "no": 2, "no_agreed": 0, "error": 4}
-    assert "secret" not in capsys.readouterr().out.lower()
+    _clean(capsys, tmp_path)
 
 
 @pytest.mark.parametrize("content", ["{secretline", "[]", "{}", '{"decisions": []}', '{"decisions": "secretline"}'])
@@ -307,7 +331,7 @@ def test_a_store_with_nothing_to_score_is_an_error_not_a_table_of_zeros(tmp_path
     message = str(e.value.code)
     assert str(tmp_path / "store.json") in message, "says which file, never what is in it"
     assert "secretline" not in message
-    assert capsys.readouterr().out == ""
+    assert _clean(capsys, tmp_path) == ""
 
 
 def test_a_model_run_needs_a_glossary(tmp_path, capsys):

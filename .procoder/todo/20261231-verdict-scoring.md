@@ -39,9 +39,10 @@ Done. All three triage points were true and are closed in `tools/verdict_bakeoff
 ### Evidence
 
 - Points 1 and 2 of #238: `test_report_without_a_model_counts_each_verdict_by_kind`, `test_queue_files_say_how_often_a_refused_repair_was_wanted`, `test_models_and_prompts_are_compared_on_the_same_lines_with_counts_only`, `test_a_decision_model_is_asked_yes_or_no_on_folded_text`.
-- No subtitle text: tests mark every subtitle string, model reply and error message, then check stdout, stderr and the JSON in the report, queue, repair, decision and failure paths.
-- `PYTEST_XDIST_AUTO_NUM_WORKERS=8 python -m pytest -n auto`: 9593 passed, 2 skipped (before a last change to two tests; that file then passed, 25 of 25). `ruff check .` passes; `procoder check --paths-from` on the changed files: 0 unformatted, 0 blocking.
-- TDD, checked in a scratch copy: with the old tool the 15 new test cases fail and the 10 old ones pass.
+- No subtitle text: tests mark subtitle strings, model replies and error messages, and every test that runs `main` with a readable or damaged store checks stdout, stderr and the JSON. A scratch copy that prints one line in the report and puts it in the queue JSON fails those tests.
+- Real writers: `test_rows_and_verdicts_as_the_pipeline_writes_them_still_match_once_resolved` builds the store with `decisions.record` and the queue with `unresolved.record`, resolves the rows, and the counts still match. Resolved rows stay in the file: the three `_rewrite` callers (`unresolved.py:532`, `547`, `572`) only change flags.
+- `PYTEST_XDIST_AUTO_NUM_WORKERS=8 python -m pytest -n auto`: 9594 passed, 2 skipped. `ruff check .` passes; `procoder check --paths-from` on the changed files: 0 unformatted, 0 blocking.
+- TDD: with the old tool, checked in a scratch copy, the 15 first new test cases fail and the 10 old ones pass. The real-writers test and the added leak checks came after the code.
 
 ### Limits
 
@@ -50,3 +51,8 @@ Done. All three triage points were true and are closed in `tools/verdict_bakeoff
 - Decision models get case-folded text, so they do not judge capitalisation. Their question wording is new and untried on a real model.
 - An entry with no saved original goes to models lowercased; the run prints how many.
 - Queue rows are matched by text pair across the whole folder given. A pair both refused and applied counts as refused.
+- With `OUTPUT_ROOT` set the queue files are under that folder, so `--queue` must point there.
+- The wanted rate covers refused repairs that have a verdict, not those still pending.
+- "Name" counts any changed word that appears in a glossary name, so ordinary words inside multi-word names inflate it.
+- Failed model calls are only counted; the cause, such as an unset key variable, is not printed.
+- Not run on a real decision store.
