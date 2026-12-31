@@ -23,28 +23,45 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-rules, branch fix/sharing-rules. 
 
 ## Result
 
-Done on `fix/sharing-rules`, not pushed. Both decisions are in, and all four criteria are met.
+Done on `fix/sharing-rules`, not pushed. The critic's F1 to F3 on 8690b47 are fixed; F4 stays, as the user's rule, and the docs now say so.
 
 ### What changed
 
-- `tools/submission_content.py`: a dropped line with nothing changed or new in its time counts toward the score and is kept in `corrections.removed`. Lines back in its time end the removal. New `mass_removal` refusal and `publisher_scores`.
+- `tools/submission_content.py`: published and new lines are paired before scoring. The same text pairs first; otherwise a worded cue stands for the one line it overlaps most and keeps it only by covering half of it. Removals count in the score (`corrections.removed`). The `mass_removal` cap is measured against a stored `corrections.baseline`, counts unscored drops too (`corrections.dropped`), and refuses a net loss of lines.
 - `tools/export_subtitles.py`: the publisher counts earlier removals against an export that still has the line, and credits it for lines removed by a person here.
 - `tools/glossary_flags.py`, `tools/submission_job.py`: the wiki signal is gone; only a second network removes an entry.
-- `docs/submission-job.md`, `docs/wiki/How-To-Guides.md`, three `changelog.d/` fragments: updated to match.
-- Tests: new cases in `tests/test_submission_content.py`, `tests/test_publisher_contributed.py` and `tests/test_glossary_flags.py`; the wiki tests are removed.
+- `docs/submission-job.md` (new "What counts" section), `docs/wiki/How-To-Guides.md`, three `changelog.d/` fragments.
+- Tests in `tests/test_submission_content.py`, `tests/test_publisher_contributed.py` and `tests/test_glossary_flags.py`.
 
 ### Checks run
 
-The new tests failed on the old code (13 failures), then passed.
+`pytest`: 9520 passed, 2 skipped. `procoder check`: 0 blocking. The attack tests failed on 8690b47 before the fix.
 
-1. **Deletion only (verified):** `test_a_contribution_that_only_removes_a_line_is_accepted`, `test_an_export_that_still_has_a_removed_line_does_not_replace_the_file`, `test_putting_a_removed_line_back_is_refused`.
-2. **Mass deletion (verified):** `test_a_mass_deletion_is_refused`, `test_repeated_small_deletions_cannot_add_up_to_a_mass_deletion`.
+1. **Deletion only (verified):** `test_a_contribution_that_only_removes_a_line_is_accepted`, `test_an_export_that_still_has_a_removed_line_does_not_replace_the_file`.
+2. **Mass deletion (verified):**
+   - F1: `test_placeholder_cues_cannot_hide_a_mass_deletion`, `test_padding_the_file_first_does_not_raise_the_allowance`.
+   - F2: `test_placeholders_in_place_of_lines_are_removals`, `test_filling_removed_slots_does_not_reset_the_allowance`, `test_stretching_lines_over_removed_ones_is_still_removal`, `test_repeated_merges_cannot_erode_the_file`, `test_dropping_corrected_lines_counts_towards_the_allowance`.
+   - F3: `test_a_removed_line_put_back_one_millisecond_late_earns_nothing`, `test_retiming_by_a_millisecond_corrects_nothing`, `test_a_replaced_line_put_back_a_millisecond_late_earns_nothing`.
+   - Still accepted: one removal, an edit, a split, a merge, a whole-file shift of 1 s.
 3. **Flags (verified):** `test_one_report_changes_nothing_shared`, `test_a_second_report_applies_it_and_answers_every_reporter`, `test_a_wiki_that_does_not_list_the_term_is_no_second_report`.
-4. **Gate and suite (verified):** `pytest` gives 9498 passed, 2 skipped; `procoder check` has 0 blocking.
+4. **Gate and suite (verified):** as above.
 
 ### Escalations (judgement calls)
 
-- **The 20% cap** (`MAX_REMOVED_SHARE`) is my number. The old absolute floors alone let half of a dense episode go. It counts removals over all contributions, so an episode with more than 20% junk lines needs the maintainer.
-- **The publisher still compares counts.** An export with more checked, corrected or removed lines than the contributed file replaces it, and that can bring a removed line back.
-- **Known limit:** a sender who deletes lines and stretches the neighbouring lines over the gaps is counted as editing, so the cap does not see it. The old rule accepted this too.
-- **Undoing others:** removing a line an earlier contribution corrected earns no point.
+- **Numbers I chose:** at most 20% of lines gone; a line needs 200 ms (`MIN_CUE_MS`); a move of up to 250 ms (the existing `REMOVED_CUE_MS`) is no correction; a cue keeps a line by covering half of it.
+- **Cue without a letter or digit:** it keeps and corrects nothing, so removing a published `...` or `♪` line earns no point.
+- **Known limit:** replacing lines with wrong but worded text of the same length counts as editing. No count can tell that apart.
+- **Publisher (F4, kept by the user's rule):** an export with more checked, corrected or removed lines replaces the contributed file, even when it brings a removed line back.
+
+## Review
+
+8690b47 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-sharing-rules/reviewer-8690b47.json
+criteria 4/4 met
+
+8690b47 critic @ dubtitlerr-critic: REJECT, verdict file reviews/20261231-sharing-rules/critic-8690b47.json
+criteria 3/4 met; not met: 2 (Reproduced three mass-deletion bypasses against apply_lines() on DENSE (30 lines, 61 s): (a) F1: dropping 20 of 30 real lines (66.7%) and adding 80 non-overlapping 20 ms '.' cues in the gaps was ACCEPTED even though _dropped detected all 20 removals (removed=20, new_len=90, denominator inflated to 110); (b) F2: dropping 15 of 30 lines with 20 ms '.' cues at their starts (removed=0, corrected=15), dropping 6 more after hitting the 20% cap by filling the first 6 gaps (12/30 real lines gone, removed=6), and stretch-deleting 20/30 lines (removed=0) were all ACCEPTED.)
+
+1. [F1] `tools/submission_content.py:308` — blocker: mass_removal uses len(new) + len(gone) as its denominator instead of the original/published line count, so an attacker can pad new with tiny 20 ms '.' cues in gaps to delete most of an episode even when _dropped() detects every removal. Verified live against apply_lines() on DENSE (30 lines, 61 s): keeping 10 lines, dropping 20 (66.7%), and placing 80 non-overlapping 20 ms '.' cues in the 500 ms gaps (none overlapping any dropped line) was ACCEPTED with len(corrections['removed'])==20, new_len==90 (20/110=18.2% <= 20%). Fix: base the cap on the published/original baseline (or record baseline count), not attacker-controlled len(new).
+2. [F2] `tools/submission_content.py:255` — should-fix: Because _dropped() and _check_mass_removal() treat any 1 ms overlap with any fresh cue as 'edited or merged', 20 ms '.' placeholder cues reset cumulative removals and convert deletions into corrected points (in addition to the coder-noted stretched-line limit). Verified live on DENSE (30 lines, 61 s): (1) after removing 6/30 lines (at the 20% limit), dropping 6 more real lines while inserting six 20 ms '.' cues in the first 6 gaps was ACCEPTED (12/30 real lines gone, removed==6); (2) dropping 15/30 lines with 20 ms '.' cues at their start times was ACCEPTED (removed==0, corrected==15); (3) stretch-deleting 20/30 lines into 10 kept lines was ACCEPTED (removed==0).
+3. [F3] `tools/submission_content.py:281` — should-fix: Retiming a removed line by 1 ms evades replaced and earns a corrected point, contradicting docs/submission-job.md:71 ('Putting back a line an earlier contribution replaced or removed does not count, even retimed'). Verified live: after removing line 2 (5000..6500) from CARDS, restoring it exact plus editing line 0 was REFUSED (before=1, after=1), whereas restoring it at 5001..6500 plus editing line 0 was ACCEPTED (before=1, after=2, line 2 back in .srt and added to corrections['lines']). Restoring it at 5001..6500 plus dropping line 3 (zero edits) was also ACCEPTED (before=1, after=2, line 2 back in .srt). Check overlap with was_removed (or normalized text/time window in replaced) before crediting a line in corrected.
+4. [F4] `tools/submission_content.py:293` — info: Confirmed escalation: publisher_scores() still compares counts, so an export with 2+ local checked/corrected lines overwrites a contributed file with 1 removed line and restores it. Verified live: contributed file with line 2 removed (theirs=1) vs local export keeping line 2 plus 2 checked lines (mine=2) returns (1, 2) and overwrites.
