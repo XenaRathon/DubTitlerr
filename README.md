@@ -54,7 +54,7 @@ flowchart LR
 - Sonarr, Radarr and Scryer webhooks queue new downloads automatically.
 - Review queue with audio previews, word diffs, staged batch saves, and shared-line review (classic page still at /).
 - Review every spoken line of an episode, not only the doubted ones, and declare the episode fully reviewed.
-- Per-show glossary mined from your files and wiki-verified, with a per-show wiki override.
+- Per-show glossary mined from your files and wiki-verified, with a per-show wiki override. Flag a wrong entry from a shared glossary and it stays unused.
 - Per-episode Plex refresh as each episode finishes.
 
 ## Quickstart
@@ -62,13 +62,13 @@ flowchart LR
 ```sh
 curl -LO https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/compose.yaml
 curl -L -o .env https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/.env.example
-# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.5.5
+# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.5.6
 docker compose up -d
 ```
 
 Then open `http://<host>:8842/review/setup` to create the admin account. Finished subtitles appear beside each video as `<video name>.eng.dubtitles.ass` (or `.srt` when there are no signs); your video files are not rewritten unless you set `OUTPUT_MODE=mux`. Repair also needs a model endpoint, either one you run or a hosted API; the full setup, from model server to your first subtitled show, is in [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show).
 
-`:latest` follows the project's releases, which land about nightly, so a restart can pull a newer version. To stay on one version, set `DUBTITLERR_TAG=v0.5.5` in `.env` (the variable `compose.yaml` reads; it defaults to `latest`). Moving up from 0.3.0? Read [Upgrading from 0.3.0](#upgrading-from-030) first.
+`:latest` follows the project's releases, which land about nightly, so a restart can pull a newer version. To stay on one version, set `DUBTITLERR_TAG=v0.5.6` in `.env` (the variable `compose.yaml` reads; it defaults to `latest`). Moving up from 0.3.0? Read [Upgrading from 0.3.0](#upgrading-from-030) first.
 
 ## Requirements
 
@@ -105,23 +105,23 @@ If your media lives on an sshfs mount and decoding through the mount is slow, se
 
 0.4.0 saves subtitles beside the video by default instead of muxing them in. **If your library relies on muxed subtitles, set `OUTPUT_MODE=mux` before you upgrade:** add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (in the 0.4.0 `compose.yaml`, uncomment the `OUTPUT_MODE` line and change its value to `mux`), or pass `-e OUTPUT_MODE=mux` to `docker run`, then pull and restart. A muxed library also re-muxes every video once, keeps a backup of each original for 14 days (about twice the disk for those files), and no longer keeps Dutch tracks by default. That re-mux strips Dutch from every muxed video, so if you want those tracks, add `KEEP_LANGS: eng,en,dut,nld,nl,und,` to the same block first (in the 0.4.0 `compose.yaml`, uncomment the `KEEP_LANGS` line and set its value). Read the [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-15) first.
 
-## What's new in 0.5.5
+## What's new in 0.5.6
 
-0.5.5 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first. The [0.5.5 changelog](CHANGELOG.md#055---2026-12-30) has the full list.
+0.5.6 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first. The [0.5.6 changelog](CHANGELOG.md#056---2026-12-31) has the full list.
 
-- **Less missing dialogue.** With the default local speech model, speech skipped during transcription, such as just after a song, is now recovered in new episodes. To recover it in a finished one, [redo the episode](https://github.com/XenaRathon/DubTitlerr/wiki/How-To-Guides#redo-an-episode-from-scratch) ([#441](https://github.com/XenaRathon/DubTitlerr/issues/441)).
-- **Cleaner text.** Dialogue is normalized before it is written, and repair no longer adds a name the line gives no evidence for ([#174](https://github.com/XenaRathon/DubTitlerr/issues/174)).
-- **More names in the shipped glossaries** ([#353](https://github.com/XenaRathon/DubTitlerr/issues/353)).
-- **Verdicts stay in their episode.** Applying or repairing no longer carries a verdict from one episode into another. **Shared lines** verdicts still cover every episode listed ([#361](https://github.com/XenaRathon/DubTitlerr/issues/361)).
-- **Publish older corrections.** Corrected episodes from an earlier text version can be published, and a one-time backfill, off unless you run it, lists and publishes older unstamped episodes.
+- **Flag a wrong glossary entry.** The Glossary page has a Flag button: the entry stops being used on your install for episodes processed from then on, even after you update the glossary file, and you can restore it ([#231](https://github.com/XenaRathon/DubTitlerr/issues/231)).
+- **Better name repair.** A line whose reference subtitle names someone it does not is now checked, which adds about 6 repair calls per 22-minute episode. A name fix on a fast line is no longer thrown away, and fewer wrong name forms get through.
+- **More names in the shipped glossaries.** Creatures, places, items and techniques for 13 of the 15 shows. A glossary already in your config folder does not pick them up by itself.
+- **Show folders starting with `#`** are processed again.
+- **Safer publishing.** If you run the publisher, the exported `.srt` now matches its `.ass`, and a damaged track no longer replaces a complete one.
 
 ## Status
 
-Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.5.5`) instead of `:latest`.
+Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.5.6`) instead of `:latest`.
 
 ## Roadmap
 
-Planned work lives with the wiki: see the [roadmap](https://github.com/XenaRathon/DubTitlerr/wiki/Home#roadmap). Next up is sharing, so nobody has to build every glossary and subtitle alone. Today, [DubTitlerr-glossaries](https://github.com/XenaRathon/DubTitlerr-glossaries) holds shared glossaries for 20 shows (CC0); you add them by hand, either by mounting a clone as `GLOSSARY_DIR` (`git pull` updates it) or by copying a show's file into your own glossary folder (a file with the same name replaces yours, so keep a copy). Downloading and uploading from inside the app is planned, with a download-first community as the 1.0 goal; it is not available now: 0.4.7 adds the check-and-merge code it will use, which the app does not call yet. After that: a state database (the storage module and its import and export commands exist, but the pipeline does not use it yet).
+Planned work lives with the wiki: see the [roadmap](https://github.com/XenaRathon/DubTitlerr/wiki/Home#roadmap). Next up is sharing, so nobody has to build every glossary and subtitle alone. Today, [DubTitlerr-glossaries](https://github.com/XenaRathon/DubTitlerr-glossaries) holds shared glossaries for 20 shows (CC0); you add them by hand, either by mounting a clone as `GLOSSARY_DIR` (`git pull` updates it) or by copying a show's file into your own glossary folder (a file with the same name replaces yours, so keep a copy). Downloading and contributing from inside the app is planned, with a download-first community as the 1.0 goal; neither is available now. The app has the first pieces of contributing, hidden until it has somewhere to send to, and no intake service is running. After that: a state database (the storage module and its import and export commands exist, but the pipeline does not use it yet).
 
 ## Reporting problems
 

@@ -66,6 +66,8 @@ Cowboy Bebop (1998)
 # Trigun (1998)   <- queued but paused
 ```
 
+A line starting with `#` is a comment, unless a show folder has exactly that name. A folder whose own name starts with `#` is swept like any other.
+
 **Jump to where you actually are** with `/config/season_priority.txt`:
 
 ```
@@ -839,6 +841,8 @@ Unusable payloads on any of the three routes return `200 ignored` with reason `u
 
 ## Contribute a glossary or an episode's subtitles
 
+**No public intake is running yet, so there is nowhere to send a contribution.** The buttons stay hidden on a normal install. This section describes what they do once an intake exists.
+
 The Contribute buttons are shown to admins, and only when `CONTRIBUTE_URL` holds the https address of a submission intake (Settings > Connect, then restart). There is no default.
 
 1. Choose **Contribute glossary** on the Glossary page, or **Contribute subtitles** on an open episode in the Review inbox.
@@ -853,7 +857,7 @@ Sent: the episode key (show, season, episode), its length, and its spoken lines 
 
 1. On the Glossary page, choose **Flag** beside the entry. It stops being used here at once, for episodes processed from now on. It moves to **Flagged as wrong** below the list.
 2. To use it again, choose **Restore** there. If an update has since removed the entry from your glossary, Restore adds it back.
-3. To report it, an admin chooses **Send flag**, which shows everything that would be sent and needs the statement ticked. The button is there only when `CONTRIBUTE_URL` is set; hiding works without it.
+3. Flagging works on every install and nothing is sent. Reporting a flag needs a submission intake, and no public one is running yet. With `CONTRIBUTE_URL` set, an admin also gets **Send flag**, which shows everything that would be sent and needs the statement ticked.
 
 Sent: the glossary's file name, the list it is in, the entry, and for a hard fix the spelling it writes. Nothing about you. One flag changes nothing in the shared glossary: it is removed after a second report from another network. An entry that is only in your own glossary is answered `not_found`.
 
@@ -901,7 +905,7 @@ A manifest entry for a mux or `.ass` sidecar delivery lists both files under `fi
    ```sh
    docker run --rm --entrypoint python3 \
      -v /path/to/subtitles-checkout:/subs \
-     ghcr.io/xenarathon/dubtitlerr:v0.5.5 /app/tools/compress_subtitles.py --repo /subs
+     ghcr.io/xenarathon/dubtitlerr:v0.5.6 /app/tools/compress_subtitles.py --repo /subs
    ```
 
    For every `.ass` it writes a `.ass.xz`, checks that the compressed file unpacks to the original bytes, and only then removes the original. It also updates the manifests and the README (with how to read a compressed file) and prints the largest file against GitHub's 100 MB limit.

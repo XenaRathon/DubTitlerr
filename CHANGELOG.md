@@ -8,6 +8,73 @@ that shipped since.
 
 ## [Unreleased]
 
+## 0.5.6 - 2026-12-31
+
+`TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid and nothing needs migrating. New episodes get the repair fixes with no action from you. A finished episode keeps its subtitle until you redo it.
+
+What most installs will notice: a **Flag** button on the Glossary page, better name repair (with a few more repair calls per episode), more names in the shipped glossaries, and show folders starting with `#` being processed again.
+
+### Contract changes
+
+- Added env var `CONTRIBUTE_URL` (default empty: nothing is offered or sent).
+- Added a per-show flag record, `.flagged/<Show>.json` under `GLOSSARY_DIR`. Keep it with the glossaries when you move or back them up.
+- `GET /api/glossary?show=` now returns `flagged`; `POST /api/glossary` takes `op: flag` and `op: restore`; `POST /api/contribute/preview` takes `kind: flag`.
+- The job takes submissions of `kind` `flag`, and the glossary repository may hold a `removals.jsonl`.
+- `tools/publish_subtitles.sh` takes `--state-dir DIR`, the submission job's state directory, and then holds the job's lock while it publishes. A host that runs both must pass it.
+- Added env var `SUBMISSION_STATE_DIR` (default empty) for `deploy/dubtitlerr-publish.service`.
+- Removed env var `HARDLINK_ROOTS` (previously unused; existing stored `HARDLINK_ROOTS` values in `settings.json` are ignored on load and omitted from export).
+- The submission job reads `SUBMIT_JOB_KEY`, `SUBMIT_GITHUB_TOKEN`, `DISCORD_BOT_TOKEN` and `DISCORD_USER_ID`. Nothing else reads them.
+- Manifest entries published by the job carry `origin: "contributed"` and `corrections`, and the subtitle repository may hold a `blocklist.json`.
+
+### Added
+
+- **Flag a wrong shared-glossary entry from the Glossary page.** A flagged entry stops being used on this install at once, for episodes processed from now on, stays unused after the glossary file is updated or replaced, and can be restored. Admins with `CONTRIBUTE_URL` set can send the flag through the same preview and confirmation as other contributions; no public intake is running yet (#231).
+- **Repair also checks a line whose reference names someone it does not.** A line is now sent to repair when a glossary name is in its reference subtitle but not in the line, and a word of the line is spelled like it, even when the transcription was confident. Expect about 6 more repair calls per 22-minute episode (#459).
+- **Creature, place, item and technique names in the shipped glossaries.** Terms from each show's wiki are added to 13 of the 15 glossaries, so repair sees their spelling. They are exact-match only: a misspelling is not automatically rewritten to them. A glossary already in your config volume does not pick them up by itself.
+- **A cleaner for glossaries you share.** `python -m tools.clean_glossaries` lists the ordinary words a glossary would carry to other users, removes them with `--write`, or writes a contribution's share copy with `--share-to DIR`. Verified names and curated glossaries keep every word. It needs the word list (`wamerican` or `WORDLIST_PATH`) and stops without it.
+- **`tools/derive_published_srt.py` repairs already-published subtitles (#475).** It rebuilds each published `.srt` from the published `.ass.xz` and updates the manifest hashes. It only reports unless `--apply` is given, and leaves an episode untouched and lists it with the reason when it does not publish both files, its `.ass` dialogue no longer holds every `.srt` cue (sung lines the `.ass` leaves out included), its `.ass` is empty or cannot be parsed, its `.srt` has no readable cues, its files do not match the manifest, it is reviewed or has a checked-lines record, or processing it raises an error.
+
+Groundwork for sharing. No public intake is running, so none of this is available to install users yet; the job is a maintainer tool.
+
+- **Contribute from the app.** Admins can send a show's glossary or an episode's subtitle lines to a submission intake, after seeing every field and the exact request and confirming a rights statement. Hidden until `CONTRIBUTE_URL` is set, and there is no public intake to point it at yet (#223).
+- **Checks for subtitle contributions.** A contribution is spoken lines and their timings only. The checks refuse unsafe or badly timed lines and build the subtitle files from the rest, keeping published signs and human review. The Contribute action and the submission job run them (#224).
+- **The submission job.** `tools/submission_job.py` checks queued subtitle and glossary submissions on the maintainer's server and publishes what passes by pull request. It is a dry run unless `--publish` is given; see `docs/submission-job.md` (#223, #224). It names the ordinary words it leaves out of a contributed glossary and keeps a name the published glossary lists as `verified` (#230). Its `remove` command takes down an episode, including submissions still queued for it (#487).
+- **Glossary flags.** The submission job takes a flag on a shared glossary entry. One report changes nothing; a second report from another network, or the show's wiki not listing the term, removes the entry. Verified and curated entries stay, and `restore` undoes a removal; see `docs/submission-job.md` (#232).
+- **The publish unit can share the submission job's lock.** Set the job's state directory in `/etc/default/dubtitlerr-publish` and the publisher and the job take turns. Without it the unit publishes as before.
+
+### Changed
+
+- **The publisher respects contributions and takedowns.** A file the submission job published is replaced only by an export with more human-checked or corrected lines, and an episode on `blocklist.json` is not published again. Each skipped episode is reported with its reason.
+- **Stricter episode keys for checked-lines records.** A show, season or episode name with an invisible or private-use character (an emoji variation selector, for example) no longer gets a checked-lines record.
+- **The name accuracy tool stops without the word list.** `tools/name_accuracy.py run` no longer measures on the small bundled list, where line selection differs from production. `--allow-missing-wordlist` runs anyway and marks the report.
+
+### Fixed
+
+- An appended subtitle and a competing edit to the last checked line now conflict in either submission order.
+- **A second user in the group can take the decisions lock.** The lock file follows the decisions folder's permissions, up to group-writable, instead of being created `0644`. An existing lock file is corrected the next time its owner takes it.
+- **The public export's `.srt` now matches its `.ass`.** It was rebuilt from the transcription record, so it carried the text from before repair and review. It is now derived from the delivered track's dialogue, and a track with no dialogue publishes nothing. Sung lines that the `.ass` leaves out are gone from the `.srt` too.
+- **A cut-short or damaged track no longer replaces a complete published one.** Any error ffmpeg reports while extracting counts as failed. A published file (`.srt`, `.ass.xz`, `.ass`) is replaced only when the new track's dialogue still covers at least half of every published cue's duration, apart from lines a reviewer removed. Otherwise the episode is reported and the files are kept; this also holds back an older `.srt` with sung lines the track does not carry, and a rebuild that moved or dropped lines. An episode with a transcribed line after the track's last dialogue line, or an unreadable `conf.json`, is also left as published.
+- **The `.srt` is well formed.** Cues are in time order, none holds a blank line, and none ends before it starts.
+- Show folders whose names start with `#` are swept again; only order-file comment lines that do not match a directory are skipped.
+- `publish_gate.artifact_names` now checks paths under `OUTPUT_ROOT` via `common.out_path` before falling back to paths beside the video, so the command-line audit (`load_cues`) finds built subtitles when `OUTPUT_ROOT` is separate from `MEDIA_ROOT` (#331).
+- **The public export reads each published subtitle in its own format.** An `.srt` line quoting a style header, or an `.ass` line that resembled another format, no longer loses the episode's checked-lines record.
+- **Repair no longer writes the wrong form of a name over a misheard word.** When another name in the glossary fits the heard word better than the one the model chose, or two different words would become the same name twice in a row, the line is left as it was unless the reference has that name (#482).
+- **A name fix is no longer lost on a fast line.** A card already over the reading-speed limit now takes a repair that only corrects a glossary name, even if the name is a little longer. Line length and line count limits still apply, and a repair that changes anything else is refused as before (#452).
+- **A large glossary now offers the repair model the names that matter.** When the name list is too long for the prompt, the names in or spelled like the line and its reference go first, then names seen elsewhere in the episode (#451).
+- **A decisions folder that cannot be locked is reported, not crashed on.** The review page and `unresolved.py --review` now name the lock file they could not take, and the line stays pending.
+- **The review queue's lock file is group-writable.** A restrictive umask no longer leaves it unusable for another user in the group.
+- **`state_store export` dry run matches the real run.** A destination that differs or cannot be read is listed as skipped, not as a file it would write; `--force` overwrites it.
+- **A database that holds only spend entries is not bound implicitly** by `state_store import --apply`.
+- **A stale repair rejection no longer carries over** with the Ollama and llama.cpp backends.
+- **`merge_pass.sh` found on `PATH` finds itself again.** `bash merge_pass.sh` from another directory now locates its stages and can walk several `MERGE_ROOTS`.
+- **Batch transcription without a batch call:** GPU errors and the hosted spending limit stop the run again, each episode is marked in flight while it is transcribed, and a successful episode's subtitle is never replaced by the parked old one.
+- **The status page says why an episode is skipped** when hosted speech keeps returning an empty transcript.
+
+### Removed
+
+- Removed the unused `HARDLINK_ROOTS` setting (`HL_ROOTS` and `_partners_cache` in `mux.py`, its `settings_registry.py` row, and its wiki entry); existing stored values are ignored cleanly on load and export.
+- Removed the obsolete `scripts/migrate_write_v1_stamps.py` script, its test, and the stale wiki recommendation (`v1` stamps are behind current tier versions and no longer prevent regeneration).
+
 ## 0.5.5 - 2026-12-30
 
 `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid and nothing needs migrating. New episodes get the fixes to speech and subtitle text with no action from you. To recover skipped speech in a finished episode, redo it (see Fixed). Wording an episode picked up from another episode's verdict reverts at its next rebuild.
