@@ -953,15 +953,47 @@ def _said_tokens(text):
     return out
 
 
-def _sounds_like(old, new, j, listed):
+def _sounds_like(old, new, j, listed, rivals):
     """True when some run of the replaced words ``old`` sounds like the name ``new[j]``, alone or as the whole listed name
     it sits in ('Nico Robin' for 'Nikorobin'). Other new words never join in: a shared one would make any name sound right.
-    Without jellyfish there is nothing to compare with, and a replacement is given the benefit of the doubt."""
+    Without jellyfish there is nothing to compare with, and a replacement is given the benefit of the doubt.
+
+    Close enough is not enough when another listed name fits better (#482): a name in ``rivals`` that ``new`` does not use,
+    spelled closer to the same run and sounding the same as it (equal metaphone) where the chosen form does not, means the
+    wrong form of a name was picked."""
     if glossary.jellyfish is None:
         return True
     heard = {"".join(old[a:b]) for a in range(len(old)) for b in range(a + 1, len(old) + 1)}
     said = {new[j]} | {"".join(new[a:b]) for a in range(j + 1) for b in range(j + 1, len(new) + 1) if new[a:b] in listed}
-    return any(glossary.jellyfish.jaro_winkler_similarity(h, s) >= PHONETIC_MIN for h in heard for s in said)
+    similarity, sound = glossary.jellyfish.jaro_winkler_similarity, glossary.jellyfish.metaphone
+    score, run, form = max((similarity(h, s), h, s) for h in heard for s in said)
+    if score < PHONETIC_MIN:
+        return False
+    if sound(run) == sound(form):
+        return True
+    return not any(similarity(run, r) > score and sound(r) == sound(run) for r in rivals.difference(new))
+
+
+def _doubles_a_name(old, new, text, names, listed):
+    """True when two different words of the line both became one of ``names``, said twice with nothing but space between
+    (#482). ``old`` and ``new`` are the lower-cased words of the line and of the proposal ``text``. A comma keeps a name
+    called twice, and so does a whole ``listed`` name that holds the pair."""
+    import difflib
+
+    was = {}  # position in the proposal -> the word of the line it stands for
+    for _tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if i2 - i1 == j2 - j1:
+            was.update(zip(range(j1, j2), old[i1:i2], strict=True))
+    text = (text or "").replace("\u2019", "'")
+    spans = [m.span() for m in re.finditer(r"\w[\w']*", text)]
+    for j in range(len(new) - 1):
+        if new[j] == new[j + 1] and new[j] in names and j in was and j + 1 in was and was[j] != was[j + 1]:
+            in_listed_name = any(
+                new[p : p + len(entry)] == entry for entry in listed for p in range(max(0, j + 2 - len(entry)), j + 1)
+            )
+            if not in_listed_name and not text[spans[j][1] : spans[j + 1][0]].strip():
+                return True
+    return False
 
 
 def _completes_a_name(j, old, new, entries):
@@ -982,7 +1014,8 @@ def adds_unheard_name(orig, new, ref, gloss):
     it: 'this crap again' -> 'this Garp again'. A gained name is supported only when it REPLACES words of the line and either
     the fansub reference names it, or it sounds like what it replaced and that was not already a known name. An insertion
     that replaces nothing is refused even when the reference has the name: the reference is a different translation, not the
-    audio."""
+    audio. Without the reference naming it, a gained name is also refused when another listed name fits the replaced words
+    better, or when it doubles over two different words (#482)."""
     import difflib
 
     entries = list(gloss["names"]) + list(gloss["token_fixes"].values())
@@ -999,6 +1032,10 @@ def adds_unheard_name(orig, new, ref, gloss):
     before, after = _said_tokens(orig), _said_tokens(new)
     old, fresh = [low for _core, low in before], [low for _core, low in after]
     in_ref = {low for _core, low in _said_tokens(ref)}
+    if _doubles_a_name(old, fresh, new, names - in_ref, listed):
+        return True
+    # Only a whole one-word name can be the form that should have been written instead.
+    rivals = {parts[0][1] for parts in map(_said_tokens, entries) if len(parts) == 1}
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, fresh, autojunk=False).get_opcodes():
         if tag not in ("insert", "replace"):
             continue
@@ -1013,7 +1050,7 @@ def adds_unheard_name(orig, new, ref, gloss):
                 return True
             if name in in_ref:
                 continue
-            if any(w in names for w in replaced) or not _sounds_like(replaced, fresh[j1:j2], j - j1, listed):
+            if any(w in names for w in replaced) or not _sounds_like(replaced, fresh[j1:j2], j - j1, listed, rivals):
                 return True
     return False
 

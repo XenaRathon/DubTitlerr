@@ -310,12 +310,8 @@ def test_a_refusal_publishes_nothing_and_reports_every_reason(world):
 
 @pytest.mark.parametrize(
     "data",
-    [
-        b"nonsense",
-        body("lines", payload(episode_key="../../x/y/z")),
-        pytest.param(b" " * (1024 * 1024 + 1), id="oversize"),
-        body("review", {}),
-    ],
+    [b"nonsense", body("lines", payload(episode_key="../../x/y/z")), b" " * (1024 * 1024 + 1), body("review", {})],
+    ids=["nonsense", "traversal", "oversize", "review"],
 )
 def test_hostile_or_oversize_input_is_refused_and_the_queue_moves_on(world, data):
     world.intake.queue(1, data)
