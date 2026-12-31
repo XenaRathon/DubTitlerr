@@ -279,7 +279,7 @@
       return '';
     } catch (exc) {
       const why = exc instanceof Error ? exc.message : 'Request failed.';
-      return `The page could not be refreshed: ${why.replace(/\.$/, '')}. Use Refresh to see the current state.`;
+      return `The page could not be refreshed: ${why.replace(/\.$/, '')}. Use Refresh queue to see the current state.`;
     }
   }
   async function loadIndex() {

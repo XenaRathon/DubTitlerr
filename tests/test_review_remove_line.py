@@ -1073,3 +1073,6 @@ def test_a_queue_side_remove_stores_the_line_end_and_keeps_the_card_correction(t
     episode = review_server.handle_episode(stem)
     assert episode["stale_changes"] == []
     assert episode["review"]["can_declare"], episode["review"]
+    # Restoring the line brings the kept correction back.
+    assert review_server.handle_restore(stem, episode["removals"][0]["id"])["restored"]
+    assert [line["text"] for line in review_server.handle_episode(stem)["lines"]] == ["Sing on.", "keep this line"]
