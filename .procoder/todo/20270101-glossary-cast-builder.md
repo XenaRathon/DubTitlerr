@@ -3,7 +3,7 @@
 Status: open
 Created: 2027-01-01
 Type: code
-Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
+Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer2), critic: (dubtitlerr-critic)
 Owns: tools/, tests/, changelog.d/
 Review: full
 Route: none
