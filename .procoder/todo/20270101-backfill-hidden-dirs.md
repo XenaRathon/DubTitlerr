@@ -1,6 +1,6 @@
 # fix(publish): the backfill list treats a hidden folder as a show (#276)
 
-Status: open
+Status: closed 2027-01-01
 Created: 2027-01-01
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer2), critic: (dubtitlerr-critic)
@@ -16,11 +16,37 @@ Change 2027-01-01 (lead): a folder whose name starts with a dot is skipped only 
 
 ## Acceptance criteria
 
-- [ ] A hidden folder is neither listed nor published; a test fails without the change.
-- [ ] A `#` folder, and a dot folder with a {tvdb-N} tag, are still listed.
-- [ ] `procoder check` has no blocking finding and the test suite passes.
+- [x] A hidden folder is neither listed nor published; a test fails without the change.
+- [x] A `#` folder, and a dot folder with a {tvdb-N} tag, are still listed.
+- [x] `procoder check` has no blocking finding and the test suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=3374a975e0fc532e347dd648f628a0f4c16bcfd6a46390b66e32a19953c3287d -->
+
+Head: c88c665fc5ddd5af0d855c4228f2ea982c762003
+Criteria sha256: 2f2ff34613d6bbda8809a798e910274d4aee8834e034ad40e09fc126e3a775af
+
+- reviewer: dubtitlerr-reviewer2; review_sha c88c665fc5ddd5af0d855c4228f2ea982c762003; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20270101-backfill-hidden-dirs/reviewer-c88c665.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53208577372/job/164771890905 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53208577372/job/164771890876 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53208577372/job/164771890562 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/164772072432                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53208580927/job/164771895513 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53208580927/job/164771895041 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53208580927/job/164771895359 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53208580927/job/164771895373 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53208580927/job/164771895382 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53208580927/job/164771895335 |
+
+<!-- close-gate:end -->
 
 ## Result
 
