@@ -1,5 +1,6 @@
 """#276: a dot folder with no TVDB tag (a recycle bin) is not a show, and nothing in it is published."""
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -112,28 +113,34 @@ def test_a_library_that_sits_under_a_dot_folder_is_still_walked(tmp_path):
 
 # A dot folder with a TVDB tag is a real show, such as the .hack series (#276).
 TAGGED = ".invented Sign (2002) {tvdb-1}"
+# Such a library names its episodes after the series, so the files start with a dot too.
+TAGGED_EP = ".invented Sign (2002) - S01E01"
 
 
 def test_backfill_list_and_a_real_backfill_keep_a_tagged_dot_show(tmp_path):
     bare, subs = _seeded_checkout(tmp_path)
-    _episode(tmp_path / "media", TAGGED, "Season 01", "Invented - S01E01")
+    _episode(tmp_path / "media", TAGGED, "Season 01", TAGGED_EP)
 
     listed = _publish(tmp_path, subs, "--backfill")
-    assert "Invented - S01E01" in listed.stdout
+    assert TAGGED_EP in listed.stdout
 
     _publish(tmp_path, subs, "--backfill", PUBLISH_APPLY="1", SHOWS=TAGGED)
-    assert f"subtitles/{TAGGED}/Season 01/Invented - S01E01.srt" in _remote_files(bare)
+    assert f"subtitles/{TAGGED}/Season 01/{TAGGED_EP}.srt" in _remote_files(bare)
 
 
 def test_the_scheduled_publisher_publishes_a_tagged_dot_show(tmp_path):
     bare, subs = _seeded_checkout(tmp_path)
-    _episode(tmp_path / "media", TAGGED, "Season 01", "Invented - S01E01", stamped=True)
+    _episode(tmp_path / "media", TAGGED, "Season 01", TAGGED_EP, stamped=True)
 
     _publish(tmp_path, subs, PUBLISH_APPLY="1")
 
     files = _remote_files(bare)
-    assert f"subtitles/{TAGGED}/Season 01/Invented - S01E01.srt" in files
+    assert f"subtitles/{TAGGED}/Season 01/{TAGGED_EP}.srt" in files
     assert f"manifest/{TAGGED}.json" in files
+    manifest = subprocess.run(
+        ["git", "-C", str(bare), "show", f"HEAD:manifest/{TAGGED}.json"], capture_output=True, text=True, check=True
+    ).stdout
+    assert [entry["episode_title"] for entry in json.loads(manifest)] == [TAGGED_EP]
 
 
 def test_a_tagged_dot_folder_inside_a_show_is_walked(tmp_path):
