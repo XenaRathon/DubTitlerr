@@ -1,0 +1,107 @@
+"""#276: a folder whose name starts with a dot (a recycle bin) is not a show, and nothing in it is published."""
+
+import os
+import subprocess
+from pathlib import Path
+
+import common
+from tests.test_export_subtitles import _mark_finished_sidecar, _run_publish, _seeded_checkout
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HIDDEN = ".recycle"
+
+
+def _episode(media, *parts, stamped=False):
+    """A publishable episode: a finished sidecar for the backfill, or a stamp for the scheduled run."""
+    ep = media.joinpath(*parts)
+    ep.parent.mkdir(parents=True, exist_ok=True)
+    stem = str(ep)
+    Path(stem + ".mkv").write_bytes(b"x")
+    Path(stem + common.output_suffix() + ".srt").write_text("1\n00:00:00,000 --> 00:00:02,000\nOur sidecar\n", encoding="utf-8")
+    if stamped:
+        common.write_stamp(
+            stem + common.STAMP_SUFFIX, stem + ".mkv", mode="sidecar", sidecar=ep.name + common.output_suffix() + ".srt"
+        )
+    else:
+        _mark_finished_sidecar(stem)
+    return stem
+
+
+def _publish(tmp_path, subs, *args, **env):
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir(exist_ok=True)
+    proc = _run_publish(subs, tmp_path, extra_args=args, APP_DIR=REPO, DECISIONS_DIR=str(decisions_dir), **env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return proc
+
+
+def _remote_files(bare):
+    return subprocess.run(
+        ["git", "-C", str(bare), "ls-tree", "-r", "--name-only", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+
+
+def test_backfill_list_leaves_out_a_hidden_folder_and_keeps_a_hash_folder(tmp_path):
+    _, subs = _seeded_checkout(tmp_path)
+    media = tmp_path / "media"
+    _episode(media, HIDDEN, "Season 01", "Binned - S01E01")
+    _episode(media, "#Invented Show", "Season 01", "Invented - S01E01")
+
+    proc = _publish(tmp_path, subs, "--backfill")
+
+    assert "Invented - S01E01" in proc.stdout
+    assert "Binned" not in proc.stdout
+    assert f"{HIDDEN} |" not in proc.stdout
+
+
+def test_a_real_backfill_named_a_hidden_folder_publishes_nothing_and_says_so(tmp_path):
+    bare, subs = _seeded_checkout(tmp_path)
+    _episode(tmp_path / "media", HIDDEN, "Season 01", "Binned - S01E01")
+
+    proc = _publish(tmp_path, subs, "--backfill", PUBLISH_APPLY="1", SHOWS=HIDDEN)
+
+    assert _remote_files(bare) == ["README.md"]
+    assert "hidden folder" in proc.stdout + proc.stderr
+
+
+def test_the_scheduled_publisher_does_not_walk_a_hidden_folder(tmp_path):
+    bare, subs = _seeded_checkout(tmp_path)
+    media = tmp_path / "media"
+    _episode(media, HIDDEN, "Season 01", "Binned - S01E01", stamped=True)
+    _episode(media, "#Invented Show", "Season 01", "Invented - S01E01", stamped=True)
+
+    proc = _publish(tmp_path, subs, PUBLISH_APPLY="1")
+
+    files = _remote_files(bare)
+    assert "subtitles/#Invented Show/Season 01/Invented - S01E01.srt" in files
+    assert not [name for name in files if HIDDEN in name]
+    assert "Binned" not in proc.stdout
+
+
+def test_a_hidden_folder_inside_a_show_is_not_walked_for_completed_episodes(tmp_path):
+    import tools.export_subtitles as es
+
+    kept = _episode(tmp_path, "Invented Show", "Season 01", "Invented - S01E01", stamped=True)
+    _episode(tmp_path, "Invented Show", HIDDEN, "Invented - S01E02", stamped=True)
+
+    assert es.completed_episodes("Invented Show", str(tmp_path)) == [kept]
+
+
+def test_a_hidden_folder_inside_a_show_is_not_walked_for_the_backfill(tmp_path):
+    import tools.export_subtitles as es
+
+    _episode(tmp_path, "Invented Show", "Season 01", "Invented - S01E01")
+    _episode(tmp_path, "Invented Show", HIDDEN, "Invented - S01E02")
+
+    rows = es.backfill_candidates("Invented Show", str(tmp_path), stream_probe=lambda video: [])
+
+    assert [row["episode"] for row in rows] == ["Invented - S01E01"]
+
+
+def test_a_library_that_sits_under_a_dot_folder_is_still_walked(tmp_path):
+    import tools.export_subtitles as es
+
+    media = tmp_path / ".mounts" / "media"
+    kept = _episode(media, "Invented Show", "Season 01", "Invented - S01E01", stamped=True)
+
+    assert es.completed_episodes("Invented Show", str(media)) == [kept]

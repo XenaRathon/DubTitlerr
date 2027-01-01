@@ -34,6 +34,8 @@
 #   MEDIA_ROOT     library root (default /media/Anime Library)
 #   DECISIONS_DIR  decision stores, for the reviewed/unreviewed status field
 #   SHOWS          newline-separated show directory names (default: all)
+#
+# A folder whose name starts with a dot (a recycle bin) is never listed or published, named in SHOWS or not.
 #   PUBLISH_APPLY  set to 1 to commit and push; unset = dry run
 #
 # ONE WRITER: the submission job (tools/submission_job.py) publishes to the same repository. With
@@ -134,7 +136,7 @@ trap 'cleanup; exit 1' HUP INT TERM
 
 shows="${SHOWS:-}"
 if [ -z "$shows" ]; then
-	find "$MEDIA_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort >"$shows_file"
+	find "$MEDIA_ROOT" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' | sort >"$shows_file"
 else
 	printf '%s\n' "$shows" >"$shows_file"
 fi

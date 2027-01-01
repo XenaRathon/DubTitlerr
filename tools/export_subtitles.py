@@ -323,19 +323,33 @@ def _stamp_is_exportable(stamp: dict | None, video: str, *, allow_older_text: bo
     return True
 
 
+def _is_hidden(name: str) -> bool:
+    """A folder whose name starts with a dot (a recycle bin, a sync tool's state) is not a show or part of one (#276)."""
+    return name.startswith(".")
+
+
+def _walk_show(show_dir: str):
+    """`os.walk` of one show folder that never enters a hidden folder."""
+    for root, dirs, files in os.walk(show_dir):
+        dirs[:] = [d for d in dirs if not _is_hidden(d)]
+        yield root, dirs, files
+
+
 def completed_episodes(show: str, media_root: str, store: dict | None = None) -> list:
     """Every stem in `show` whose stamp describes the current video, records a delivery mode
     (mux or sidecar) and is current in both build tiers -- plus an older-text-version stamp
     when a human review changed that episode's text (``store`` supplies the verdicts). ONE
     `os.walk`, of `media_root/<show>` only: the publisher calls this once per show, and
     review_server measures a library walk at 297s for 989 episodes over a network mount. A
-    show folder that is a symlink, or a name that would leave the library, yields nothing."""
+    show folder that is a symlink or hidden, or a name that would leave the library, yields nothing."""
+    if _is_hidden(show):
+        return []
     try:
         show_dir = _safe_join_under(media_root, show)  # os.walk would follow a symlink given as its top
     except ValueError:
         return []
     stems = []
-    for root, _dirs, files in os.walk(show_dir):
+    for root, _dirs, files in _walk_show(show_dir):
         for filename in files:
             if not filename.endswith(STAMP_SUFFIX):
                 continue
@@ -1994,12 +2008,14 @@ def backfill_candidates(
     carries human review is listed as `skipped`."""
     if stream_probe is None:
         stream_probe = subtitle_stream_infos
+    if _is_hidden(show):
+        return []
     try:
         show_dir = _safe_join_under(media_root, show)  # the same one-show walk as completed_episodes
     except ValueError:
         return []
     videos = {}
-    for root, _dirs, files in os.walk(show_dir):
+    for root, _dirs, files in _walk_show(show_dir):
         for filename in files:
             stem_name, ext = os.path.splitext(filename)
             lower_ext = ext.lower()
@@ -2319,6 +2335,11 @@ def main(argv=None):
     # The list too: without them it cannot tell what is published or what the export would refuse.
     if not args.out or not args.manifest:
         parser.error("--out and --manifest are required")
+
+    # Before anything is read or swept. Said aloud: a show whose real name starts with a dot is skipped too.
+    if _is_hidden(args.show):
+        print(f"export: {args.show}: hidden folder, skipped")
+        return 0
 
     backfilling = args.backfill or args.backfill_list
     if backfilling:
