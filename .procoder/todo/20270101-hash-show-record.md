@@ -20,3 +20,32 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-520, branch fix/hash-show-record.
 - [ ] `procoder check` has no blocking finding and the test suite passes.
 
 ## Evidence
+
+## Result
+
+Done: a show with `#` or `?` in its name now keeps its checked-lines record. The walkers (#521) were read only: all four enter hidden folders. Committed on `fix/hash-show-record`, not pushed.
+
+### What changed (#520)
+
+- `review_record.py`: `#` and `?` are now ordinary characters in a record path. Traversal, absolute paths, backslashes, NUL, encoded traversal and invisible characters are still refused. The same rule now lets the submission intake take contributions for these shows.
+- The manifest pointer holds the file's repository name as written, as `files.*.path` already does. The one link built from it, `contribute.py` line 343, percent-encodes each part (read, not run against GitHub).
+- `docs/wiki/Reference.md`, `changelog.d/hash-show-record.md`, tests. One older test used `#` as its example of a name with no record; it now uses an emoji variation selector.
+- An episode already published gets its record when it is next rebuilt, or on the next export run if a saved verdict checks one of its lines (`tools/export_subtitles.py`, `_check_published_lines`; read, not run). An unchanged episode with no verdict stays without one.
+
+### Evidence
+
+- `#` / `?` show published with its record (verified): `test_a_show_with_a_hash_or_question_mark_keeps_its_checked_lines_record` (3 names). With the old `review_record.py`, it and `test_a_hash_or_question_mark_is_part_of_a_name` fail (5 cases).
+- Unsafe keys refused (verified): `test_a_hash_or_question_mark_does_not_carry_an_unsafe_key_through` and `test_a_key_with_a_hash_or_question_mark_still_has_three_parts`, beside the older unsafe-path tests.
+- Gate and tests (verified): `procoder check`: 0 blocking. `pytest -n auto` with 8 workers: 9697 passed, 2 skipped. `ruff check .` passes.
+
+### Walkers (#521, read only, nothing run)
+
+- `mine_glossary.py`: **enters**. Line 501 prunes only the names in `data/extras.txt`, none of which is hidden, so `.recycle` or `#recycle` inside a show folder is walked and its videos are mined.
+- `glossary_acquire.py`: **enters**. Line 233 walks with no pruning at all (`_dns` is unused), so subtitle and conf text in a hidden folder is read.
+- `mux.py`: **enters**. Line 1866 (videos, when run with no paths) and lines 244 and 301 (backup pruning) do not prune. The backup walks act only on the program's own hidden backup files.
+- `repair.py`: **enters**. Line 2474 walks with no pruning (when run with no paths).
+- In the normal merge pass, `mux.py` and `repair.py` get explicit paths, but those come from `merge_pass.sh` lines 294 and 298, which `find` sidecars with no pruning. So a recycled episode that kept its sidecar would still be processed.
+
+### Escalations
+
+- **Whether the walkers should skip hidden and recycle folders** is a follow-up for #521. A dot-name rule would miss `#recycle`, which is not hidden to the system, so the names would need listing too.
