@@ -1,16 +1,23 @@
 """No library walk enters a recycle, system or untagged hidden folder (#521)."""
 
 import json
+import os
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
+from test_generate_only_re import generate  # stubs faster_whisper before the import
 from test_merge_pass import _gated_run, _stub_app
 
 import common
 import glossary_acquire
 import mine_glossary
 import mux
+import ordering
 import repair
+
+REPO = Path(common.__file__).parent
 
 SKIPPED = [".recycle", ".Trash-1000", "#recycle", "#Recycle", "@eaDir", "$RECYCLE.BIN", "lost+found", ".hack (2002)"]
 KEPT = [".hack (2002) {tvdb-79099}", "#Compass (2025) {tvdb-1}", "Season 01", "Recycle Shop", "@home {tvdb-2}"]
@@ -135,3 +142,47 @@ def test_a_requested_show_is_merged_whatever_its_name(tmp_path, monkeypatch, swe
     assert not (root / "#recycle" / "Old" / "ep01.eng.dubtitles.ass").exists()
     assert (root / "Show" / "ep01.eng.dubtitles.ass").exists() == (sweep == "true")
     assert len([c for c in calls if c.startswith("repair")]) == (2 if sweep == "true" else 1), calls
+
+
+def test_generate_takes_no_video_from_a_skipped_folder(tmp_path, monkeypatch):
+    kept = _tree(tmp_path, ".mkv")
+    seen = []
+    monkeypatch.setattr(sys, "argv", ["generate.py", "--root", str(tmp_path)])
+    monkeypatch.setattr(ordering, "order_files", lambda files, start: seen.extend(files) or files)
+    monkeypatch.setattr(generate, "load_glossary", lambda: None)
+    monkeypatch.setattr(generate, "build_lastrun", lambda *a, **k: {})
+    monkeypatch.setattr(generate, "stamp_valid", lambda stamp, v: True)  # all done: no model is loaded
+    generate.main()
+    assert sorted(p.split("/")[-2] for p in seen) == kept
+
+
+def _progress_count(anime, show):
+    """gen_loop.sh's own count, run without starting the loop."""
+    gen_loop = (REPO / "gen_loop.sh").read_text()
+    functions = ""
+    for name in ("count_files", "progress_count"):
+        start = gen_loop.find(f"\n{name}() {{")
+        if start >= 0:
+            functions += gen_loop[start : gen_loop.index("\n}\n", start) + 3]
+    env = dict(os.environ, ANIME=str(anime), APP_DIR=str(REPO), OUTPUT_ROOT="")
+    script = f'set -e\n{functions}\nprogress_count "$1"'
+    return int(subprocess.run(["/bin/sh", "-c", script, "sh", show], env=env, capture_output=True, text=True, check=True).stdout)
+
+
+@pytest.mark.parametrize("show", ["Some Show", ".hack (2002)"])
+def test_the_progress_count_counts_what_generate_walks(tmp_path, show):
+    for folder in ("Season 01", ".hack (2002) {tvdb-1}", "#recycle", "Season 01/.recycle", "@eaDir", "$RECYCLE.BIN"):
+        d = tmp_path / show / folder
+        d.mkdir(parents=True)
+        (d / "e.eng.dubtitles.srt").write_text("")
+        (d / "f.dubtitles.fail").write_text("")
+    assert _progress_count(tmp_path, show) == 4
+
+
+def test_both_scripts_skip_the_same_folders():
+    def prune(script):
+        text = (REPO / script).read_text()
+        start = text.index("-type d \\( -iname")
+        return text[start : text.index("-prune", start)]
+
+    assert prune("gen_loop.sh") == prune("merge_pass.sh")

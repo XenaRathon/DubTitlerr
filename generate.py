@@ -80,7 +80,6 @@ from common import (
     WORDS_SCHEMA_VERSION,
     WORDS_SUFFIX,
     atomic_write,
-    load_extras,
     out_for,
     read_stamp,
     read_words,
@@ -93,7 +92,6 @@ from common import (
     resolve_ssh_remote as _resolve_ssh_remote,
 )
 
-EXTRA_DIRS = load_extras()  # data/extras.txt is the source (see common.load_extras)
 # V2 C1: where per-show run summaries (<show>.lastrun.json) live -- same GLOSSARY_DIR
 # convention as mine_glossary.py/repair.py, not the per-run GLOSSARY_FILE.
 GLOSS_DIR = os.environ.get("GLOSSARY_DIR", "/config/glossaries")
@@ -3100,8 +3098,7 @@ def main():
         del args[i : i + 2]
     files = []
     if args and args[0] == "--root":
-        for dp, dns, fs in os.walk(args[1]):
-            dns[:] = [d for d in dns if d.lower() not in EXTRA_DIRS]  # prune extras dirs
+        for dp, _dns, fs in common.walk_library(args[1]):  # no extras, recycle or untagged hidden folders (#521)
             for fn in fs:
                 if fn.lower().endswith(VIDEO_EXTS) and not SKIP_FILE_RE.search(fn):
                     files.append(os.path.join(dp, fn))

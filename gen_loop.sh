@@ -62,12 +62,19 @@ check_output_mode() {
 }
 # Crash-resume progress count: built .srt files under OUTPUT_ROOT plus .dubtitles.fail markers beside the media.
 # Without the OUTPUT_ROOT mirror a crash after writing a built srt looks like no progress and the show is marked stalled.
+# Files ending in $1 or $2 under $3 in the folders generate walks: the prune list is merge_pass.sh's find_library (#521).
+count_files() {
+	find "$3" -mindepth 1 \
+		-type d \( -iname '#recycle' -o -iname '@eaDir' -o -iname '[$]RECYCLE.BIN' -o -iname 'lost+found' -o \
+		\( -name '.*' ! -regex '.*/[^/]*{tvdb-[0-9]+}[^/]*' \) \) -prune -o \
+		-type f \( -name "*$1" -o -name "*$2" \) -print 2>/dev/null | wc -l
+}
 progress_count() {
 	_show_dir="$ANIME/$1"
-	_n=$(find "$_show_dir" \( -name "*.eng.dubtitles.srt" -o -name "*.dubtitles.fail" \) 2>/dev/null | wc -l)
+	_n=$(count_files .eng.dubtitles.srt .dubtitles.fail "$_show_dir")
 	_out=$(PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -c "import common,sys; print(common.out_path(sys.argv[1]))" "$_show_dir" </dev/null 2>/dev/null || printf '%s' "$_show_dir")
 	if [ "$_out" != "$_show_dir" ] && [ -d "$_out" ]; then
-		_n=$((_n + $(find "$_out" -type f -name "*.eng.dubtitles.srt" 2>/dev/null | wc -l)))
+		_n=$((_n + $(count_files .eng.dubtitles.srt .eng.dubtitles.srt "$_out")))
 	fi
 	printf '%s\n' "$_n"
 }
