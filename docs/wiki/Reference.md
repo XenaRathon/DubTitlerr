@@ -240,6 +240,11 @@ line for review, and the stage still records `ok`.
 | `WIKI_CACHE_DIR` | `/config/wiki_cache`        | Cached Fandom wiki responses                                                            |
 | `MODEL_DIR`      | `/subgen/models`            | Whisper model directory                                                                 |
 
+**Folders the walks skip.** Mining, term acquisition, repair, mux and the merge pass do not enter extras folders
+(`data/extras.txt`), `#recycle`, `@eaDir`, `$RECYCLE.BIN`, `lost+found`, or a folder whose name starts with a dot, unless
+that name has a `{tvdb-N}` tag. The folder you point them at is scanned whatever its name, and an episode you name is
+processed wherever it is. Pruning old mux backups looks everywhere. The generate loop skips only extras folders.
+
 > **`ANIME_ROOT` and `MERGE_ROOTS` have different defaults.** The generate loop defaults to
 > `/media/Anime Library` and the merge pass to `/data/Media/Anime Library`. Set both
 > explicitly; do not rely on either default lining up with the other.

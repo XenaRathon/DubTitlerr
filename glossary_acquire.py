@@ -37,7 +37,7 @@ import glossary
 import glossary_verify
 import mine_glossary
 import ordering
-from common import find_video, llm_chat, log, media_path, out_path, stop_requested
+from common import find_video, llm_chat, log, media_path, out_path, stop_requested, walk_library
 
 _DISAMBIG_RE = re.compile(r"\s*\([^)]*\)\s*$")
 _REDUCE_RE = re.compile("[\\s" + chr(0x27) + chr(0x2019) + "-]")
@@ -230,7 +230,7 @@ def _iter_episode_texts(show_dir: str):
     for walk_root in dict.fromkeys((show_dir, out_path(show_dir))):
         if not os.path.isdir(walk_root):
             continue
-        for dp, _dns, fs in os.walk(walk_root):
+        for dp, _dns, fs in walk_library(walk_root):
             for fn in sorted(fs):
                 if fn.endswith(CONF_SUFFIX):
                     path = os.path.join(dp, fn)
