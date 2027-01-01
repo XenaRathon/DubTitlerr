@@ -323,6 +323,19 @@ def _stamp_is_exportable(stamp: dict | None, video: str, *, allow_older_text: bo
     return True
 
 
+def _is_hidden(name: str) -> bool:
+    """A folder whose name starts with a dot (a recycle bin, a sync tool's state) is not a show or part of one, unless
+    it carries a TVDB tag: `.hack` and its like are real shows (#276). publish_subtitles.sh applies the same rule."""
+    return name.startswith(".") and not re.search(r"\{tvdb-[0-9]+\}", name)
+
+
+def _walk_show(show_dir: str):
+    """`os.walk` of one show folder that never enters a hidden folder."""
+    for root, dirs, files in os.walk(show_dir):
+        dirs[:] = [d for d in dirs if not _is_hidden(d)]
+        yield root, dirs, files
+
+
 def completed_episodes(show: str, media_root: str, store: dict | None = None) -> list:
     """Every stem in `show` whose stamp describes the current video, records a delivery mode
     (mux or sidecar) and is current in both build tiers -- plus an older-text-version stamp
@@ -335,7 +348,7 @@ def completed_episodes(show: str, media_root: str, store: dict | None = None) ->
     except ValueError:
         return []
     stems = []
-    for root, _dirs, files in os.walk(show_dir):
+    for root, _dirs, files in _walk_show(show_dir):
         for filename in files:
             if not filename.endswith(STAMP_SUFFIX):
                 continue
@@ -1999,7 +2012,7 @@ def backfill_candidates(
     except ValueError:
         return []
     videos = {}
-    for root, _dirs, files in os.walk(show_dir):
+    for root, _dirs, files in _walk_show(show_dir):
         for filename in files:
             stem_name, ext = os.path.splitext(filename)
             lower_ext = ext.lower()
@@ -2319,6 +2332,11 @@ def main(argv=None):
     # The list too: without them it cannot tell what is published or what the export would refuse.
     if not args.out or not args.manifest:
         parser.error("--out and --manifest are required")
+
+    # Before anything is read or swept. Said aloud, so a dot show missing its TVDB tag is not skipped in silence.
+    if _is_hidden(args.show):
+        print(f"export: {args.show}: hidden folder, skipped")
+        return 0
 
     backfilling = args.backfill or args.backfill_list
     if backfilling:

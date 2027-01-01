@@ -36,6 +36,9 @@
 #   SHOWS          newline-separated show directory names (default: all)
 #   PUBLISH_APPLY  set to 1 to commit and push; unset = dry run
 #
+# A folder whose name starts with a dot and carries no {tvdb-<digits>} tag (a recycle bin) is never listed or
+# published, named in SHOWS or not. A tagged one is a real show (.hack) and is treated like any other.
+#
 # ONE WRITER: the submission job (tools/submission_job.py) publishes to the same repository. With
 # --state-dir, this script takes the job's own lock, <state-dir>/job.lock, before it fetches and
 # holds it until it exits, waiting up to 30 minutes for a running job. A lock it was given and
@@ -134,7 +137,8 @@ trap 'cleanup; exit 1' HUP INT TERM
 
 shows="${SHOWS:-}"
 if [ -z "$shows" ]; then
-	find "$MEDIA_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort >"$shows_file"
+	find "$MEDIA_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' |
+		awk '!/^[.]/ || /[{]tvdb-[0-9]+[}]/' | sort >"$shows_file"
 else
 	printf '%s\n' "$shows" >"$shows_file"
 fi
