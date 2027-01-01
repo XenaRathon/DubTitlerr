@@ -30,3 +30,8 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-cipar, branch ci/parallel-tests. 
 1. Changed `.github/workflows/ci.yml` lines 38 and 40: `pip install pytest pytest-xdist pysubs2 jellyfish` and `pytest -n auto`. Nothing else changed.
 2. Evidence: see the criteria above. The suite passes locally in parallel when the venv bin is first on PATH.
 3. Escalation: none.
+
+## Review
+
+069c3f3 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261231-ci-parallel/reviewer-069c3f3.json
+criteria 2/2 met
