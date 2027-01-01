@@ -46,10 +46,10 @@ Choices made, to check:
 - No walk mines, repairs or muxes inside such a folder (verified): one test each for mining, acquisition, mux, repair and the merge pass in `tests/test_skip_recycle_folders.py`. With those five files as on `main` and the new rule kept, all five fail.
 - Tagged dot and `#` shows still processed, and backup pruning works (verified): the same tests keep `.hack (2002) {tvdb-79099}` and `#Compass {tvdb-1}`; `test_backups_are_pruned_wherever_they_are`; `test_a_requested_show_is_merged_whatever_its_name`, with the library sweep off and on (the sweep-on case failed until the second commit).
 - Gate and tests (verified): `procoder check` 0 blocking, and the commit ran only after it passed. `pytest -n auto` with 8 workers: 9704 passed, 2 skipped. `ruff check .`, `shellcheck` and `shfmt -d` pass on `merge_pass.sh` and `gen_loop.sh`.
-- Not run against a real library. The merge pass test uses GNU `find` on this machine, not the image's (unverified).
+- Not run against a real library. The tests use this machine's GNU `find`; the image's is GNU too, as its base installs with `apt-get` (`Dockerfile.builder` lines 12 and 29; read, not run).
 
 ### Escalations
 
-- **A limit:** a show listed in `anime_order.txt` whose folder is an untagged dot name is still transcribed by `gen_loop.sh` (that names the show) but not merged by the sweep. A `{tvdb-N}` tag, or a run request, merges it.
+- **A limit:** a show listed in `anime_order.txt` whose folder is an untagged dot name is still transcribed by `gen_loop.sh` (that names the show) but not merged by the sweep. A `{tvdb-N}` tag, or a run request, merges it. Also, a request for an episode inside an untagged hidden folder within a show does not transcribe it: requests reach `generate.py` as the show folder plus a filter (`gen_loop.sh` line 335), and the walk prunes first.
 - **Other walks still unfiltered**, outside this task's files: `dub_signs_merge.py` line 1045 (direct runs only; the merge pass gives it explicit paths), `review_server.py` line 418, `review_apply.py` lines 256 and 1209, `glossary_verify.py` lines 1975 and 2082.
 - **The publisher's show list** (`tools/publish_subtitles.sh` line 137) takes every top-level folder, recycle and hidden ones included.
