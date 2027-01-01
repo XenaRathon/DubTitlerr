@@ -35,9 +35,9 @@ jobs:
       # test module fails at collection and this job never really ran. faster_whisper is
       # stubbed in tests (test_generate) and webrtcvad is monkeypatched (test_vad), so
       # neither is installed here.
-      - run: pip install pytest pysubs2 jellyfish
+      - run: pip install pytest pytest-xdist pysubs2 jellyfish
       # pyproject's [tool.pytest.ini_options] already sets addopts = "-q" and testpaths.
-      - run: pytest
+      - run: pytest -n auto
 
   lint:
     runs-on: ubuntu-latest
