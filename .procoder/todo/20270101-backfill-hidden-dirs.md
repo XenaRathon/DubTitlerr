@@ -19,3 +19,29 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-hidden, branch fix/backfill-hidde
 - [ ] `procoder check` has no blocking finding and the test suite passes.
 
 ## Evidence
+
+## Result
+
+Done. Hidden folders are no longer listed or published, and `#` folders still are. Commit `65fe12c5` on `fix/backfill-hidden-dirs`, not pushed.
+
+The scheduled publisher did walk hidden folders: the unit runs `publish_subtitles.sh` with no argument, which built its show list from every top-level folder. The same rule now applies there.
+
+### What changed
+
+- `tools/publish_subtitles.sh`: the show list skips top-level folders whose name starts with a dot.
+- `tools/export_subtitles.py`: a hidden `--show` (also one named in `SHOWS`) is skipped with `hidden folder, skipped`, and neither the scheduled walk nor the backfill walk enters a hidden folder inside a show.
+- `tests/test_hidden_folders.py`: six tests.
+- `changelog.d/hidden-folders.md`: a Fixed entry.
+
+### Evidence
+
+- Hidden folder neither listed nor published, test fails without the change: `python -m pytest tests/test_hidden_folders.py` before the fix gave 5 failures (dry-run list, real backfill with `SHOWS` naming the folder, scheduled run, and a hidden folder inside a show for each of the two walks); after it, 6 passed. The sixth, a library that itself sits under a dot folder, passed before and after: it guards against over-skipping.
+- `#` folder still listed: the dry-run test and the scheduled-run test both assert on a `#Invented Show`. This is a regression guard; the old code listed it too.
+- Gate and tests: `python -m pytest -n auto` with 8 workers gave 9683 passed, 2 skipped, exit 0 (run before a format-only change to the new test file, whose 6 tests were run again after it). `ruff check .` passed. `procoder check` on the four changed files: 4 clean, 0 unformatted, 0 blocking (21 info findings). `lint-scripts`: no changed script to lint.
+
+### Escalations
+
+1. **A real show whose name starts with a dot is now skipped** (the `.hack` titles are the obvious case). This follows the rule in the Description; renaming the folder publishes it. The changelog entry says so. Without `SHOWS`, the top-level skip is silent.
+2. **`#` shows are published without a checked-lines record** (existing behaviour, not changed here). The export prints `publishing with no checked-lines record: episode_key is not a safe public path`, because `review_record.py:373` rejects `#` and `?` in a record path. That file is outside `Owns:`. Worth an issue if `#` shows should carry the record.
+3. **Anything already published from a hidden folder stays in the public repository.** Removing it is a deletion; I did not look for any or remove any.
+4. **Other library walkers were not changed or checked** (outside `Owns:`), for example `mine_glossary.py:500`, `glossary_acquire.py:233`, `mux.py:244` and `repair.py:2474`. Whether the pipeline processes recycle folders is unverified.
