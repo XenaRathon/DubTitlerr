@@ -52,3 +52,10 @@ Done: a show with `#` or `?` in its name now keeps its checked-lines record. The
 ### Escalations
 
 - **Whether the walkers should skip hidden and recycle folders** is a follow-up for #521. A dot-name rule would miss `#recycle`, which is not hidden to the system, so the names would need listing too.
+
+## Review
+
+f72937a critic @ dubtitlerr-critic: PASS, verdict file reviews/20270101-hash-show-record/critic-f72937a.json
+criteria 4/4 met
+prior findings: env-suite confirmed, gate-note confirmed
+1. [N1] `review_record.py:376` — info: Targeted pytest (386 passed) and `ruff check` ran green here; did not re-run the full ~9,697-test suite or `procoder check` in this sandbox. `reviewer-f72937a.json`'s `/tmp/review-run.yfOCGl` log is not present here.
