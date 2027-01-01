@@ -23,13 +23,15 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-521, branch fix/skip-recycle-fold
 
 ## Result
 
-Done: mining, term acquisition, repair, mux and the merge pass now skip recycle and untagged hidden folders. The generate loop does not yet, because `generate.py` is outside `Owns:`. Committed on `fix/skip-recycle-folders`, not pushed.
+Done: transcription, mining, term acquisition, repair, mux and the merge pass now skip recycle and untagged hidden folders. Committed on `fix/skip-recycle-folders`, not pushed.
 
 ### What changed
 
 - `common.py`: one rule, `skipped_dir`, and `walk_library` on top of it. Skipped: the extras names (`data/extras.txt`), `#recycle`, `@eaDir`, `$RECYCLE.BIN`, `lost+found`, and a dot name with no `{tvdb-<digits>}` tag. Only folders a walk finds are tested, never the one it was given.
 - `mine_glossary.py`, `glossary_acquire.py`, `mux.py` (video walk), `repair.py` use it.
 - `merge_pass.sh`: `find_library` does the same for its sidecar, done-stamp and stage-record lists. Extras there are still dropped by `PATTERN`. With the library sweep on, a requested show the sweep would not enter is scanned by name.
+- `generate.py` (`--root` walk) uses `walk_library`. `gen_loop.sh`'s `progress_count` counts through `count_files`, with the same prune list as `merge_pass.sh`.
+- `changelog.d/skip-recycle-folders.md` had literal `\n` in place of newlines (reviewer-2aa20b3); it is rewritten, and `scripts/changelog_fold.py --version 0.0.0 --date 2027-01-01 --dry-run` now exits 0.
 - `docs/wiki/Reference.md`, `changelog.d/skip-recycle-folders.md`, `tests/test_skip_recycle_folders.py`.
 
 Choices made, to check:
@@ -40,14 +42,14 @@ Choices made, to check:
 
 ### Evidence
 
+- Generate step and progress count (verified): `test_generate_takes_no_video_from_a_skipped_folder`, `test_the_progress_count_counts_what_generate_walks` and `test_both_scripts_skip_the_same_folders` failed before this change.
 - No walk mines, repairs or muxes inside such a folder (verified): one test each for mining, acquisition, mux, repair and the merge pass in `tests/test_skip_recycle_folders.py`. With those five files as on `main` and the new rule kept, all five fail.
 - Tagged dot and `#` shows still processed, and backup pruning works (verified): the same tests keep `.hack (2002) {tvdb-79099}` and `#Compass {tvdb-1}`; `test_backups_are_pruned_wherever_they_are`; `test_a_requested_show_is_merged_whatever_its_name`, with the library sweep off and on (the sweep-on case failed until the second commit).
-- Gate and tests (verified): `procoder check` 0 blocking, and the commit ran only after it passed. `pytest -n auto` with 8 workers: 9700 passed, 2 skipped. `ruff check .`, `shellcheck merge_pass.sh` and `shfmt -d merge_pass.sh` pass.
+- Gate and tests (verified): `procoder check` 0 blocking, and the commit ran only after it passed. `pytest -n auto` with 8 workers: 9704 passed, 2 skipped. `ruff check .`, `shellcheck` and `shfmt -d` pass on `merge_pass.sh` and `gen_loop.sh`.
 - Not run against a real library. The merge pass test uses GNU `find` on this machine, not the image's (unverified).
 
 ### Escalations
 
-- **A limit:** a show listed in `anime_order.txt` whose folder is an untagged dot name is still transcribed by `gen_loop.sh` but no longer merged by the sweep, as the rule says. A `{tvdb-N}` tag, or a run request, merges it.
-- **The generate step walks too and still transcribes recycled and hidden videos** (`generate.py` line 3103 prunes extras only). The merge pass now leaves those subtitles unmerged, so the transcription is wasted. Fix: use `common.walk_library` there, and give `gen_loop.sh`'s `progress_count` `find` (lines 67 and 70) the same rule in that change. I left `gen_loop.sh` alone because its count has to match what generate walks.
+- **A limit:** a show listed in `anime_order.txt` whose folder is an untagged dot name is still transcribed by `gen_loop.sh` (that names the show) but not merged by the sweep. A `{tvdb-N}` tag, or a run request, merges it.
 - **Other walks still unfiltered**, outside this task's files: `dub_signs_merge.py` line 1045 (direct runs only; the merge pass gives it explicit paths), `review_server.py` line 418, `review_apply.py` lines 256 and 1209, `glossary_verify.py` lines 1975 and 2082.
 - **The publisher's show list** (`tools/publish_subtitles.sh` line 137) takes every top-level folder, recycle and hidden ones included.
