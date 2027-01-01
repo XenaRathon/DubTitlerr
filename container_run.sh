@@ -65,15 +65,17 @@ fi
 child_pid=
 stop_now=0
 launching=0
+kill_ticks=40 # 0.2 s each: how long kill_child waits after TERM; the review loop raises it
 # shellcheck disable=SC2329 # called from the loop subshells' TERM traps, not by name in the script
 kill_child() {
 	trap '' TERM # a second TERM must not restart the deadline below
 	if [ -n "$child_pid" ]; then
 		kill -TERM "$child_pid" 2>/dev/null
-		# A child that ignores TERM is killed after 8 s, so the supervisor still exits inside
-		# `docker stop`'s default 10 s grace. This also bounds the die path's waits below.
+		# A child that ignores TERM is killed after kill_ticks, so the supervisor still exits:
+		# after 8 s inside `docker stop`'s default 10 s grace, the review server after 13 s.
+		# This also bounds the die path's waits below.
 		_waited=0
-		while kill -0 "$child_pid" 2>/dev/null && [ "$_waited" -lt 40 ]; do
+		while kill -0 "$child_pid" 2>/dev/null && [ "$_waited" -lt "$kill_ticks" ]; do
 			sleep 0.2
 			_waited=$((_waited + 1))
 		done
@@ -168,6 +170,8 @@ run_review_server() {
 (
 	while :; do
 		if stop_requested; then break; fi
+		# Above the server's drain of in-flight writes (review_server.SHUTDOWN_DRAIN_S, 10 s) and the exit around it.
+		kill_ticks=65
 		# Installed before the server starts, so a TERM during launch kills and reaps
 		# the server instead of orphaning it.
 		trap on_term TERM
@@ -205,7 +209,7 @@ if stop_requested; then
 		kill -0 "$merge_pid" 2>/dev/null || break
 	done
 	# The review server drains its in-flight writes; do not let PID 1 exit first, which would
-	# cut that drain off. The loop's trap kills a server still running after 8 s (kill_child);
+	# cut that drain off. The loop's trap kills a server still running after 13 s (kill_child);
 	# this cap is only a safety net.
 	_waited=0
 	while kill -0 "$review_pid" 2>/dev/null && [ "$_waited" -lt 75 ]; do
