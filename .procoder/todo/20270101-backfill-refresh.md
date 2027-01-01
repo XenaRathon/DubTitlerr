@@ -23,7 +23,7 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-backfill, branch feat/publish-bac
 
 ## Result
 
-Done. `origin/main` (`eb3bf1fc`) is merged and the backfill is now limited to shows with nothing published. Commits `318c72ed` (merge), `10eade54` and `0b6432ee`; nothing pushed. No run against a real library or repository.
+Done. `origin/main` (`eb3bf1fc`) is merged and the backfill is now limited to shows with nothing published. Commits `318c72ed` (merge), `10eade54`, `0b6432ee` and the review fix; nothing pushed. No run against a real library or repository.
 
 **Main already contains the backfill.** PR #294 merged this branch on 2026-12-29 (`d7e7a1fa`), so "the code stays unmerged" is true only of today's changes. `main`'s protections (contributed, blocked, reviewed and downloaded files) came with the merge unchanged.
 
@@ -34,9 +34,15 @@ Done. `origin/main` (`eb3bf1fc`) is merged and the backfill is now limited to sh
 - `tests/test_export_subtitles.py`: new cases for the above. The shared export helper now switches the show-level check off for backfill runs, so the older per-entry protection tests still reach that layer.
 - `docs/wiki/Reference.md`, `changelog.d/backfill-one-show.md` (with `### Contract changes`).
 
+### Review fixes (reviewer-1395712)
+
+- F1: `--backfill-list` now requires `--out` and `--manifest` and exits 2 without them, listing nothing. Before, it listed a published show's episodes as candidates and did not check what the export would refuse. `test_backfill_list_refuses_to_list_what_it_cannot_check` (neither, `--out` only, `--manifest` only) failed without the fix.
+- N1: the list always has the `files` column. `test_backfill_list_has_the_files_column_when_nothing_would_be_pushed` (no candidates, all skipped) failed without the fix.
+- Two older tests were updated: one now passes both options, one reads the status cell instead of the line's end.
+
 ### Evidence
 
-- Branch contains `origin/main`, suite passes: `python -m pytest -n auto`, 8 workers: 9632 passed, 2 skipped. `ruff check .`, `shellcheck` and `shfmt -d` on the script pass. `procoder check` on the 6 changed files: 0 unformatted, 0 blocking.
+- Branch contains `origin/main`, suite passes: `python -m pytest -n auto`, 8 workers: 9637 passed, 2 skipped (after the review fix). `ruff check .`, `shellcheck` and `shfmt -d` on the script pass (the script is unchanged by the review fix). `procoder check` on the changed code, test and doc files: 0 blocking.
 - A published show is skipped: `test_backfill_leaves_a_show_with_anything_published` (8 cases), `test_publish_backfill_apply_makes_no_commit_for_a_published_show`, `test_publish_backfill_dry_run_judges_published_by_what_git_holds_not_the_checked_out_files`.
 - Never `reviewed`: `test_plan_backfill_publishes_only_own_subtitles_and_never_reviewed` and `test_publish_backfill_apply_publishes_own_candidates_never_reviewed_and_scheduled_does_not` pass.
 - Dry run writes nothing and lists per episode: `test_backfill_list_names_the_files_a_real_run_would_push_and_what_it_would_refuse`, `test_publish_backfill_dry_run_lists_without_changing_the_checkout_or_git`.
