@@ -38,11 +38,12 @@ Done. `origin/main` (`eb3bf1fc`) is merged and the backfill is now limited to sh
 
 - F1: `--backfill-list` now requires `--out` and `--manifest` and exits 2 without them, listing nothing. Before, it listed a published show's episodes as candidates and did not check what the export would refuse. `test_backfill_list_refuses_to_list_what_it_cannot_check` (neither, `--out` only, `--manifest` only) failed without the fix.
 - N1: the list always has the `files` column. `test_backfill_list_has_the_files_column_when_nothing_would_be_pushed` (no candidates, all skipped) failed without the fix.
+- The `--backfill-list` help now says it needs `--out` and `--manifest` (`08179cad`).
 - Two older tests were updated: one now passes both options, one reads the status cell instead of the line's end.
 
 ### Evidence
 
-- Branch contains `origin/main`, suite passes: `python -m pytest -n auto`, 8 workers: 9637 passed, 2 skipped (after the review fix). `ruff check .`, `shellcheck` and `shfmt -d` on the script pass (the script is unchanged by the review fix). `procoder check` on the changed code, test and doc files: 0 blocking.
+- Branch contains `origin/main`, suite passes: `python -m pytest -n auto`, 8 workers: 9637 passed, 2 skipped (after the review fix). `ruff check .`, `shellcheck` and `shfmt -d` on the script pass (the script is unchanged by the review fix). `procoder check` on the changed code, test and doc files: 0 blocking. On the later help-text commit alone it reported `python tests: FAILED (0 passed, 0 failed)`: it ran `pytest -q tools`, a folder with no tests, which exits 5. The full suite passes with that line in place.
 - A published show is skipped: `test_backfill_leaves_a_show_with_anything_published` (8 cases), `test_publish_backfill_apply_makes_no_commit_for_a_published_show`, `test_publish_backfill_dry_run_judges_published_by_what_git_holds_not_the_checked_out_files`.
 - Never `reviewed`: `test_plan_backfill_publishes_only_own_subtitles_and_never_reviewed` and `test_publish_backfill_apply_publishes_own_candidates_never_reviewed_and_scheduled_does_not` pass.
 - Dry run writes nothing and lists per episode: `test_backfill_list_names_the_files_a_real_run_would_push_and_what_it_would_refuse`, `test_publish_backfill_dry_run_lists_without_changing_the_checkout_or_git`.
@@ -83,4 +84,5 @@ Use the image the worker runs if `/etc/default/dubtitlerr-publish` sets `DUBTITL
 
 ### Escalations
 
+- **The gate reports a false test failure for a change that touches only `tools/`** (the `pytest -q tools` exit 5 above). It comes from procoder, not this repo, so it is left alone.
 - **`main` still backfills without these limits.** `publish_subtitles.sh --backfill` with `PUBLISH_APPLY=1` on the released code covers the whole library and every show whose entries are `unreviewed`. Whether these guards should merge to `main` is the user's decision. Until then, run the backfill only from this branch.
