@@ -332,16 +332,17 @@ time.sleep(60)
 """
 
 
+# The review server may take its whole drain (SHUTDOWN_DRAIN_S) after TERM, so its loop waits longer than the others do.
 @pytest.mark.parametrize(
-    ("stubs", "stop", "expected"),
+    ("stubs", "stop", "expected", "at_least", "under"),
     [
-        ({"merge_pass.sh": _DEAF_MERGE}, False, 7),
-        ({"review_server.py": _DEAF_REVIEW}, False, 7),
-        ({"review_server.py": _DEAF_REVIEW}, True, 0),
+        ({"merge_pass.sh": _DEAF_MERGE}, False, 7, 7.5, 10),  # docker stop's default grace
+        ({"review_server.py": _DEAF_REVIEW}, False, 7, 12, 15),
+        ({"review_server.py": _DEAF_REVIEW}, True, 0, 12, 15),
     ],
     ids=["die-deaf-merge", "die-deaf-review", "stop-deaf-review"],
 )
-def test_supervisor_exits_within_the_stop_grace_when_a_child_ignores_term(tmp_path, stubs, stop, expected):
+def test_supervisor_kills_a_child_that_ignores_term_and_exits(tmp_path, stubs, stop, expected, at_least, under):
     with _child_subreaper():
         p, log, flag = _supervisor(tmp_path, stubs)
         try:
@@ -356,10 +357,37 @@ def test_supervisor_exits_within_the_stop_grace_when_a_child_ignores_term(tmp_pa
                 assert _wait_for(log, "gen_loop dying")  # the stub looks for the file once a second
                 started = time.monotonic()
             out, _ = p.communicate(timeout=20)
-            assert time.monotonic() - started < 10, out  # docker stop's default grace
+            assert at_least <= time.monotonic() - started < under, out
             assert p.returncode == expected, (p.returncode, out)
             time.sleep(0.5)
             assert not _pgroup_alive(p.pid), "the deaf child must be killed and reaped"
+        finally:
+            _reap(p)
+
+
+# A server that needs its whole drain, and the serve_forever poll before it, after TERM.
+_DRAINING_REVIEW = """import os, signal, sys, time
+def _stop(_signum, _frame):
+    time.sleep(10.5)
+    open(os.environ["CALLLOG"], "a").write("review drained\\n")
+    sys.exit(0)
+signal.signal(signal.SIGTERM, _stop)
+open(os.environ["CALLLOG"], "a").write("review started\\n")
+while True:
+    time.sleep(1)
+"""
+
+
+def test_supervisor_lets_the_review_server_finish_its_drain_on_a_container_stop(tmp_path):
+    with _child_subreaper():
+        p, log, flag = _supervisor(tmp_path, {"review_server.py": _DRAINING_REVIEW})
+        try:
+            assert _wait_for(log, "gen_loop started")
+            assert _wait_for(log, "review started")
+            p.send_signal(signal.SIGTERM)
+            out, _ = p.communicate(timeout=20)
+            assert p.returncode == 0, (p.returncode, out)
+            assert "review drained" in log.read_text(), "the review server was killed while draining"
         finally:
             _reap(p)
 
