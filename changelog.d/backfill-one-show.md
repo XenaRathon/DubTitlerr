@@ -6,3 +6,4 @@
 
 - `publish_subtitles.sh --backfill` with `PUBLISH_APPLY=1` exits 2 unless `SHOWS` is set.
 - The backfill list has a fifth column, `files`.
+- `export_subtitles.py --backfill-list` requires `--out` and `--manifest`.

@@ -2134,9 +2134,7 @@ def preview_backfill(rows: list, *, store=None, **kw) -> None:
 
 def format_backfill_list(rows: list) -> str:
     """Human-readable pipe table of the fields the user reads before a real run."""
-    columns = ["show", "episode", "why", "status"]
-    if any("files" in row for row in rows):
-        columns.append("files")
+    columns = ["show", "episode", "why", "status", "files"]
     lines = [" | ".join(columns)]
     if not rows:
         lines.append("backfill: no candidates")
@@ -2318,8 +2316,9 @@ def main(argv=None):
         help="list backfill candidates (show, episode, why, status) without writing or pushing anything",
     )
     args = parser.parse_args(argv)
-    if not args.backfill_list and (not args.out or not args.manifest):
-        parser.error("--out and --manifest are required unless --backfill-list is used")
+    # The list too: without them it cannot tell what is published or what the export would refuse.
+    if not args.out or not args.manifest:
+        parser.error("--out and --manifest are required")
 
     backfilling = args.backfill or args.backfill_list
     if backfilling:
@@ -2330,28 +2329,26 @@ def main(argv=None):
         if not os.path.isdir(show_dir):  # a mistyped name must not read as "nothing to backfill"
             print(f"export: {args.show}: no show folder of that name in the library", file=sys.stderr)
             return 1
-        if args.out and args.manifest:
-            # Once, before any export: the backfill writes the manifest after each episode.
-            try:
-                published_already = show_has_published(args.show, args.out, args.manifest)
-            except (OSError, ValueError) as exc:
-                print(f"export: {args.show}: cannot tell what is published ({exc}); nothing changed", file=sys.stderr)
-                return 1
-            if published_already:
-                print(f"export: {args.show}: already has published subtitles, so the backfill leaves it alone")
-                return 0
+        # Once, before any export: the backfill writes the manifest after each episode.
+        try:
+            published_already = show_has_published(args.show, args.out, args.manifest)
+        except (OSError, ValueError) as exc:
+            print(f"export: {args.show}: cannot tell what is published ({exc}); nothing changed", file=sys.stderr)
+            return 1
+        if published_already:
+            print(f"export: {args.show}: already has published subtitles, so the backfill leaves it alone")
+            return 0
 
     # read_manifest answers {} for a damaged file, which would hide every entry that must be kept.
-    if args.manifest and not _manifest_is_readable(args.manifest):
+    if not _manifest_is_readable(args.manifest):
         print(f"export: {args.show}: cannot read manifest {args.manifest}; nothing changed", file=sys.stderr)
         return 1
     store = _load_decision_store(args.show, args.decisions_dir)
     if args.backfill_list:
-        published = read_manifest(args.manifest) if args.manifest else {}
+        published = read_manifest(args.manifest)
         try:
             rows = backfill_candidates(args.show, args.media_root, store, out_root=args.out, published=published)
-            if args.out and args.manifest:
-                preview_backfill(rows, store=store)
+            preview_backfill(rows, store=store)
         except Exception as exc:
             print(f"export: {args.show}: failed: {exc}", file=sys.stderr)
             return 1

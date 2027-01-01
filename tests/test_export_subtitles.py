@@ -2924,6 +2924,10 @@ def test_main_backfill_list_does_not_probe_or_touch_shared_downloads(tmp_path, m
             "One Pace",
             "--media-root",
             str(tmp_path),
+            "--out",
+            str(tmp_path / "out"),
+            "--manifest",
+            str(tmp_path / "manifest.json"),
             "--decisions-dir",
             str(tmp_path / "decisions"),
             "--backfill-list",
@@ -4719,7 +4723,7 @@ def test_backfill_never_replaces_a_reviewed_or_checked_entry(tmp_path, capsys, k
 
     assert _run_export(tmp_path, "--backfill-list") == 0
     listed = capsys.readouterr().out
-    assert listed.strip().splitlines()[-1].endswith("| skipped"), listed
+    assert listed.splitlines()[-1].split(" | ")[-2:] == ["skipped", ""], listed
     assert _tree_snapshot(tmp_path / "out") == before
 
     assert _run_export(tmp_path, "--backfill") == 0
@@ -5402,3 +5406,35 @@ def test_publish_backfill_dry_run_reads_a_checkout_another_user_owns(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "One Pace - S31E01.srt" in proc.stdout
     assert not (tmp_path / ".gitconfig").exists(), "the dry run must not write the user's git config"
+
+
+@pytest.mark.parametrize("given", [(), ("--out",), ("--manifest",)], ids=["neither", "out only", "manifest only"])
+def test_backfill_list_refuses_to_list_what_it_cannot_check(tmp_path, capsys, given):
+    """Without both it cannot tell what is published or what the export would refuse, so it lists nothing."""
+    import tools.export_subtitles as es
+
+    _no_stamp_episode(tmp_path / "media")
+    argv = ["--show", "One Pace", "--media-root", str(tmp_path / "media"), "--decisions-dir", str(tmp_path / "decisions")]
+    for flag in given:
+        argv += [flag, str(tmp_path / "repo" / flag.strip("-"))]
+    before = _tree_snapshot(tmp_path)
+
+    with pytest.raises(SystemExit) as stopped:
+        es.main([*argv, "--backfill-list"])
+
+    said = capsys.readouterr()
+    assert stopped.value.code == 2 and "--out and --manifest are required" in said.err
+    assert "S31E01" not in said.out
+    assert _tree_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("candidates", [0, 1])
+def test_backfill_list_has_the_files_column_when_nothing_would_be_pushed(tmp_path, capsys, candidates):
+    (tmp_path / "media" / "One Pace").mkdir(parents=True)
+    if candidates:
+        empty = "[Script Info]\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        _no_stamp_episode(tmp_path / "media", "One Pace - S31E02", ".ass", empty)
+
+    assert _backfill_main(tmp_path, "--backfill-list") == 0
+
+    assert capsys.readouterr().out.splitlines()[0] == "show | episode | why | status | files"
