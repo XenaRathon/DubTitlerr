@@ -163,7 +163,11 @@ done <"$shows_file"
 # "Published" is read from git, not from the checked-out files, which can lag behind: the newer of HEAD
 # and the last fetched remote branch. Nothing is fetched.
 if [ "$backfill" = "1" ] && [ "${PUBLISH_APPLY:-}" != "1" ]; then
-	subs_git() { git -c "safe.directory=$SUBS_REPO" -C "$SUBS_REPO" "$@"; }
+	listing=$(mktemp -d /tmp/dubtitlerr-publish-listing.XXXXXX)
+	# safe.directory from a config file of our own: older git ignores it on the command line, and the
+	# user's config is not to be written by a dry run.
+	git config --file "$listing/.gitconfig" --add safe.directory "$SUBS_REPO"
+	subs_git() { HOME="$listing" git -C "$SUBS_REPO" "$@"; }
 	base=$(subs_git rev-parse --verify HEAD) || {
 		echo "publish: cannot read what $SUBS_REPO holds — refusing" >&2
 		exit 2
@@ -176,7 +180,6 @@ if [ "$backfill" = "1" ] && [ "${PUBLISH_APPLY:-}" != "1" ]; then
 		}
 		base=$tracked
 	fi
-	listing=$(mktemp -d /tmp/dubtitlerr-publish-listing.XXXXXX)
 	mkdir "$listing/repo"
 	if ! subs_git archive -o "$listing/repo.tar" "$base" || ! tar -xf "$listing/repo.tar" -C "$listing/repo"; then
 		echo "publish: cannot read $base from $SUBS_REPO — refusing" >&2
@@ -343,6 +346,12 @@ done <"$shows_file"
 publish_failed=0
 if [ -s "$failed_file" ]; then
 	publish_failed=1
+fi
+
+# A backfill that exported nothing changes nothing, a lagging README table included.
+if [ "$backfill" = "1" ] && [ -z "$(git -C "$worktree" status --porcelain -- subtitles manifest)" ]; then
+	echo "publish: nothing changed — no commit"
+	exit "$publish_failed"
 fi
 
 # The README's shows table is generated from the manifests in the worktree. Every failed

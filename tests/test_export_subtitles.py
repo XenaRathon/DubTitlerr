@@ -5333,6 +5333,8 @@ def _publish_elsewhere(bare, tmp_path, show="One Pace"):
     (other / "manifest").mkdir()
     entry = {"show": show, "season": "Season 01", "episode_title": f"{show} - S01E01", "status": "unreviewed"}
     (other / "manifest" / f"{show}.json").write_text(json.dumps([entry]), encoding="utf-8")
+    # A shows table that lags behind the manifests, which a render would rewrite.
+    (other / "README.md").write_text("<!-- shows-table:start -->\nstale\n<!-- shows-table:end -->\n", encoding="utf-8")
     cfg = ["-c", "user.name=t", "-c", "user.email=t@t"]
     subprocess.run(["git", "-C", str(other), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(other), *cfg, "commit", "-qm", "published"], check=True)
@@ -5378,3 +5380,25 @@ def test_publish_backfill_dry_run_judges_published_by_what_git_holds_not_the_che
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "already has published" in proc.stdout and "S31E01" not in proc.stdout
     assert not (subs / "manifest").exists()
+
+
+def test_publish_backfill_dry_run_reads_a_checkout_another_user_owns(tmp_path):
+    """The container runs as root on the host user's checkout, so git needs safe.directory from a config file: older
+    versions ignore it on the command line."""
+    _bare, subs = _backfill_library(tmp_path)
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    real = shutil.which("git")
+    # Stands in for an older git: a safe.directory given with -c does not count.
+    (shim / "git").write_text(
+        f'#!/bin/sh\ncase "$1 $2" in "-c safe.directory="*) shift 2 ;; esac\nexec {real} "$@"\n', encoding="utf-8"
+    )
+    (shim / "git").chmod(0o755)
+
+    proc = _run_backfill(
+        subs, tmp_path, SHOWS="One Pace", GIT_TEST_ASSUME_DIFFERENT_OWNER="1", PATH=f"{shim}:{os.environ['PATH']}"
+    )
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "One Pace - S31E01.srt" in proc.stdout
+    assert not (tmp_path / ".gitconfig").exists(), "the dry run must not write the user's git config"
