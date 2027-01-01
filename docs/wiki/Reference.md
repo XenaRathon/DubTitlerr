@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.5.6`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.5.7`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -40,14 +40,15 @@ pass. See [Stage outcomes](#stage-outcomes).
 creates the stop flag file (`STOP_FLAG`, default `/tmp/dubtitlerr.stop`) and prints
 `soft stop requested`. While the flag exists, no loop starts a new show, episode, glossary step
 or mux. The review server is the exception: the entrypoint sends it SIGTERM, and the server
-stops accepting connections, lets a write already in its handler finish (bounded at 10
-seconds), does not wait for idle or long-lived read connections, and exits 0. The entrypoint
-waits for that exit before printing `soft stop complete` and exiting 0. This also covers a
-review-only container started with `--entrypoint python3 /app/review_server.py`, where Python
+stops accepting connections, gives a write already in its handler up to 10 seconds to finish,
+does not wait for idle or long-lived read connections, and exits 0. The entrypoint kills it if it
+is still running after 13 seconds, and waits for it to be gone before printing
+`soft stop complete` and exiting 0. This also covers a review-only container started with `--entrypoint python3 /app/review_server.py`, where Python
 is PID 1 and an unhandled SIGTERM would otherwise be dropped by the kernel. The flag is
 deleted at startup, so a stopped container that you start again runs normally. `docker stop`
 sends SIGKILL once its `-t` grace period is over (10 seconds by
-default), so set `-t` above your longest single unit of work. The supplied `compose.yaml` sets
+default), so set `-t` above your longest single unit of work. With the default, a long write on
+the Review page can also be cut off. The supplied `compose.yaml` sets
 `stop_grace_period: 15m` on the `dubtitlerr` service, which `docker compose stop` and `docker compose
 restart` honour; an operator with their own compose file must add `stop_grace_period: 15m` under that
 service. Inside the glossary steps,
@@ -784,6 +785,14 @@ as it is, and listed with the reason, when it does not publish both an `.ass` an
 rebuild would lose a cue, the `.ass` has no dialogue or cannot be parsed, the `.srt` has no
 readable cues, the files do not match the manifest, it is reviewed or has a checked-lines record,
 or processing it raises an error.
+
+Sung lines that the `.ass` leaves out make a rebuild lose cues. `--drop-uncovered <file>` allows
+that for the episodes the file lists, one `<show>/<season>/<episode title>` per line as the tool
+prints them. Only a cue that is at least half inside a song event of the `.ass` and does not end
+after its last dialogue line may go, and each dropped cue is printed. If an episode has any other
+uncovered cue, it is left as it is and those cues are named. `--approved-cues <file>` also excuses
+single cues: one per line, the episode, the start in milliseconds and the text, separated by tabs.
+It needs `--drop-uncovered`, and every episode it names must be on that list.
 
 ### Checked-lines records and review status
 

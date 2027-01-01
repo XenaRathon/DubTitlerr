@@ -76,24 +76,22 @@ the **Shared lines** list covers every episode it lists).
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`. `:latest` follows the project's
 releases, which land about nightly, so a restart can pull a newer version. To stay on one version, pin a
-release tag such as `v0.5.6` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
+release tag such as `v0.5.7` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
 shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.5.6
+## What's new in 0.5.7
 
-0.5.6 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first.
+0.5.7 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first.
 
-- **[Flag a wrong glossary entry](How-To-Guides.md#flag-a-wrong-shared-glossary-entry)** from the Glossary page. It stops being used for episodes processed from then on, and can be restored.
-- **Better name repair.** More lines with a missed name are checked (about 6 more repair calls per 22-minute episode), and fewer good fixes are thrown away.
-- **More names in the shipped glossaries.** A glossary already in your config folder does not pick them up by itself.
-- **Show folders starting with `#`** are processed again.
-- **Safer publishing** for those who run the [publisher](Reference.md#subtitle-publisher).
+- **Quicker single-episode requests.** Only new or changed videos are read for names. A show is still read in full once after this update.
+- **Review page.** It now says when a change was saved but the page could not refresh.
+- **Clearer settings** in `compose.yaml` and on the Settings page. A new image does not update your own `compose.yaml`.
 
-The [0.5.6 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#056---2026-12-31) has the full list.
+The [0.5.7 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#057---2027-01-01) has the full list.
 
 ---
 
