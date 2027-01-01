@@ -2995,7 +2995,13 @@ def test_publish_backfill_apply_publishes_own_candidates_never_reviewed_and_sche
     assert after_scheduled.count("\n") == 1, "the scheduled publisher must not run the backfill"
 
     real = _run_publish(
-        subs, tmp_path, extra_args=("--backfill",), PUBLISH_APPLY="1", APP_DIR=script_repo, DECISIONS_DIR=str(decisions_dir)
+        subs,
+        tmp_path,
+        extra_args=("--backfill",),
+        PUBLISH_APPLY="1",
+        SHOWS="One Pace",
+        APP_DIR=script_repo,
+        DECISIONS_DIR=str(decisions_dir),
     )
     assert real.returncode == 0, real.stdout + real.stderr
     assert "pushed" in real.stdout
@@ -4481,12 +4487,17 @@ def _save_store(decisions_dir, store):
 
 
 def _run_export(tmp_path, *extra):
+    """The exporter's CLI. The backfill leaves a show with anything published alone, so its runs here switch that
+    check off to exercise the per-entry protections underneath it."""
     import tools.export_subtitles as es
 
     media, out, manifest, dec = _paths(tmp_path)
     if not dec.exists():
         _save_store(dec, {})
-    return es.main([*_publish_args(media, out, manifest, dec), *extra])
+    with pytest.MonkeyPatch.context() as patch:
+        if any(flag.startswith("--backfill") for flag in extra):
+            patch.setattr(es, "show_has_published", lambda *a: False)
+        return es.main([*_publish_args(media, out, manifest, dec), *extra])
 
 
 def _entries(tmp_path):
@@ -5147,6 +5158,9 @@ def test_publish_backfill_dry_run_fails_when_one_show_cannot_be_listed(tmp_path)
         _mark_finished_sidecar(ep)
     (subs / "manifest").mkdir()
     (subs / "manifest" / "Broken Show.json").write_text("{broken", encoding="utf-8")
+    cfg = ["-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "-C", str(subs), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(subs), *cfg, "commit", "-qm", "broken manifest"], check=True)
     before = _tree_snapshot(subs), _tree_snapshot(media)
 
     proc = _run_publish(
@@ -5232,3 +5246,135 @@ def test_published_text_holding_no_subtitles_is_refused_not_read_as_empty(ass_te
 
     with pytest.raises(ValueError):
         es._published_cards(ass_text, srt_text)
+
+
+# --- the one-time backfill: one named show that has nothing published (#276) ---
+
+_SCRIPT_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _backfill_main(tmp_path, mode, show="One Pace"):
+    import tools.export_subtitles as es
+
+    argv = ["--show", show, "--media-root", str(tmp_path / "media"), "--decisions-dir", str(tmp_path / "decisions")]
+    argv += ["--out", str(tmp_path / "repo" / "subtitles"), "--manifest", str(tmp_path / "repo" / "manifest" / f"{show}.json")]
+    return es.main([*argv, mode])
+
+
+@pytest.mark.parametrize(
+    "published",
+    [
+        "manifest/One Pace.json",
+        "manifest/one pace.json",
+        "subtitles/One Pace/Season 01/One Pace - S01E01.srt",
+        "subtitles/ONE PACE/Season 01/One Pace - S01E01.ass.xz",
+    ],
+)
+@pytest.mark.parametrize("mode", ["--backfill", "--backfill-list"])
+def test_backfill_leaves_a_show_with_anything_published(tmp_path, capsys, mode, published):
+    _no_stamp_episode(tmp_path / "media")
+    path = tmp_path / "repo" / published
+    path.parent.mkdir(parents=True)
+    entry = {"show": "One Pace", "season": "Season 01", "episode_title": "One Pace - S01E01", "status": "unreviewed"}
+    path.write_text(json.dumps([entry]) if published.startswith("manifest/") else "published", encoding="utf-8")
+    before = _tree_snapshot(tmp_path / "repo")
+
+    assert _backfill_main(tmp_path, mode) == 0
+    out = capsys.readouterr().out
+    assert "already has published" in out and "S31E01" not in out
+    assert _tree_snapshot(tmp_path / "repo") == before
+
+
+@pytest.mark.parametrize("mode", ["--backfill", "--backfill-list"])
+def test_backfill_refuses_a_show_that_is_not_in_the_library(tmp_path, capsys, mode):
+    _no_stamp_episode(tmp_path / "media")
+    assert _backfill_main(tmp_path, mode, show="One Peace") == 1
+    assert "no show folder" in capsys.readouterr().err
+    assert not (tmp_path / "repo").exists()
+
+
+def test_backfill_list_names_the_files_a_real_run_would_push_and_what_it_would_refuse(tmp_path, capsys):
+    media = tmp_path / "media"
+    _no_stamp_episode(media, "One Pace - S31E01 [A]")
+    _no_stamp_episode(media, "One Pace - S31E01 [B]")
+    empty = "[Script Info]\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    _no_stamp_episode(media, "One Pace - S31E02", ".ass", empty)
+    before = _tree_snapshot(tmp_path)
+
+    assert _backfill_main(tmp_path, "--backfill-list") == 0
+    out = capsys.readouterr().out
+    rows = [line.split(" | ") for line in out.splitlines() if line.startswith("One Pace | ")]
+    assert len(rows) == 3
+    pushed = [row for row in rows if "subtitles/One Pace/Season 31/One Pace - S31E01.srt" in row[-1]]
+    assert len(pushed) == 1 and pushed[0][-2] == "unreviewed" and "One Pace - S31E01.review.json" in pushed[0][-1]
+    refused = {row[1]: row for row in rows if row[-2] == "skipped"}
+    assert set(refused) == {"One Pace - S31E01", "One Pace - S31E02"}
+    assert "same published name" in refused["One Pace - S31E01"][2]
+    assert "no dialogue" in refused["One Pace - S31E02"][2]
+    assert _tree_snapshot(tmp_path) == before
+
+
+def _backfill_library(tmp_path):
+    bare, subs = _seeded_checkout(tmp_path)
+    media = tmp_path / "media"
+    _no_stamp_episode(media)
+    (tmp_path / "decisions").mkdir()
+    return bare, subs
+
+
+def _run_backfill(subs, tmp_path, **env):
+    env = {"APP_DIR": _SCRIPT_REPO, "DECISIONS_DIR": str(tmp_path / "decisions"), **env}
+    return _run_publish(subs, tmp_path, extra_args=("--backfill",), **env)
+
+
+def _publish_elsewhere(bare, tmp_path, show="One Pace"):
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(bare), str(other)], check=True)
+    (other / "manifest").mkdir()
+    entry = {"show": show, "season": "Season 01", "episode_title": f"{show} - S01E01", "status": "unreviewed"}
+    (other / "manifest" / f"{show}.json").write_text(json.dumps([entry]), encoding="utf-8")
+    cfg = ["-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "-C", str(other), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(other), *cfg, "commit", "-qm", "published"], check=True)
+    subprocess.run(["git", "-C", str(other), "push", "-q"], check=True)
+
+
+def _bare_log(bare):
+    return subprocess.run(["git", "-C", str(bare), "log", "--oneline"], capture_output=True, text=True, check=True).stdout
+
+
+def test_publish_backfill_apply_needs_the_shows_named(tmp_path):
+    bare, subs = _backfill_library(tmp_path)
+    proc = _run_backfill(subs, tmp_path, PUBLISH_APPLY="1")
+    assert proc.returncode == 2 and "SHOWS" in proc.stderr
+    assert _bare_log(bare).count("\n") == 1
+
+
+def test_publish_backfill_apply_makes_no_commit_for_a_published_show(tmp_path):
+    bare, subs = _backfill_library(tmp_path)
+    _publish_elsewhere(bare, tmp_path)
+    proc = _run_backfill(subs, tmp_path, PUBLISH_APPLY="1", SHOWS="One Pace")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "already has published" in proc.stdout and "pushed" not in proc.stdout
+    assert _bare_log(bare).count("\n") == 2
+
+
+def test_publish_backfill_apply_refuses_when_it_cannot_fetch(tmp_path):
+    bare, subs = _backfill_library(tmp_path)
+    bare.rename(tmp_path / "gone.git")
+    proc = _run_backfill(subs, tmp_path, PUBLISH_APPLY="1", SHOWS="One Pace")
+    assert proc.returncode != 0 and "cannot fetch" in proc.stderr
+    assert "pushed" not in proc.stdout
+
+
+def test_publish_backfill_dry_run_judges_published_by_what_git_holds_not_the_checked_out_files(tmp_path):
+    bare, subs = _backfill_library(tmp_path)
+    _publish_elsewhere(bare, tmp_path)
+    subprocess.run(["git", "-C", str(subs), "fetch", "-q"], check=True)
+    assert not (subs / "manifest").exists()
+    bare.rename(tmp_path / "gone.git")  # the dry run needs no remote
+
+    proc = _run_backfill(subs, tmp_path, SHOWS="One Pace")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "already has published" in proc.stdout and "S31E01" not in proc.stdout
+    assert not (subs / "manifest").exists()

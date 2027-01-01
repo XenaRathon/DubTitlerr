@@ -43,10 +43,12 @@
 #
 # Usage: publish_subtitles.sh [--backfill] [--state-dir DIR]
 #   --state-dir the submission job's --state-dir, on a host that also runs the job.
-#   --backfill  opt-in one-time backfill of unstamped episodes. With PUBLISH_APPLY unset
-#               it only prints the list (show, episode, why, status it would get) and
-#               changes nothing on disk or in git; with PUBLISH_APPLY=1 it publishes that
-#               list. The scheduled unit invokes the script with no argument.
+#   --backfill  opt-in one-time backfill of unstamped episodes, only for shows with nothing
+#               published. With PUBLISH_APPLY unset it only prints the list (show, episode,
+#               why, status, files it would push) and changes nothing in the library or the
+#               repository; it needs no network or credential. With PUBLISH_APPLY=1 it
+#               publishes that list, needs SHOWS to name the show(s) and refuses when it
+#               cannot fetch. The scheduled unit invokes the script with no argument.
 set -eu
 
 backfill=0
@@ -71,6 +73,12 @@ while [ "$#" -gt 0 ]; do
 	esac
 	shift
 done
+
+# A real backfill pushes episodes that were never published, so it is never the whole library by default.
+if [ "$backfill" = "1" ] && [ "${PUBLISH_APPLY:-}" = "1" ] && [ -z "${SHOWS:-}" ]; then
+	echo "publish: --backfill with PUBLISH_APPLY=1 needs SHOWS to name the show(s) — refusing" >&2
+	exit 2
+fi
 
 APP="${APP_DIR:-/app}"
 MEDIA_ROOT="${MEDIA_ROOT:-/media/Anime Library}"
@@ -98,6 +106,7 @@ failed_file=$(mktemp /tmp/dubtitlerr-publish-failed.XXXXXX)
 succeeded_file=$(mktemp /tmp/dubtitlerr-publish-succeeded.XXXXXX)
 shows_file=$(mktemp /tmp/dubtitlerr-publish-shows.XXXXXX)
 worktree=""
+listing=""
 cleanup() {
 	cd / 2>/dev/null || true
 	if [ -n "${worktree:-}" ]; then
@@ -115,6 +124,7 @@ cleanup() {
 	[ -n "${failed_file:-}" ] && rm -f -- "$failed_file"
 	[ -n "${succeeded_file:-}" ] && rm -f -- "$succeeded_file"
 	[ -n "${shows_file:-}" ] && rm -f -- "$shows_file"
+	[ -n "${listing:-}" ] && rm -rf -- "$listing"
 	return 0
 }
 trap cleanup 0
@@ -149,7 +159,30 @@ done <"$shows_file"
 # The one-time backfill is its own opt-in mode. Its dry run is read-only: no exporter
 # write, no README render, no temp sweep and no git config change; the user reads the list
 # before any real run (--backfill with PUBLISH_APPLY=1).
+#
+# "Published" is read from git, not from the checked-out files, which can lag behind: the newer of HEAD
+# and the last fetched remote branch. Nothing is fetched.
 if [ "$backfill" = "1" ] && [ "${PUBLISH_APPLY:-}" != "1" ]; then
+	subs_git() { git -c "safe.directory=$SUBS_REPO" -C "$SUBS_REPO" "$@"; }
+	base=$(subs_git rev-parse --verify HEAD) || {
+		echo "publish: cannot read what $SUBS_REPO holds — refusing" >&2
+		exit 2
+	}
+	tracked=$(subs_git rev-parse --verify --quiet '@{upstream}' || true)
+	if [ -n "$tracked" ] && ! subs_git merge-base --is-ancestor "$tracked" "$base"; then
+		subs_git merge-base --is-ancestor "$base" "$tracked" || {
+			echo "publish: the checkout and its remote branch have diverged — refusing" >&2
+			exit 2
+		}
+		base=$tracked
+	fi
+	listing=$(mktemp -d /tmp/dubtitlerr-publish-listing.XXXXXX)
+	mkdir "$listing/repo"
+	if ! subs_git archive -o "$listing/repo.tar" "$base" || ! tar -xf "$listing/repo.tar" -C "$listing/repo"; then
+		echo "publish: cannot read $base from $SUBS_REPO — refusing" >&2
+		exit 2
+	fi
+	echo "publish: backfill DRY RUN against $base (not fetched)"
 	list_failed=0
 	while IFS= read -r show; do
 		[ -n "$show" ] || continue
@@ -157,8 +190,8 @@ if [ "$backfill" = "1" ] && [ "${PUBLISH_APPLY:-}" != "1" ]; then
 			--backfill-list \
 			--show "$show" \
 			--media-root "$MEDIA_ROOT" \
-			--out "$SUBS_REPO/subtitles" \
-			--manifest "$SUBS_REPO/manifest/$show.json" \
+			--out "$listing/repo/subtitles" \
+			--manifest "$listing/repo/manifest/$show.json" \
 			--decisions-dir "$DECISIONS_DIR" </dev/null 2>&1) || {
 			echo "publish: FAILED to list backfill for $show — $out" >&2
 			list_failed=1
@@ -251,6 +284,9 @@ if [ "$fetch_rc" -eq 0 ]; then
 			exit 2
 		fi
 	fi
+elif [ "$backfill" = "1" ]; then
+	echo "publish: cannot fetch $remote/$remote_branch, so what is published is unknown — refusing the backfill" >&2
+	exit 2
 else
 	echo "publish: could not fetch $remote/$remote_branch — basing on local $branch" >&2
 fi
