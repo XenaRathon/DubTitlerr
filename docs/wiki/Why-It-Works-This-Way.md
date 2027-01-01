@@ -46,7 +46,8 @@ So a repair stage takes the low-confidence and name-suspect lines and asks a sma
 model to fix them. That model needs to know what it is allowed to write.
 
 A line is selected when it passes the speech gate and is low-confidence, has a very low
-per-word probability, or looks like a name mismatch. English contractions such as `It's` and
+per-word probability, looks like a name mismatch, or has a similar word where the reference
+says a glossary name. English contractions such as `It's` and
 `That's`, and possessives of English words or exact glossary names such as `Gyro's`, are not
 name suspects, so they no longer send a line to repair; apostrophe names such as `O'Brien` and
 unknown-name possessives such as `Zorblax's` still do. On the offline study's 3,645 cards the
@@ -222,14 +223,14 @@ episode and line number.
 Position is fragile. It does not survive a re-transcription, and it means nothing in
 somebody else's library where the same show is a different encode. The text survives both.
 
-It also pays for itself: `Roger's treasure belongs to me` occurs in three consecutive
-episodes with an identical mis-transcription. One verdict settles all three. In a season
-with heavy catchphrase repetition this is the difference between a reviewable workload and
-an unreviewable one.
+It also matters for repeated lines: `Roger's treasure belongs to me` occurs in three consecutive
+episodes with an identical mis-transcription. One verdict on the **Shared lines** list settles all
+three, because it covers every episode the list shows for that line. In a season with heavy
+catchphrase repetition this is the difference between a reviewable workload and an unreviewable one.
 
-The trade is that a verdict is show-wide. Judging a line in one episode judges it
-everywhere in that show. That is intended — it is the same line — but it means the review
-page shows you which other episodes a verdict will touch before you make it.
+A verdict given on one episode's page stays in that episode, so judging a line there never changes
+a card somewhere you were not looking. Verdicts saved with no episode still apply across the show. One
+known exception: restoring a deleted subtitle for an episode with no repair summary can still pick up another episode's correction.
 
 ### Why punctuation is part of a line's identity
 

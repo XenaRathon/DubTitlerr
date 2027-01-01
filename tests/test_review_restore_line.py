@@ -26,7 +26,7 @@ def _muxed(tmp_path, name, rows):
     with open(stem + CONF, "w", encoding="utf-8") as f:
         json.dump(rows, f)
     with open(stem + STAMP, "w", encoding="utf-8") as f:
-        json.dump({"muxed": True, "version": 7}, f)
+        json.dump({"muxed": True, "version": 7, "size": 1, "mtime": 1.0}, f)
     return stem
 
 
@@ -186,7 +186,7 @@ def _apply_episode_layout(tmp_path, monkeypatch):
     video = folder / "Show - S01E01.mkv"
     video.write_bytes(b"fixture")
     with open(stem + STAMP, "w", encoding="utf-8") as f:
-        json.dump({"muxed": True, "version": 7}, f)
+        json.dump({"muxed": True, "version": 7, "size": 1, "mtime": 1.0}, f)
     rows = [
         {"start": 0.0, "end": 2.0, "text": "sing along"},
         {"start": 2.0, "end": 4.0, "text": "keep this line"},
@@ -241,7 +241,7 @@ def test_remove_apply_deliver_restore_apply_brings_the_line_back_drops_stamp_and
     # "Deliver": the merge pass writes the new stamp and removes the loose sidecar.
     os.remove(stem + SRT)
     with open(stem + STAMP, "w", encoding="utf-8") as f:
-        json.dump({"muxed": True, "version": 7}, f)
+        json.dump({"muxed": True, "version": 7, "size": 1, "mtime": 1.0}, f)
     shutil.rmtree(rdir, ignore_errors=True)
 
     rid = review_server.handle_episode(stem)["removals"][0]["id"]
@@ -281,7 +281,7 @@ def test_a_pending_restore_survives_restart_and_a_failed_apply(tmp_path, monkeyp
     target_video = video
     os.remove(stem + SRT)
     with open(stem + STAMP, "w", encoding="utf-8") as f:
-        json.dump({"muxed": True, "version": 7}, f)
+        json.dump({"muxed": True, "version": 7, "size": 1, "mtime": 1.0}, f)
     # Fresh video is present and no stale sidecar remains; the retry reads the store from disk again.
     assert os.path.getmtime(target_video) > 0
     retried = review_server.handle_apply(stem)

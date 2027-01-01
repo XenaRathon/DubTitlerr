@@ -48,8 +48,8 @@ It runs as one container, per episode, incrementally.
    kept as a backup for 14 days.
 
 Then it stops and waits for you. The lines it was unsure about are queued at
-**http://localhost:8842**, and a verdict you give there applies to that line everywhere in
-the show.
+**http://localhost:8842**, and a verdict you give there stays in that episode (a verdict on
+the **Shared lines** list covers every episode it lists).
 
 ---
 
@@ -76,24 +76,22 @@ the show.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`. `:latest` follows the project's
 releases, which land about nightly, so a restart can pull a newer version. To stay on one version, pin a
-release tag such as `v0.5.4` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
+release tag such as `v0.5.7` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
 shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.5.4
+## What's new in 0.5.7
 
-0.5.4 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. If you run your own compose file, add `stop_grace_period: 15m` to the `dubtitlerr` service first. Coming from an older version? Read the [0.5.3](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#053---2026-12-28) notes and earlier too.
+0.5.7 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first.
 
-- **Check a whole episode.** Review every spoken line and declare the episode fully reviewed. Saved changes whose line no longer exists are listed for you to discard ([how to](How-To-Guides.md#review-every-line-and-declare-an-episode-fully-reviewed), [#270](https://github.com/XenaRathon/DubTitlerr/issues/270)).
-- **Take back a queued request.** Administrators can [remove it](How-To-Guides.md#remove-a-queued-request) before it starts ([#45](https://github.com/XenaRathon/DubTitlerr/issues/45)).
-- **Safer redos.** A failed transcription, or a video replaced mid-transcription, no longer costs you the subtitle you had ([#369](https://github.com/XenaRathon/DubTitlerr/issues/369), [#368](https://github.com/XenaRathon/DubTitlerr/issues/368)).
-- **Stops wait for the current episode.** The supplied `compose.yaml` now allows 15 minutes ([#375](https://github.com/XenaRathon/DubTitlerr/issues/375)).
-- **Safer publishing.** The subtitle publisher works in a temporary copy of your checkout and leaves your own files alone.
+- **Quicker single-episode requests.** Only new or changed videos are read for names. A show is still read in full once after this update.
+- **Review page.** It now says when a change was saved but the page could not refresh.
+- **Clearer settings** in `compose.yaml` and on the Settings page. A new image does not update your own `compose.yaml`.
 
-The [0.5.4 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#054---2026-12-29) has the full list.
+The [0.5.7 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#057---2027-01-01) has the full list.
 
 ---
 
@@ -103,9 +101,10 @@ The [0.5.4 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGEL
   is the shared repository of per-show glossaries (CC0): 20 shows today. You add them by hand, either
   by mounting a clone as `GLOSSARY_DIR` (`git pull` updates it, as `decisions.py` documents) or by copying
   a show's file into your own glossary folder (a file with the same name replaces yours, so keep a copy).
-  Planned: downloading glossaries from it and uploading yours back, from inside the app, never
-  overwriting your own fixes or a wiki you set; subtitle sharing follows. 0.4.7 adds the check-and-merge
-  code that download will use, but the app does not call it yet, so in-app download is not available.
+  Planned: downloading glossaries from it and contributing yours back, from inside the app, never
+  overwriting your own fixes or a wiki you set; subtitle sharing follows. In-app download is not
+  available. The first pieces of contributing are built but hidden, and no intake service is running
+  to receive anything.
   Community glossary sync is tracked in [#81](https://github.com/XenaRathon/DubTitlerr/issues/81).
 
   **This repository's `glossaries/` directory is a snapshot**, used by the tests and by the

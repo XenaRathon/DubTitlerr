@@ -1,0 +1,450 @@
+{
+  "Cowboy Bebop (1998) {tvdb-76885}.json": {
+    "wiki": "https://cowboybebop.fandom.com/api.php",
+    "names": {
+      "Piyoko": {
+        "title": "Piyoko",
+        "category": "Food",
+        "kind": "item"
+      },
+      "Outernet": {
+        "title": "Outernet",
+        "category": "Technology",
+        "kind": "item"
+      },
+      "Zipcraft": {
+        "title": "Zipcraft",
+        "category": "Ships",
+        "kind": "item"
+      },
+      "Pyortle": {
+        "title": "Pyortle",
+        "category": "Locations",
+        "kind": "place"
+      },
+      "Marvis": {
+        "title": "Marvis",
+        "category": "Locations",
+        "kind": "place"
+      },
+      "Pescaderia": {
+        "title": "Pescaderia",
+        "category": "Locations",
+        "kind": "place"
+      }
+    },
+    "phrases": {}
+  },
+  "Cyberpunk Edgerunners (2022) {tvdb-384541}.json": {
+    "wiki": "https://cyberpunk.fandom.com/api.php",
+    "names": {
+      "Dogtown": {
+        "title": "Dogtown",
+        "category": "Cyberpunk Edgerunners locations",
+        "kind": "place"
+      },
+      "Neuralware": {
+        "title": "Neuralware",
+        "category": "Cyberpunk Edgerunners Technology",
+        "kind": "item"
+      },
+      "Chipware": {
+        "title": "Chipware",
+        "category": "Cyberpunk Edgerunners Technology",
+        "kind": "item"
+      },
+      "CitiNet": {
+        "title": "CitiNet",
+        "category": "Cyberpunk Edgerunners Technology",
+        "kind": "item"
+      },
+      "Japantown": {
+        "title": "Japantown (2077)",
+        "category": "Cyberpunk Edgerunners locations",
+        "kind": "place"
+      },
+      "Neuroport": {
+        "title": "Neuroport (CEMK)",
+        "category": "Cyberpunk Edgerunners cyberware",
+        "kind": "item"
+      },
+      "Northside": {
+        "title": "Northside (2077)",
+        "category": "Cyberpunk Edgerunners locations",
+        "kind": "place"
+      },
+      "Totentanz": {
+        "title": "Totentanz",
+        "category": "Cyberpunk Edgerunners locations",
+        "kind": "place"
+      },
+      "Coastview": {
+        "title": "Coastview (2077)",
+        "category": "Cyberpunk Edgerunners locations",
+        "kind": "place"
+      },
+      "Jinguji": {
+        "title": "Jinguji (Downtown)",
+        "category": "Cyberpunk Edgerunners locations",
+        "kind": "place"
+      }
+    },
+    "phrases": {
+      "Rayfield Caliburn": {
+        "title": "Rayfield Caliburn",
+        "category": "Cyberpunk Edgerunners vehicles",
+        "kind": "item"
+      },
+      "Zetatech Atlus": {
+        "title": "Zetatech Atlus",
+        "category": "Cyberpunk Edgerunners vehicles",
+        "kind": "item"
+      },
+      "Chram Denya Jinja": {
+        "title": "Chram Denya Jinja",
+        "category": "Cyberpunk Edgerunners locations",
+        "kind": "place"
+      },
+      "Deravaja Dojo": {
+        "title": "Deravaja Dojo",
+        "category": "Cyberpunk Edgerunners locations",
+        "kind": "place"
+      }
+    }
+  },
+  "Darker Than Black (2007) {tvdb-80042}.json": {
+    "wiki": "https://darkerthanblack.fandom.com/api.php",
+    "names": {
+      "Regressors": {
+        "title": "Regressors",
+        "category": "Species",
+        "kind": "creature"
+      }
+    },
+    "phrases": {}
+  },
+  "Delicious in Dungeon (2024) {tvdb-423257}.json": {
+    "wiki": "https://delicious-in-dungeon.fandom.com/api.php",
+    "names": {
+      "Merini": {
+        "title": "Merini",
+        "category": "Locations",
+        "kind": "place"
+      },
+      "Bladefish": {
+        "title": "Bladefish",
+        "category": "Monsters",
+        "kind": "creature"
+      }
+    },
+    "phrases": {
+      "Barometz Balut": {
+        "title": "Barometz Balut",
+        "category": "Dishes",
+        "kind": "item"
+      }
+    }
+  },
+  "Fire Force (2019) {tvdb-355480}.json": {
+    "wiki": "https://fireforce.fandom.com/api.php",
+    "names": {
+      "Martensite": {
+        "title": "Martensite",
+        "category": "Techniques",
+        "kind": "technique"
+      },
+      "Nekomata": {
+        "title": "Nekomata",
+        "category": "Techniques",
+        "kind": "technique"
+      },
+      "Asakusa": {
+        "title": "Asakusa",
+        "category": "Locations",
+        "kind": "place"
+      },
+      "Radiohead": {
+        "title": "Radiohead",
+        "category": "Techniques",
+        "kind": "technique"
+      },
+      "Corna": {
+        "title": "Corna",
+        "category": "Techniques",
+        "kind": "technique"
+      },
+      "Yokota": {
+        "title": "Yokota",
+        "category": "Locations",
+        "kind": "place"
+      },
+      "Plasmantle": {
+        "title": "Plasmantle",
+        "category": "Techniques",
+        "kind": "technique"
+      }
+    },
+    "phrases": {
+      "Necro Pyro": {
+        "title": "Necro Pyro",
+        "category": "Techniques",
+        "kind": "technique"
+      },
+      "Jabara BanBarabanba": {
+        "title": "Jabara BanBarabanba",
+        "category": "Techniques",
+        "kind": "technique"
+      },
+      "Pheropsophus Jessoensis": {
+        "title": "Pheropsophus Jessoensis",
+        "category": "Techniques",
+        "kind": "technique"
+      }
+    }
+  },
+  "Frieren Beyond Journey's End (2023) {tvdb-424536}.json": {
+    "wiki": "https://frieren.fandom.com/api.php",
+    "names": {
+      "Boshaft": {
+        "title": "Boshaft",
+        "category": "Items",
+        "kind": "item"
+      },
+      "Strahl": {
+        "title": "Strahl",
+        "category": "Locations",
+        "kind": "place"
+      },
+      "Weise": {
+        "title": "Weise",
+        "category": "Locations",
+        "kind": "place"
+      },
+      "Vorig": {
+        "title": "Vorig",
+        "category": "Locations",
+        "kind": "place"
+      },
+      "Waal": {
+        "title": "Waal",
+        "category": "Locations",
+        "kind": "place"
+      },
+      "Eiseberg": {
+        "title": "Eiseberg",
+        "category": "Locations",
+        "kind": "place"
+      },
+      "Geisel": {
+        "title": "Geisel",
+        "category": "Ecology",
+        "kind": "creature"
+      },
+      "Einsam": {
+        "title": "Einsam",
+        "category": "Ecology",
+        "kind": "creature"
+      },
+      "Stille": {
+        "title": "Stille",
+        "category": "Ecology",
+        "kind": "creature"
+      },
+      "Spiegel": {
+        "title": "Spiegel",
+        "category": "Ecology",
+        "kind": "creature"
+      },
+      "Fresser": {
+        "title": "Fresser",
+        "category": "Ecology",
+        "kind": "creature"
+      }
+    },
+    "phrases": {
+      "Schmal Snowfield": {
+        "title": "Schmal Snowfield",
+        "category": "Locations",
+        "kind": "place"
+      }
+    }
+  },
+  "JUJUTSU KAISEN (2020) {tvdb-377543}.json": {
+    "wiki": "https://jujutsu-kaisen.fandom.com/api.php",
+    "names": {
+      "Shinjuku": {
+        "title": "Shinjuku",
+        "category": "Locations",
+        "kind": "place"
+      },
+      "Hiten": {
+        "title": "Hiten",
+        "category": "Cursed Tools",
+        "kind": "item"
+      }
+    },
+    "phrases": {}
+  },
+  "My Hero Academia Vigilantes (2025) {tvdb-458058}.json": {
+    "wiki": "https://myheroacademia.fandom.com/api.php",
+    "names": {
+      "Bombify": {
+        "title": "Bombify",
+        "category": "Vigilantes Original Quirks",
+        "kind": "technique"
+      },
+      "Longleg": {
+        "title": "Longleg",
+        "category": "Vigilantes Original Quirks",
+        "kind": "technique"
+      }
+    },
+    "phrases": {}
+  },
+  "My Hero Academia {tvdb-305074}.json": {
+    "wiki": "https://myheroacademia.fandom.com/api.php",
+    "names": {
+      "Tartarus": {
+        "title": "Tartarus",
+        "category": "Locations",
+        "kind": "place"
+      },
+      "Blueflame": {
+        "title": "Blueflame",
+        "category": "Quirks",
+        "kind": "technique"
+      },
+      "Claustro": {
+        "title": "Claustro",
+        "category": "Equipment & Weapons",
+        "kind": "item"
+      },
+      "Tiamat": {
+        "title": "Tiamat",
+        "category": "Equipment & Weapons",
+        "kind": "item"
+      },
+      "Blackwhip": {
+        "title": "Blackwhip",
+        "category": "Quirks",
+        "kind": "technique"
+      },
+      "Hellflame": {
+        "title": "Hellflame",
+        "category": "Quirks",
+        "kind": "technique"
+      },
+      "Detnerat": {
+        "title": "Detnerat",
+        "category": "Locations",
+        "kind": "place"
+      },
+      "Foldabody": {
+        "title": "Foldabody",
+        "category": "Quirks",
+        "kind": "technique"
+      },
+      "Bloodcurdle": {
+        "title": "Bloodcurdle",
+        "category": "Quirks",
+        "kind": "technique"
+      },
+      "Gigantification": {
+        "title": "Gigantification",
+        "category": "Quirks",
+        "kind": "technique"
+      },
+      "Orcinus": {
+        "title": "Orcinus",
+        "category": "Quirks",
+        "kind": "technique"
+      }
+    },
+    "phrases": {}
+  },
+  "One Pace.json": {
+    "wiki": "https://onepiece.fandom.com/api.php",
+    "names": {},
+    "phrases": {}
+  },
+  "Reborn as a Vending Machine, I Now Wander the Dungeon (2023) {tvdb-423121}.json": {
+    "wiki": "https://reborn-as-a-vending-machine.fandom.com/api.php",
+    "names": {},
+    "phrases": {}
+  },
+  "SPY x FAMILY (2022) {tvdb-405920}.json": {
+    "wiki": "https://spy-x-family.fandom.com/api.php",
+    "names": {
+      "Berlint": {
+        "title": "Berlint",
+        "category": "Locations",
+        "kind": "place"
+      },
+      "Nortica": {
+        "title": "Nortica",
+        "category": "Locations",
+        "kind": "place"
+      },
+      "Hugaria": {
+        "title": "Hugaria",
+        "category": "Locations",
+        "kind": "place"
+      }
+    },
+    "phrases": {
+      "Berlint Aqualand": {
+        "title": "Berlint Aqualand",
+        "category": "Locations",
+        "kind": "place"
+      }
+    }
+  },
+  "Serial Experiments Lain (1998) {tvdb-78814}.json": {
+    "wiki": "https://lain.fandom.com/api.php",
+    "names": {
+      "Accela": {
+        "title": "Accela",
+        "category": "Technology",
+        "kind": "item"
+      }
+    },
+    "phrases": {}
+  },
+  "TRIGUN STAMPEDE (2023) {tvdb-421378}.json": {
+    "wiki": "https://trigun.fandom.com/api.php",
+    "names": {
+      "Punisher": {
+        "title": "Punisher",
+        "category": "Weapons",
+        "kind": "item"
+      },
+      "Sandsteamer": {
+        "title": "Sandsteamer",
+        "category": "Vehicles",
+        "kind": "item"
+      }
+    },
+    "phrases": {}
+  },
+  "Trigun (1998) {tvdb-77680}.json": {
+    "wiki": "https://trigun.fandom.com/api.php",
+    "names": {
+      "Punisher": {
+        "title": "Punisher",
+        "category": "Weapons",
+        "kind": "item"
+      },
+      "Sandsteamer": {
+        "title": "Sandsteamer",
+        "category": "Vehicles",
+        "kind": "item"
+      },
+      "Voldoor": {
+        "title": "Voldoor",
+        "category": "Locations",
+        "kind": "place"
+      }
+    },
+    "phrases": {}
+  }
+}

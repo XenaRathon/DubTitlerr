@@ -10,6 +10,7 @@ import types
 
 import pytest
 
+import asr_provider
 import common
 import generate
 
@@ -635,3 +636,78 @@ def test_main_batch_counts_no_words_for_an_episode_that_is_never_transcribed(tmp
     assert lr["episodes_transcribed"] == 1
     assert lr["words_version_mismatch"] == 1
     assert lr["words_missing"] == 0
+
+
+class _NoTranscribeModel:
+    """Neither transcribe nor transcribe_batch: the batch loop falls back to process() per episode."""
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [(RuntimeError("CUDA error: out of memory"), 3), (asr_provider.ASRSpendLimitError("limit reached"), 2)],
+)
+def test_the_process_fallback_does_not_swallow_a_gpu_or_spend_limit_error(tmp_path, monkeypatch, error, code):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    _wire_process_batch(monkeypatch)
+    calls = []
+
+    def fake_process(video, prepared=None):
+        calls.append(video)
+        raise error
+
+    monkeypatch.setattr(generate, "process", fake_process)
+    monkeypatch.setattr(generate, "WMODEL", _NoTranscribeModel())
+
+    with pytest.raises(SystemExit) as ei:
+        generate._batch_transcribe(vids, 2, "")
+
+    assert ei.value.code == code
+    assert calls == vids[:1]
+
+
+class _SingleModel:
+    """transcribe() only, like faster-whisper: the batch loop takes the episodes one at a time."""
+
+    def __init__(self, on_transcribe):
+        self.on_transcribe = on_transcribe
+
+    def transcribe(self, wav, **kwargs):
+        self.on_transcribe()
+        return [_Seg("text")], None
+
+
+def test_the_one_at_a_time_batch_path_marks_each_episode_in_flight(tmp_path, monkeypatch):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    _wire_process_batch(monkeypatch)
+    fails = [os.path.splitext(v)[0] + ".dubtitles.fail" for v in vids]
+    seen = []
+    monkeypatch.setattr(generate, "WMODEL", _SingleModel(lambda: seen.append([os.path.exists(f) for f in fails])))
+
+    generate._batch_transcribe(vids, 2, "")
+
+    assert seen == [[True, False], [False, True]]
+
+
+def test_the_one_at_a_time_batch_path_does_not_restore_over_a_successful_episode(tmp_path, monkeypatch):
+    """A parked copy that outlived a success (its removal failed) must not replace the new subtitle."""
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    _wire_process_batch(monkeypatch)
+    srt = tmp_path / "ep0.eng.dubtitles.srt"
+    (tmp_path / "ep0.eng.dubtitles.srt.stale").write_text("old")
+
+    def fake_preflight(video):
+        stem = os.path.splitext(video)[0]
+        return (stem, 1, stem + ".dubtitles.fail", [str(srt)] if video == vids[0] else [])
+
+    def fake_commit(video, *args, **kwargs):
+        if video == vids[0]:
+            srt.write_text("new")
+        return "ok"
+
+    monkeypatch.setattr(generate, "_preflight_video", fake_preflight)
+    monkeypatch.setattr(generate, "_commit_transcription", fake_commit)
+    monkeypatch.setattr(generate, "WMODEL", _SingleModel(lambda: None))
+
+    generate._batch_transcribe(vids, 2, "")
+
+    assert srt.read_text() == "new"

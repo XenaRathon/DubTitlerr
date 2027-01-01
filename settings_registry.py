@@ -77,6 +77,7 @@ def _wave(key, category, label, help, type_, default, scope, applies, **kw):
 # fmt: off
 _wave('REVIEW_PORT', 'general', 'Web UI port', 'TCP port the review server listens on. The compose port mapping must match the new port, or the page becomes unreachable after the restart.', 'int', 8842, 'server', 'restart', min=1, max=65535)
 _wave('REVIEW_BIND', 'general', 'Web UI bind address', 'Address the review server binds to; 0.0.0.0 listens on every interface.', 'string', '0.0.0.0', 'server', 'restart', pattern=r"[A-Za-z0-9.:\-\[\]]{1,253}", pattern_help='must be a host name or IP address')
+_wave('FEEDBACK_PROMPT', 'general', 'Feedback prompt', 'Show a feedback card on the review page once per minor release, from 0.6.0. It only links to a GitHub issue form; nothing is sent.', 'bool', True, 'server', 'restart')
 _wave('REQUIRE_ENG', 'library', 'Require English audio', 'Only transcribe episodes that carry an English audio track.', 'bool', True, 'gen', 'next_show')
 _wave('SKIP_IF_SRT', 'library', 'Skip finished episodes', 'Skip an episode that already has a dubtitles file; turn off to force a fresh transcription.', 'bool', True, 'gen', 'next_show')
 _wave('KEEP_LANGS', 'library', 'Languages kept when muxing', 'Comma-separated language codes kept in the muxed file, besides the original language.', 'string', 'eng,en,und,', 'merge', 'next_merge_pass', pattern=r"[A-Za-z,]{0,128}", pattern_help='use comma-separated language codes')
@@ -104,7 +105,7 @@ _wave('RESTORE_PUNCTUATION', 'repair', 'Restore punctuation', 'Run the pass that
 _wave('REPAIR_AUTO_DISMISS_WORDS', 'repair', 'Auto-dismiss word change', 'Word-change size above which a rejected repair is hidden from the review queue.', 'int', 6, 'merge', 'next_merge_pass', min=0, max=1000)
 _wave('REPAIR_KEEP_NAME_PARTS', 'repair', 'Keep name parts', 'Stop repair from dropping part of a multi-word name the glossary knows.', 'bool', True, 'merge', 'next_merge_pass')
 _wave('REPAIR_EPISODE_DEADLINE', 'repair', 'Episode repair deadline (s)', 'Seconds repair may spend on one episode before giving up; 0 disables the limit.', 'int', 3600, 'merge', 'next_merge_pass', advanced=True, min=0, max=604800)
-_wave('DUB_FANSUB_FONT', 'output', 'Match the fansub font', 'Reuse the font the original fansub track asked for on merged signs.', 'bool', True, 'merge', 'next_merge_pass')
+_wave('DUB_FANSUB_FONT', 'output', 'Match the fansub font', "Use the original fansub's dialogue font for the dub lines in the merged .ass file; signs and songs keep their own styles. Only common fonts are reused, plus fonts attached to the video in mux mode; otherwise Trebuchet MS.", 'bool', True, 'merge', 'next_merge_pass')
 _add(
     "DUB_FANSUB_LOOK",
     "output",
@@ -135,6 +136,7 @@ _wave('PLEX_TOKEN', 'connect', 'Plex token', 'Token the builder uses to refresh 
 _wave('PLEX_SECTION', 'connect', 'Plex library section', 'Plex library section id to refresh.', 'string', '7', ['gen', 'merge'], 'next_show', pattern=r"[A-Za-z0-9_-]{1,32}", pattern_help='must be a section id')
 _wave('WATCHSTATE_URL', 'connect', 'WatchState URL', 'Address of your WatchState server; tokens belong in a secret field.', 'url', '', 'gen', 'next_show')
 _wave('WATCHSTATE_API_KEY', 'connect', 'WatchState API key', 'API key for WatchState.', 'secret', None, 'gen', 'next_show')
+_wave('CONTRIBUTE_URL', 'connect', 'Contribution intake URL', 'Where the Contribute button sends a show\'s glossary or subtitle lines after you confirm (https only). Empty: the button is not shown and nothing is ever sent.', 'url', '', 'server', 'restart', pattern=r"|https://.*", pattern_help='must be an https URL')
 _wave('WEBHOOK_TOKEN', 'connect', 'Webhook token', 'Secret in the Sonarr and Radarr webhook URL.', 'secret', None, 'server', 'restart')
 # Read-only in v0.3.0 (not first wave per binding review fix)
 _add('ANIME_ORDER', 'schedule', 'Show order file', 'File listing the shows in the order the builder sweeps them.', 'string', '/config/anime_order.txt', 'gen', 'next_sweep', pattern=r"/[^\x00-\x1f]{0,500}", pattern_help='must be an absolute path')
@@ -169,7 +171,6 @@ OUTPUT_ROOT^general^string^""^container^restart^bootstrap^Output root^Redirects 
 ANIME_ROOT^general^string^"/media/Anime Library"^container^restart^bootstrap^Anime library^Folder holding the shows.
 MUX_ROOTS^general^path_list^"/data/Media/Anime Library"^container^restart^bootstrap^Mux roots^Library folders the muxer may write in.
 MERGE_ROOTS^general^path_list^"/data/Media/Anime Library"^container^restart^bootstrap^Merge roots^Library folders the merge pass walks.
-HARDLINK_ROOTS^general^path_list^""^container^restart^bootstrap^Hardlink roots^Folders where hardlinks are followed.
 GLOSSARY_DIR^general^string^"/config/glossaries"^container^restart^bootstrap^Glossary folder^Where per-show glossaries live.
 MODEL_DIR^general^string^"/subgen/models"^container^restart^bootstrap^Model folder^Where speech models are stored.
 DUBTITLERR_TAG^general^string^"latest"^container^restart^bootstrap^Image tag^Compose image tag.

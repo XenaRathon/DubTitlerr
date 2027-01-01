@@ -103,7 +103,7 @@ Save this as `docker-compose.yml`:
 ```yaml
 services:
   dubtitlerr:
-    image: ghcr.io/xenarathon/dubtitlerr:v0.5.4
+    image: ghcr.io/xenarathon/dubtitlerr:v0.5.7
     restart: unless-stopped
     stop_grace_period: 15m
     ports:
@@ -220,8 +220,8 @@ Your corrections are in the subtitle.
 
 - The pipeline transcribes the **dub audio**, never the existing subtitle track.
 - Glossaries are built for you and live in `/config`, editable by hand.
-- The review page starts with the **uncertain lines**, and a verdict on one of them applies to that
-  line everywhere in the show, except **Remove line**, which affects only that episode. **Show all lines** lists the rest; a correction or removal made
+- The review page starts with the **uncertain lines**, and a verdict on one of them stays in that
+  episode (a **Shared lines** verdict covers every episode it lists). **Show all lines** lists the rest; a correction or removal made
   there changes that one line only.
 - **Saving a verdict and changing the video are two separate actions.**
 

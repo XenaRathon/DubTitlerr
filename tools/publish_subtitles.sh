@@ -36,7 +36,13 @@
 #   SHOWS          newline-separated show directory names (default: all)
 #   PUBLISH_APPLY  set to 1 to commit and push; unset = dry run
 #
-# Usage: publish_subtitles.sh [--backfill]
+# ONE WRITER: the submission job (tools/submission_job.py) publishes to the same repository. With
+# --state-dir, this script takes the job's own lock, <state-dir>/job.lock, before it fetches and
+# holds it until it exits, waiting up to 30 minutes for a running job. A lock it was given and
+# cannot take refuses the run.
+#
+# Usage: publish_subtitles.sh [--backfill] [--state-dir DIR]
+#   --state-dir the submission job's --state-dir, on a host that also runs the job.
 #   --backfill  opt-in one-time backfill of unstamped episodes. With PUBLISH_APPLY unset
 #               it only prints the list (show, episode, why, status it would get) and
 #               changes nothing on disk or in git; with PUBLISH_APPLY=1 it publishes that
@@ -44,10 +50,19 @@
 set -eu
 
 backfill=0
+state_dir=""
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--backfill)
 		backfill=1
+		;;
+	--state-dir)
+		if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+			echo "publish: --state-dir needs the submission job's state directory" >&2
+			exit 2
+		fi
+		state_dir=$2
+		shift
 		;;
 	*)
 		echo "publish: unknown argument $1" >&2
@@ -155,6 +170,30 @@ if [ "$backfill" = "1" ] && [ "${PUBLISH_APPLY:-}" != "1" ]; then
 	exit "$list_failed"
 fi
 
+# The lock is flock(2) on the job's own file, held by fd 9 until this shell exits. Everything read
+# from the repository below is read under it. The commands that can leave a background git
+# maintenance process get 9<&-, so none of them keeps the lock after the run.
+if [ -n "$state_dir" ]; then
+	command -v flock >/dev/null 2>&1 || {
+		echo "publish: flock is not installed, so the job's lock cannot be taken — refusing" >&2
+		exit 3
+	}
+	[ -d "$state_dir" ] || {
+		echo "publish: $state_dir is not a directory, so the job's lock cannot be taken — refusing" >&2
+		exit 2
+	}
+	lock_file="$state_dir/job.lock"
+	# Read-only is enough to lock, and a file a root container makes must stay open to the job's account.
+	[ -e "$lock_file" ] || (umask 0 && : >>"$lock_file")
+	exec 9<"$lock_file"
+	flock -w 1800 9 || {
+		echo "publish: could not take the submission job's lock $lock_file in 30 minutes — refusing" >&2
+		exit 5
+	}
+else
+	echo "publish: no --state-dir — not locking against the submission job" >&2
+fi
+
 # The checkout is a bind mount into a container that runs as root, so the repository is
 # owned by the HOST user and git refuses it as "dubious ownership". That default is right
 # in general and wrong here: this mount is precisely the repository we were told to
@@ -195,10 +234,10 @@ if [ -n "${GITHUB_PAT:-}" ]; then
 	# shellcheck disable=SC2016
 	GIT_TERMINAL_PROMPT=0 git -C "$SUBS_REPO" \
 		-c credential.helper='!f() { printf "username=%s\npassword=%s\n" "${GITHUB_USER:-x-access-token}" "$GITHUB_PAT"; }; f' \
-		fetch -q "$remote" "$remote_branch" </dev/null || fetch_rc=$?
+		fetch -q "$remote" "$remote_branch" </dev/null 9<&- || fetch_rc=$?
 else
 	GIT_TERMINAL_PROMPT=0 git -C "$SUBS_REPO" \
-		fetch -q "$remote" "$remote_branch" </dev/null || fetch_rc=$?
+		fetch -q "$remote" "$remote_branch" </dev/null 9<&- || fetch_rc=$?
 fi
 if [ "$fetch_rc" -eq 0 ]; then
 	remote_tip=$(git -C "$SUBS_REPO" rev-parse --verify FETCH_HEAD 2>/dev/null || true)
@@ -337,7 +376,7 @@ if [ "${PUBLISH_APPLY:-}" != "1" ]; then
 fi
 
 git -c user.name="dubtitlerr" -c user.email="dubtitlerr@localhost" \
-	commit -q -m "subtitles: sync $(date -u +%Y-%m-%dT%H:%MZ) ($n file(s))"
+	commit -q -m "subtitles: sync $(date -u +%Y-%m-%dT%H:%MZ) ($n file(s))" 9<&-
 
 # GITHUB_PAT, when the deployment supplies one, is read by a credential helper straight
 # from the environment. It is never written into the checkout's remote URL (which would
@@ -347,9 +386,9 @@ git -c user.name="dubtitlerr" -c user.email="dubtitlerr@localhost" \
 if [ -n "${GITHUB_PAT:-}" ]; then
 	# shellcheck disable=SC2016
 	git -c credential.helper='!f() { printf "username=%s\npassword=%s\n" "${GITHUB_USER:-x-access-token}" "$GITHUB_PAT"; }; f' \
-		push -q "$remote" "HEAD:refs/heads/$remote_branch"
+		push -q "$remote" "HEAD:refs/heads/$remote_branch" 9<&-
 else
-	git push -q "$remote" "HEAD:refs/heads/$remote_branch"
+	git push -q "$remote" "HEAD:refs/heads/$remote_branch" 9<&-
 fi
 echo "publish: pushed $n file(s) to $remote/$remote_branch"
 cleanup

@@ -142,9 +142,11 @@ wait_for_window() {
 # Results come back in globals (POSIX sh has no `local`, and a $(...) call would lose them): _prep_gloss is the glossary
 # path, or "" when the show has none; _prep_stopped is 1 when a soft stop arrived before a step began. The function never
 # exits itself: the sweep exits, a request requeues. Its own variables are _ps_-prefixed so they cannot clobber the
-# caller's show, rc or GLOSS (a request is drained inside the sweep's read loop).
+# caller's show, rc or GLOSS (a request is drained inside the sweep's read loop). A second argument goes to the miner:
+# --reuse, for a request scoped to some episodes (#351), so it does not read the whole show again.
 prep_show() {
 	_ps_show="$1"
+	_ps_reuse="${2:-}"
 	_prep_stopped=0
 	_prep_gloss=""
 	# ADDITIVE dictionary: load the show's existing glossary + mine its NEW episodes'
@@ -159,7 +161,7 @@ prep_show() {
 	fi
 	echo "#### MINE $_ps_show $(date)"
 	gen_status mine "$_ps_show"
-	GLOSSARY_DIR="$GLOSS_DIR" python3 "$APP_DIR"/mine_glossary.py "$ANIME/$_ps_show" </dev/null 2>&1 || echo "  mine failed (continuing)"
+	GLOSSARY_DIR="$GLOSS_DIR" python3 "$APP_DIR"/mine_glossary.py "$ANIME/$_ps_show" ${_ps_reuse:+"$_ps_reuse"} </dev/null 2>&1 || echo "  mine failed (continuing)"
 	# Acquire names the miner cannot reach: releases with no embedded fansub track leave the
 	# glossary empty for that stretch of the show. Wiki-owned canonicals only. Two separate
 	# gates: ACQUIRE enables the step at all (default on);
@@ -309,7 +311,7 @@ EOF
 		req_eng="${req_req_eng:-${REQUIRE_ENG:-1}}"
 		# Same prep as the sweep gives a show. A soft stop during it leaves the stop flag set, so the generate loop below
 		# does not start and the request is requeued by the check after it.
-		prep_show "$req_show"
+		prep_show "$req_show" "${req_gen_re:+--reuse}"
 		GLOSS="$_prep_gloss"
 
 		gen_status generate "$req_show"
@@ -442,7 +444,14 @@ while :; do
 		drain_requests
 		# a request drained just above can hit 78 too: this show must not start either
 		[ "$_gpu_config_stop" -eq 0 ] || break
-		case "$show" in '' | \#*) continue ;; esac
+		case "$show" in
+		'') continue ;;
+		\#*)
+			# Comment lines in the order file start with #. A real show folder
+			# may also start with # (#332); only skip when no such directory exists.
+			[ -d "$ANIME/$show" ] || continue
+			;;
+		esac
 		[ -d "$ANIME/$show" ] || {
 			echo "skip-missing: $show"
 			continue

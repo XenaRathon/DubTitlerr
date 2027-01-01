@@ -27,6 +27,7 @@ import fcntl
 import hashlib
 import json
 import os
+import stat
 import sys
 import tempfile
 import time
@@ -344,7 +345,8 @@ def record_removal(
     if card_scoped and (ls is None or le is None):
         return store
     _clear_restores(store, o, p, ep, ls, le)
-    _clear_card_rulings(store, o, ep, ls, le)
+    if card_scoped:
+        _clear_card_rulings(store, o, ep, ls, le)
     entry = {"orig": o, "proposed": p, "verdict": REMOVE_VERDICT, "run": "review", "at": time.time(), "episode": ep}
     if isinstance(orig, str) and orig.strip():
         entry["orig_text"] = orig
@@ -368,10 +370,11 @@ def record_removal(
             and _same_episode(e.get("episode", ""), ep)
         ):
             continue
-        if ls is not None and le is not None:
+        if ls is not None and le is not None and _optional_number(e.get("line_end")) is not None:
             same = same_card(e.get("episode"), e.get("orig"), e.get("line_start"), e.get("line_end"), ep, o, ls, le)
         else:
-            same = _same_line(e, ls) and _optional_number(e.get("line_end")) is None and le is None
+            # An entry stored without an end is the same line by its start.
+            same = _same_line(e, ls) and _optional_number(e.get("line_end")) is None
         if same:
             entries[i] = entry
             return store
@@ -602,10 +605,11 @@ def _clear_removals(store: dict, o: str, p: str, episode=None, line_start=None, 
 
 
 def _clear_card_rulings(store: dict, o: str, episode=None, line_start=None, line_end=None) -> None:
-    """A removal on a card supersedes any card-scoped correction on that same card.
+    """A card-scoped removal supersedes any card-scoped correction on that same card.
 
     Card-scoped rulings match by the shared four-part card identity, so a removal with no
-    end (or another card) leaves them untouched; a show-wide removal never runs this."""
+    end (or another card) leaves them untouched. A removal that is not card-scoped (from the
+    review queue) never runs this: the removal still hides the card."""
     entries = store.get("card_rulings")
     if not entries or not episode:
         return
@@ -1223,13 +1227,29 @@ def locked(show: str, dir: str = DECISIONS_DIR):
     the moment it was replaced. The sidecar's inode never changes, so the lock stays on the
     same file across every write.
 
+    Raises StoreError when the lock cannot be taken (the directory is a symlink loop, unreadable or unwritable); an error
+    from inside the block passes through unchanged.
+
     Advisory, not mandatory: a caller that skips this and calls `load`/`save` directly is
     unprotected, same as before this existed. Every writer in this repo (`review_server.py`,
     `unresolved.py`) takes it; that is the whole of the guarantee."""
-    os.makedirs(dir, exist_ok=True)
-    fd = os.open(path_for(show, dir) + ".lock", os.O_CREAT | os.O_RDWR, 0o644)
+    lock = path_for(show, dir) + ".lock"
+    fd = None
     try:
+        os.makedirs(dir, exist_ok=True)
+        # A second UID in the group opens this file for writing: as wide as SIDECAR_MODE, never wider than the directory.
+        mode = (SIDECAR_MODE & stat.S_IMODE(os.stat(dir).st_mode)) | 0o600
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR, mode)
+        with contextlib.suppress(OSError):  # only the owner may chmod; anyone else still takes the lock
+            have = stat.S_IMODE(os.fstat(fd).st_mode)
+            if have & mode != mode:
+                os.fchmod(fd, have | mode)  # the umask masks os.open's mode, and older locks are 0644
         fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError as e:
+        if fd is not None:
+            os.close(fd)
+        raise StoreError(f"{lock} could not be locked ({e})") from e
+    try:
         yield
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
@@ -1321,47 +1341,3 @@ def decisions_for(path: str, gloss_dir: str = GLOSSARY_DIR, dir: str = DECISIONS
     ``strict`` is for a caller that acts on the store: it raises StoreError (see load_strict)."""
     show = show_for(path, gloss_dir)
     return ((load_strict if strict else load)(show, dir) if show else {}), show
-
-
-def promote(gloss: dict, promoted: dict) -> tuple:
-    """Write a term-level verdict into the show glossary. Returns ``(new_gloss, applied)``.
-
-    Some verdicts are about a LINE and some are about a TERM. `factory -> needle` is a line
-    -- it means nothing anywhere else. `Samadai -> Samurai` is a term: it belongs in
-    `hard_fixes`, where `glossary.correct()` applies it show-wide and where it ships inside
-    an artifact this repo already commits.
-
-    NO RULE decides which a verdict is. The human does, at review time, and `promoted` is
-    the record of what they chose -- an audit trail, never a classifier. Auto-classifying on
-    a single-token difference was considered and refused: `factory -> needle` is a
-    single-token difference between two ordinary English words, so the rule would promote
-    show-wide the exact regression this store exists to catch.
-
-    Deep-copies, per this repo's convention for every glossary write path
-    (`glossary_acquire.apply_proposals`, `record_decision`, `revert`,
-    `glossary_verify.apply_results`).
-
-    Refuses to overwrite an entry already present, comparing keys CASE-INSENSITIVELY
-    because `glossary.load_dict` lowercases every `hard_fixes` key at load -- `samadai` and
-    `Samadai` are one fix downstream, and writing both leaves the file contradicting itself.
-    A hand-maintained glossary outranks one reviewer's call on one line.
-
-    `applied` is what actually landed, not what was asked for, so the decision's audit trail
-    records the outcome rather than the intent."""
-    g = json.loads(json.dumps(gloss))
-    fixes = g.setdefault("hard_fixes", {})
-    existing = {str(k).lower() for k in fixes}
-    applied = {}
-    for variant, canonical in (promoted or {}).get("hard_fix", {}).items():
-        if not variant or not canonical or str(variant).lower() in existing:
-            continue
-        fixes[variant] = canonical
-        # run == "review" is the marker glossary_acquire.revert refuses to delete (R4), so
-        # an automated sweep can never undo what a person decided here.
-        g.setdefault("acquired", {})[variant] = {"canonical": canonical, "run": "review"}
-        # A human accepting a fix outranks an earlier rejection of the same spelling, the
-        # same way record_decision clears it (glossary_acquire.py:800).
-        if variant in g.get("known", []):
-            g["known"] = [k for k in g["known"] if k != variant]
-        applied[variant] = canonical
-    return g, applied

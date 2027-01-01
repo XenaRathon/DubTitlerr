@@ -578,6 +578,14 @@ def anchor_terms(gloss: dict) -> set:
     return {str(n) for n in gloss.get("names") or []} | {str(v) for v in (gloss.get("hard_fixes") or {}).values() if v}
 
 
+def local_anchors(gloss: dict, gloss_path: str) -> set:
+    """``anchor_terms`` without what was flagged as wrong on this install (#231): no new fix may write it."""
+    records = glossary.read_flags(gloss_path)
+    flagged = {glossary.flag_key("names", r["entry"])[1] for r in records if r["field"] != "hard_fixes"}
+    anchors = anchor_terms(glossary.drop_flagged(gloss, records))
+    return {term for term in anchors if glossary.flag_key("names", term)[1] not in flagged}
+
+
 def settled_target(variant: str, canonical: str, anchors: set | None) -> str | None:
     """The already-settled term `variant` is a near-miss of, or None.
 
@@ -837,7 +845,7 @@ def _is_curated(g: dict, term: str) -> bool:
     """True when a person owns the hard_fix for `term` (case-insensitive), so acquire may not pop or overwrite it.
 
     Curated = no `acquired` record (hand-written), OR run == "review" (a human approved it through
-    record_decision / decisions.promote, the same marker revert() honours), OR its value no longer
+    record_decision, the same marker revert() honours), OR its value no longer
     matches the canonical acquire recorded (hand-edited since, as revert() also leaves alone).
     Debt: a fix an OLDER acquire wrote without an `acquired` record counts as curated forever; there
     is no way to tell it from a hand-written one."""
@@ -1218,6 +1226,8 @@ def _write_json(path: str, obj) -> None:
     Japanese names, can raise mid-write under a locale-derived encoding -- either way the
     curated glossary is gone. The tmp+replace dance means a failed write leaves the
     original untouched; explicit encoding='utf-8' removes the locale dependency."""
+    if isinstance(obj, dict):
+        glossary.clean_exact_only(obj)
     tmp = path + ".tmp"
     try:
         mode = os.stat(path).st_mode & 0o777
@@ -1420,7 +1430,7 @@ def _acquire(gloss_path: str, show_dir: str, apply: bool = False, override: str 
             union, _m = admission_fn(tok)
             if union is None or normalize_title(canon) in {normalize_title(t) for t in union}:
                 resolved_admitted[tok] = (canon, score)
-    anchors = anchor_terms(gloss)
+    anchors = local_anchors(gloss, gloss_path)
     proposals = propose(
         counts, mid, titles, settled, resolved=resolved_admitted, candidates=cands, anchors=anchors, admission_fn=admission_fn
     )

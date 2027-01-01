@@ -100,6 +100,7 @@ Requires ffmpeg/ffprobe + pysubs2.  Built with help of Claude (Anthropic).
 """
 
 import csv
+import difflib
 import http.client
 import json
 import math
@@ -115,11 +116,14 @@ import card_split
 import decisions
 import glossary
 import hallucination
+import mine_glossary
 import ordering
 import qc
 import reflow
+import review_apply
+import tools.repair_name_score as rns
 import unresolved
-from card_fit import fits_card
+from card_fit import PHONETIC_MIN, fits_card
 from common import (
     MEDIA_GID,
     MEDIA_UID,
@@ -216,7 +220,7 @@ def _openai_retries():
 # not about the backend: the line gets no repair and the episode carries on. Everything else that fails
 # (401/403 bad key, 408, 429, 5xx, transport) is outage-like: it must never silently ship zero repairs.
 _REJECTED_STATUSES = frozenset({400, 404, 409, 413, 422})
-_last_reject = None  # status of the last request-scoped rejection from llm_openai; read via _take_reject()
+_last_reject = None  # status of the last request-scoped rejection from a backend; read via _take_reject()
 
 
 def _deadline_passed():
@@ -341,7 +345,83 @@ def is_target(c, gloss):
     return has_low_prob_word(c) or glossary.name_suspect(c.get("text", ""), gloss)
 
 
-def _glossary_terms(gloss, arc=None, episode=None):
+REFERENCE_NAME_MIN_RATIO = 0.5  # difflib ratio between a word of the line and a word of the name (#459)
+
+
+def _ordinary_name_word(token):
+    return token in mine_glossary.COMMON or glossary.is_ordinary_word(token)
+
+
+def reference_name_entries(gloss):
+    """The glossary names is_reference_target() may select on. A name made only of ordinary words is left out, since the
+    reference uses those words in their ordinary sense. Telling them apart needs the word list, so none without it."""
+    entries = rns.glossary_name_entries(gloss)
+    if entries and glossary.wordlist_status() == "missing":
+        log(f"  WARNING word list {glossary.WORDLIST_PATH} unreadable: reference-name selection is off")
+        return []
+    return [e for e in entries if not all(_ordinary_name_word(t) for t in rns._tokens(e.name))]
+
+
+def is_reference_target(c, ivals, entries):
+    """A conf row to send to the LLM although is_target() passes it over: its overlapping reference cues carry a glossary
+    name that the line lacks, and a word of the line is spelled like a word of that name. ``entries`` come from
+    reference_name_entries(); ``ivals`` are reference cues on the card's own clock. The speech gate still applies."""
+    nsp = c.get("no_speech_prob")
+    a, b = c.get("source_start", c.get("start")), c.get("source_end", c.get("end"))
+    if not entries or (nsp is not None and nsp > NSP_MAX) or a is None or b is None or hallucination.bad_source_window(c):
+        return False
+    heard = rns.present_indices(" ".join(rns.spoken_text(t) for s, e, t in ivals if e > a and s < b), entries)
+    if not heard:
+        return False
+    line = c.get("text", "")
+    words = set(rns._tokens(line))
+    for i in heard - rns.present_indices(line, entries):
+        parts = [t for alias in entries[i].aliases for t in alias if not _ordinary_name_word(t)]
+        # One part of a multi-word name said alone is the name already in the line.
+        if words & {t for alias in entries[i].aliases if len(alias) > 1 for t in alias if t in parts}:
+            continue
+        if any(difflib.SequenceMatcher(None, t, w).ratio() >= REFERENCE_NAME_MIN_RATIO for t in parts for w in words):
+            return True
+    return False
+
+
+def seen_words(texts):
+    """The lower-cased words of ``texts`` (an episode's cards and reference lines), possessive endings dropped."""
+    return {low for text in texts for _core, low in _said_tokens(text)}
+
+
+def _by_relevance(terms, line, ref, seen):
+    """``terms`` with the ones this line needs first (#451): named in the line or its reference, then spelled like a word
+    (or run of two or three) of them, best match first, then named elsewhere in the episode, then the rest as they were.
+    A part of a multi-word name counts, unless it is an ordinary English word."""
+    said = [low for _core, low in _said_tokens(line)]
+    ref_said = [low for _core, low in _said_tokens(ref)]
+    here = set(said) | set(ref_said)
+    heard = {"".join(w[i : i + n]) for w in (said, ref_said) for n in (1, 2, 3) for i in range(len(w) - n + 1)}
+    heard = [h for h in heard if len(h) >= 3]
+    ranked = []
+    for at, term in enumerate(terms):
+        words = [low for _core, low in _said_tokens(term)]
+        joined = "".join(words)
+        keys = [w for w in words if len(words) == 1 or (len(w) > 1 and not glossary.is_english(w))]
+        tier, score = 3, 0.0
+        if here.intersection(keys) or (joined and joined in heard):
+            tier = 0
+        else:
+            if glossary.jellyfish is not None:
+                similarity = glossary.jellyfish.jaro_winkler_similarity
+                score = max((similarity(h, k) for k in {joined, *keys} for h in heard), default=0.0)
+            if score >= PHONETIC_MIN:
+                tier = 1
+            else:
+                # A phrase made only of ordinary words ('Devil Fruit') has no key of its own: all of it must have been seen.
+                elsewhere = seen.intersection(keys) if keys else words and seen.issuperset(words)
+                tier, score = (2 if elsewhere else 3), 0.0
+        ranked.append((tier, -score, at, term))
+    return [term for *_order, term in sorted(ranked)]
+
+
+def _glossary_terms(gloss, arc=None, episode=None, line="", ref="", seen=frozenset()):
     """The reference-spelling list for the prompt, current episode first, then arc.
 
     S-13: the cap below is not cosmetic -- measured 2026-08-26 on the live One Pace
@@ -365,14 +445,13 @@ def _glossary_terms(gloss, arc=None, episode=None):
     the arc tier -- it simply falls through to the (unchanged) arc-tier logic below, which
     still applies its own untagged-defaults-IN rule. This is what keeps `episode=None`
     byte-identical to today's 2-tier behaviour: with no episode tier ever populated, the
-    rest of the function runs exactly as it did before this parameter existed."""
+    rest of the function runs exactly as it did before this parameter existed.
+
+    #451: when the whole list is over the cap, ``line``, ``ref`` and ``seen`` put the names relevant to this line and
+    episode ahead of everything above (:func:`_by_relevance`). A list that fits is left exactly as it was."""
     terms = list(gloss["names"]) + list(gloss["phrases"])
     terms += list(gloss["token_fixes"].values()) + list(gloss["phrase_fixes"].values())
-    seen, out = set(), []
-    for t in terms:  # de-dup, preserve order
-        if t not in seen:
-            seen.add(t)
-            out.append(t)
+    out = list(dict.fromkeys(terms))  # de-dup, preserve order
     episode_tags = gloss.get("episode_tags") or {}
     episode_first = []
     if episode and episode_tags:
@@ -393,6 +472,8 @@ def _glossary_terms(gloss, arc=None, episode=None):
         arc_first = []
     arc_first_set = set(arc_first)
     out = episode_first + arc_first + [t for t in remaining if t not in arc_first_set]
+    if (line or ref or seen) and len(", ".join(out)) > 1000:
+        out = _by_relevance(out, line, ref, seen)
     # C12: cap the prompt size on WHOLE-TERM boundaries -- a raw [:1000] slice can cut a
     # name in half mid-word, which would feed the model a garbled "canonical spelling".
     result = ""
@@ -434,7 +515,7 @@ def skips_unanchored(ref, gloss=None):
     return not ref and not (REPAIR_UNANCHORED or (gloss or {}).get("unanchored_repair"))
 
 
-def build_prompt(asr, sub, gloss, prev_text="", next_text="", arc=None, episode=None):
+def build_prompt(asr, sub, gloss, prev_text="", next_text="", arc=None, episode=None, seen=frozenset()):
     """Build the repair prompt. Every element here is the result of a measured sweep over
     real conf.json targets (3 shows x 40 targets, temperature 0), not authorship taste.
 
@@ -458,8 +539,9 @@ def build_prompt(asr, sub, gloss, prev_text="", next_text="", arc=None, episode=
     Measured on 120 targets: qwen 6 -> 23 safe fixes (17 -> 14 name edits), nanbeige
     0 -> 16 safe fixes (1 -> 2 name edits), zero prompt leaks or length blowups for either.
 
-    prev_text/next_text are extra context only -- never part of what gets corrected."""
-    names = _glossary_terms(gloss, arc, episode)
+    prev_text/next_text are extra context only -- never part of what gets corrected. ``seen`` (seen_words of the episode)
+    orders a name list that is over the cap, see _glossary_terms."""
+    names = _glossary_terms(gloss, arc, episode, asr, sub, seen)
     head = "You fix speech-recognition errors in one English-dub subtitle line.\n"
     name_line = (f"Reference spellings (VERIFICATION ONLY - this is NOT a list of names to insert): {names}.\n") if names else ""
     # Only with reference spellings to refer to AND the name-part check on (REPAIR_KEEP_NAME_PARTS, default on): the rule and the
@@ -614,9 +696,6 @@ def borrowed_from_ref(orig, new, ref):
     hallucination, a different failure with its own guards."""
     had, have, in_ref = set(_words(orig)), _words(new), set(_words(ref))
     return [w for w in have if w not in had and w in in_ref]
-
-
-PHONETIC_MIN = float(os.environ.get("REPAIR_PHONETIC_MIN", "0.75"))
 
 
 def _proper_cores(text):
@@ -863,6 +942,119 @@ def changes_name_parts(orig, new, gloss):
     return broken(n, inserted, kept_new) or broken(o, deleted, kept_old)
 
 
+def _said_tokens(text):
+    """(core, lower-cased core) per word for the added-name guard: possessive endings dropped. Every run of letters and digits
+    is a word, so no punctuation (a dash, an ellipsis, a quote) can hide a name from the guard, and a curly apostrophe
+    reads as a straight one. glossary._TOKEN_RE is not used: a token it cannot match would drop out of the comparison."""
+    out = []
+    for word in re.findall(r"\w[\w']*", (text or "").replace("\u2019", "'")):
+        core = re.sub(r"(?:'s|')$", "", word, flags=re.IGNORECASE)
+        out.append((core, core.lower()))
+    return out
+
+
+def _sounds_like(old, new, j, listed, rivals):
+    """True when some run of the replaced words ``old`` sounds like the name ``new[j]``, alone or as the whole listed name
+    it sits in ('Nico Robin' for 'Nikorobin'). Other new words never join in: a shared one would make any name sound right.
+    Without jellyfish there is nothing to compare with, and a replacement is given the benefit of the doubt.
+
+    Close enough is not enough when another listed name fits better (#482): a name in ``rivals`` that ``new`` does not use,
+    spelled closer to the same run and sounding the same as it (equal metaphone) where the chosen form does not, means the
+    wrong form of a name was picked."""
+    if glossary.jellyfish is None:
+        return True
+    heard = {"".join(old[a:b]) for a in range(len(old)) for b in range(a + 1, len(old) + 1)}
+    said = {new[j]} | {"".join(new[a:b]) for a in range(j + 1) for b in range(j + 1, len(new) + 1) if new[a:b] in listed}
+    similarity, sound = glossary.jellyfish.jaro_winkler_similarity, glossary.jellyfish.metaphone
+    score, run, form = max((similarity(h, s), h, s) for h in heard for s in said)
+    if score < PHONETIC_MIN:
+        return False
+    if sound(run) == sound(form):
+        return True
+    return not any(similarity(run, r) > score and sound(r) == sound(run) for r in rivals.difference(new))
+
+
+def _doubles_a_name(old, new, text, names, listed):
+    """True when two different words of the line both became one of ``names``, said twice with nothing but space between
+    (#482). ``old`` and ``new`` are the lower-cased words of the line and of the proposal ``text``. A comma keeps a name
+    called twice, and so does a whole ``listed`` name that holds the pair."""
+    import difflib
+
+    was = {}  # position in the proposal -> the word of the line it stands for
+    for _tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if i2 - i1 == j2 - j1:
+            was.update(zip(range(j1, j2), old[i1:i2], strict=True))
+    text = (text or "").replace("\u2019", "'")
+    spans = [m.span() for m in re.finditer(r"\w[\w']*", text)]
+    for j in range(len(new) - 1):
+        if new[j] == new[j + 1] and new[j] in names and j in was and j + 1 in was and was[j] != was[j + 1]:
+            in_listed_name = any(
+                new[p : p + len(entry)] == entry for entry in listed for p in range(max(0, j + 2 - len(entry)), j + 1)
+            )
+            if not in_listed_name and not text[spans[j][1] : spans[j + 1][0]].strip():
+                return True
+    return False
+
+
+def _completes_a_name(j, old, new, entries):
+    """True when ``new[j]`` sits in a whole multi-word glossary name beside a part the line already had. Whether a name said
+    alone may grow into the full one is ``changes_name_parts``'s question (and its off switch), not the added-name guard's."""
+    for entry in entries:
+        parts = [low for _core, low in _said_tokens(entry)]
+        for p in range(max(0, j - len(parts) + 1), j + 1):
+            if len(parts) > 1 and new[p : p + len(parts)] == parts and any(w in old for w in parts):
+                return True
+    return False
+
+
+def adds_unheard_name(orig, new, ref, gloss):
+    """True if ``new`` brings in a glossary name that ``orig``, the record of the audio, gives no evidence for (#174).
+
+    ``invents_name`` passes every name the glossary knows, so a model can put a real character into a line where nobody said
+    it: 'this crap again' -> 'this Garp again'. A gained name is supported only when it REPLACES words of the line and either
+    the fansub reference names it, or it sounds like what it replaced and that was not already a known name. An insertion
+    that replaces nothing is refused even when the reference has the name: the reference is a different translation, not the
+    audio. Without the reference naming it, a gained name is also refused when another listed name fits the replaced words
+    better, or when it doubles over two different words (#482)."""
+    import difflib
+
+    entries = list(gloss["names"]) + list(gloss["token_fixes"].values())
+    phrases = list(gloss["phrases"]) + list(gloss["phrase_fixes"].values())
+    names = set()
+    for entry in entries + phrases:
+        parts = _said_tokens(entry)
+        # A listed name counts even when it is also an English word; in a mined phrase or a dotted name ('No.6') only its
+        # other words do. A single letter is a name only when it is the whole entry ('L', not the pieces of 'U.A.').
+        whole = entry in entries and not re.search(r"\w\.\w", entry)
+        names.update(low for _core, low in parts if (len(low) > 1 or len(parts) == 1) and (whole or not glossary.is_english(low)))
+
+    listed = [[low for _core, low in _said_tokens(entry)] for entry in entries + phrases]
+    before, after = _said_tokens(orig), _said_tokens(new)
+    old, fresh = [low for _core, low in before], [low for _core, low in after]
+    in_ref = {low for _core, low in _said_tokens(ref)}
+    if _doubles_a_name(old, fresh, new, names - in_ref, listed):
+        return True
+    # Only a whole one-word name can be the form that should have been written instead.
+    rivals = {parts[0][1] for parts in map(_said_tokens, entries) if len(parts) == 1}
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, fresh, autojunk=False).get_opcodes():
+        if tag not in ("insert", "replace"):
+            continue
+        for j in range(j1, j2):
+            core, name = after[j]
+            if name not in names or name in old or (glossary.is_english(name) and not core[:1].isupper()):
+                continue
+            replaced = old[i1:i2]
+            if not replaced:
+                if _completes_a_name(j, old, fresh, phrases + entries):
+                    continue  # nothing was swapped out: the line's own name grew, which is the name-part guard's question
+                return True
+            if name in in_ref:
+                continue
+            if any(w in names for w in replaced) or not _sounds_like(replaced, fresh[j1:j2], j - j1, listed, rivals):
+                return True
+    return False
+
+
 def accept_repair(orig, new, ref, dur, gloss, prev_text=None):
     """Whether to write ``new`` over ``orig`` on a card lasting ``dur`` seconds.
 
@@ -1062,7 +1254,7 @@ def rejecting_guard(orig, new, ref, dur, gloss, punct_case_ok=None, prev_text=No
     measurements, can tell why a proposal was refused:
 
         empty, unchanged, override_syntax, terminal_punct, invents_name, name_part, vouched_name,
-        length_ratio, fits_card, ref_borrow
+        added_name, length_ratio, fits_card, ref_borrow
 
     ``punct_case_ok`` (default: REPAIR_ACCEPT_PUNCT_CASE_ONLY=1) gives a proposal that changes only case and punctuation two
     allowances: it is not "unchanged" when the case differs (only for case changes that cannot change meaning: a sentence start,
@@ -1089,10 +1281,12 @@ def rejecting_guard(orig, new, ref, dur, gloss, punct_case_ok=None, prev_text=No
         return "name_part"  # a name said alone stays alone, a full name stays full
     if not ref and substitutes_a_vouched_name(orig, new, gloss):
         return "vouched_name"  # S-14: no reference, so no standing to overrule a vouched name
+    if adds_unheard_name(orig, new, ref, gloss):
+        return "added_name"  # a known name the line gives no audio evidence for
     ratio = len(new) / max(1, len(orig))
     if not (LEN_RATIO_MIN <= ratio <= LEN_RATIO_MAX):
         return "length_ratio"  # added or dropped a clause
-    if not (_no_new_layout_fault(new, dur, orig) if special else fits_card(new, dur, orig)):
+    if not (_no_new_layout_fault(new, dur, orig) if special else fits_card(new, dur, orig, name_gloss=gloss)):
         return "fits_card"  # unreadable/undisplayable on THIS card
     if len(borrowed_from_ref(orig, new, ref)) >= MAX_REF_BORROW:
         return "ref_borrow"
@@ -1108,6 +1302,8 @@ def _reply_line(out):
 def llm_ollama(prompt, model=None):
     """Ollama /api/generate backend (the original/default path — byte-for-byte the same
     request shape and response parsing as before A1's dispatch refactor)."""
+    global _last_reject
+    _last_reject = None
     # think=False keeps qwen3/qwen3.5 from emitting <think> blocks (ignored by qwen2.5)
     body = {"model": model or MODEL, "prompt": prompt, "stream": False, "think": False, "options": {"temperature": 0}}
     try:
@@ -1146,6 +1342,8 @@ def llm_llamacpp(prompt, model):
 
     No "model" selector is sent (the server has exactly one model loaded); ``model`` is
     accepted for signature parity with llm_ollama and the two-pass dispatch."""
+    global _last_reject
+    _last_reject = None
     body = {
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0,
@@ -1355,7 +1553,7 @@ def _card_ruling(c, store, stem, queued):
     )
 
 
-def apply_human_text(c, store, stem, words_doc=None, queued=None):
+def apply_human_text(c, store, stem, words_doc=None, queued=None, gloss=None):
     """A card the repair loop is about to SKIP: ship the human's wording if one is stored.
 
     `decisions.lookup` sits further down the loop and needs both sides of the pair, so a card
@@ -1368,9 +1566,10 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
     queue entry); `correct`, `force` and `accept` ship the stored verbatim wording, while
     `reject` and unresolvable cases keep the ASR text and stay owed and visible.
 
-    Outside that episode's own resolved queue, the origin/main fallback is kept exactly:
-    only `correct`/`force` wording is rescued on orig alone, and any other stored verdict
-    still counts as owed.
+    Outside that episode's own resolved queue, only `correct`/`force` wording is rescued,
+    from this episode's scoped ruling or, by orig alone, from a ruling with no episode scope;
+    any other such verdict counts as owed. A ruling scoped to another episode never applies
+    (#361).
 
     Returns the summary bucket this card belongs in, or None when nothing was stored and the
     caller keeps its own. "owed" is the outcome that must never be silent again: a human had
@@ -1378,7 +1577,8 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
 
     C1 keeps card timing immutable for humans too, and line length, line count and the
     card character limits still apply. Since #309 a human's own `correct`/`force` wording
-    may exceed reading speed; `accept` still satisfies the whole card profile."""
+    may exceed reading speed; `accept` still satisfies the whole card profile, except for the name-only
+    fix on an already over-cps card that #452 admits (``gloss``)."""
     if not DECISIONS_APPLY:
         return None
     resolved = _card_ruling(c, store, stem, queued)
@@ -1386,7 +1586,7 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
         text = resolved["text"]
         if resolved["resolved"] and resolved["verdict"] in ("correct", "force", "accept") and text.strip():
             allow_over_cps = resolved["verdict"] in ("correct", "force")
-            if not fits_card(text, c["end"] - c["start"], c["text"], allow_over_cps=allow_over_cps):
+            if not fits_card(text, c["end"] - c["start"], c["text"], allow_over_cps=allow_over_cps, name_gloss=gloss):
                 cw = card_split.card_words(words_doc, c["start"], c["end"])
                 split = card_split.find_legal_split(text, c["start"], c["end"], cw, allow_over_cps=allow_over_cps)
                 if split is None:
@@ -1412,8 +1612,14 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
             source_end=c.get("source_end", c["end"]),
         )
         return "owed"
-    # Outside this episode's own resolved queue: origin/main's skipped-card rescue.
-    text = decisions.corrected_text(store, c["text"]) or decisions.forced_text(store, c["text"])
+    # Outside this episode's own resolved queue: this episode's scoped ruling if it has one,
+    # else only rulings that may answer by text alone (#361).
+    own = decisions.ruling_for_card(store, c["text"], stem, c.get("start"), c.get("end"))
+    visible = review_apply.text_visible_store(store, c["text"])
+    if own is None:
+        text = decisions.corrected_text(visible, c["text"]) or decisions.forced_text(visible, c["text"])
+    else:
+        text = own["text"] if own["verdict"] in ("correct", "force") else ""
     if text:
         if not fits_card(text, c["end"] - c["start"], c["text"], allow_over_cps=True):
             cw = card_split.card_words(words_doc, c["start"], c["end"])
@@ -1432,7 +1638,7 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
             c["_split"] = split
         c["text"] = text
         return "rescued"
-    if decisions.for_orig(store, c["text"]):
+    if own is not None or decisions.for_orig(visible, c["text"]):
         unresolved.record(
             stem,
             "repair",
@@ -1466,7 +1672,10 @@ def process(conf_path):
     _episode_started_at, _episode_limit_s = time.monotonic(), limit
     _episode_deadline_at = _episode_started_at + limit if limit else None
     try:
-        return _process_episode(conf_path)
+        # Held from before the decision store is loaded until the srt is written, so Apply cannot slip a
+        # verdict into that window and be overwritten (#362).
+        with review_apply.episode_lock(media_path(conf_path)[: -len(CONF_SUFFIX)]):
+            return _process_episode(conf_path)
     finally:
         _retry_budget_left = None
         _episode_deadline_at = None
@@ -1644,6 +1853,7 @@ def _process_episode(conf_path):
     # a file read, and the per-card path already pays a network round-trip per LLM call.
     # An absent or unreadable store is {} -- every install that has never reviewed anything.
     store, _ = decisions.decisions_for(video)
+    store = review_apply.episode_store(store, stem)  # another episode's ruling never reaches this one (#361)
     # Snapshot this episode's own queue BEFORE this run rewrites the srt or appends to the
     # queue: original-only ruling application is allowed only for lines this episode's own
     # queue has already resolved (source_start matching when recorded).
@@ -1686,21 +1896,30 @@ def _process_episode(conf_path):
     _queued = unresolved.items(stem)
     # [F-2, F8] The queue's history is consulted by STATE, not by presence (see queue_proposal): a pair settles a line only when a
     # human resolved it or it is still pending. A pair the queue merely superseded is reopened if the model proposes it again.
-    targets = [(i, c) for i, c in enumerate(conf) if not removed_flags[i] and is_target(c, gloss)]
+    selected = {i for i, c in enumerate(conf) if not removed_flags[i] and is_target(c, gloss)}
+    # #459: a line can also be selected by its reference, so the cues are read even when no line is a target yet.
+    name_entries = reference_name_entries(gloss)
+    ivals = dialogue_intervals(video) if selected or name_entries else []
+    selected |= {i for i, c in enumerate(conf) if not removed_flags[i] and is_reference_target(c, ivals, name_entries)}
+    targets = [(i, conf[i]) for i in sorted(selected)]
     # A card a human ruled on keeps that ruling even if it is no longer a model target (for
     # example the confidence threshold or glossary changed since review). Those cards need no
     # model call; they still have to reach the render pass instead of the early clean exit.
     ruled_non_targets = []
     if DECISIONS_APPLY and (store.get("decisions") or store.get("card_rulings")):
         for i, c in enumerate(conf):
-            if not removed_flags[i] and not is_target(c, gloss) and _card_ruling(c, store, stem, _ruled_queue) is not None:
+            if not removed_flags[i] and i not in selected and _card_ruling(c, store, stem, _ruled_queue) is not None:
                 ruled_non_targets.append((i, c))
     if not conf or (not targets and not ruled_non_targets and not any(removed_flags) and not unmatched_removals):
         return "clean"  # nothing to repair (e.g. S15E01)
-    ivals = dialogue_intervals(video) if targets else []
+    # #451: taken once, before the loop rewrites any card, so a card's prompt never depends on loop order.
+    seen = seen_words([c.get("text", "") for c in conf] + [t for _s, _e, t in ivals])
     audit, fixed, skipped_no_ref, rejected = [], 0, 0, 0
     rec = qc.Recorder()  # S-6 liveness counters, merged into the summary below
     llm_empty = 0
+    # #366: targets the model judged nothing on, by cause, counted whatever bucket a human ruling then puts them in.
+    unjudged_no_ref = 0
+    unjudged_empty = 0
     unreachable = 0
     llm_calls = 0  # targets that actually reached llm(): the denominator of the unreachable guard
     refuse_pct = env_int("REPAIR_UNREACHABLE_REFUSE_PCT", 10, lo=1, hi=100)
@@ -1761,7 +1980,8 @@ def _process_episode(conf_path):
         else:
             ref = overlap_ref(ivals, c.get("source_start", c["start"]), c.get("source_end", c["end"]))
         if skips_unanchored(ref, gloss):
-            bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue)
+            unjudged_no_ref += 1
+            bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue, gloss)
             if bucket == "rescued":
                 verdict_rescued += 1
                 continue
@@ -1787,7 +2007,7 @@ def _process_episode(conf_path):
             continue  # see skips_unanchored() for why, and for what opens this path
         prev_text = conf[i - 1]["text"] if i > 0 else ""
         next_text = conf[i + 1]["text"] if i + 1 < len(conf) else ""
-        prompt = build_prompt(c["text"], ref, gloss, prev_text, next_text, arc, episode)
+        prompt = build_prompt(c["text"], ref, gloss, prev_text, next_text, arc, episode, seen)
         t0, slept0 = time.monotonic(), _retry_slept  # V2 A2: per-call latency
         llm_calls += 1
         _take_reject()
@@ -1808,7 +2028,7 @@ def _process_episode(conf_path):
             unreachable += 1
             streak += 1
             new = ""
-            bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue)
+            bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue, gloss)
             if bucket == "rescued":
                 verdict_rescued += 1
             elif bucket == "unfittable":
@@ -1829,7 +2049,8 @@ def _process_episode(conf_path):
         if was_rejected:
             rejected_4xx += 1
         if not new:
-            bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue)
+            unjudged_empty += 1
+            bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue, gloss)
             if bucket == "rescued":
                 verdict_rescued += 1
                 continue
@@ -1855,7 +2076,8 @@ def _process_episode(conf_path):
         # has canonicalised `new`, before accept_repair judges it. In an episode whose own
         # queue has resolved the line, the episode/line_start/queue-pair ruling decides the
         # outcome even when the rebuild's model proposes different wording. Everywhere else
-        # the exact-pair lookup and stale-approval note are origin/main behaviour unchanged.
+        # the exact-pair lookup and stale-approval note see only show-wide and this
+        # episode's rulings (episode_store, #361).
         resolved = _card_ruling(c, store, stem, _ruled_queue)
         ruling = None
         human_text = ""
@@ -1909,7 +2131,7 @@ def _process_episode(conf_path):
         # satisfies the whole card profile. `c["text"]` as `orig` keeps the existing
         # already-over-cps allowance for the unrelaxed paths.
         allow_over_cps = ruling in ("correct", "force")
-        if ruling in APPLYING and not fits_card(new, dur, c["text"], allow_over_cps=allow_over_cps):
+        if ruling in APPLYING and not fits_card(new, dur, c["text"], allow_over_cps=allow_over_cps, name_gloss=gloss):
             # A single cue can't hold it -- try a legal split before refusing outright.
             # A human's wording may split even into over-cps halves; for any other verdict
             # the halves must pass every limit.
@@ -2046,8 +2268,8 @@ def _process_episode(conf_path):
     # repaired=0 skipped_no_ref=144), which came back as `our mods will never give up There's
     # a` where the shipped track had `Our mods will never give up. There's a fire...`.
     #
-    # Refusing is deliberately narrow: it fires only when EVERY target was skipped for want of
-    # a reference AND the last run shipped repairs. An episode that genuinely has nothing to
+    # Refusing is deliberately narrow: it fires only when the model judged NO target (see #366 below)
+    # AND the last run shipped repairs. An episode that genuinely has nothing to
     # fix still rewrites normally, and the first run of a new episode has no prior summary.
     # Refuse when the backend was down for REPAIR_UNREACHABLE_REFUSE_PCT percent or more of the targets
     # that actually reached llm() (cards skipped for want of a fansub line never asked it anything), or
@@ -2076,12 +2298,25 @@ def _process_episode(conf_path):
         )
         write_stage(stem, "repair", "backend-unreachable")
         return "refused"
-    if targets and fixed == 0 and skipped_no_ref == len(targets) and prior_repairs(stem) > 0:
+    # #366: nothing judged means the rebuild is raw ASR, whether a target had no anchor, got an empty reply or found the
+    # backend down, and whether or not a ruling covered it. Only when human wording reached every target is nothing lost.
+    unjudged = unjudged_no_ref + unjudged_empty + unreachable
+    if targets and unjudged == len(targets) and verdict_rescued < len(targets) and prior_repairs(stem) > 0:
+        if unjudged_empty or unreachable:
+            why = (
+                f"nothing was judged: the model returned an empty reply for {unjudged_empty} of {len(targets)} targets,"
+                f" was unreachable for {unreachable} and {unjudged_no_ref} had no fansub anchor"
+            )
+            remedy = "Check the repair backend (a local server with thinking left on answers empty) and re-run."
+        else:
+            why = f"every one of {len(targets)} targets was skipped for want of a fansub anchor"
+            remedy = (
+                "Declare `unanchored_repair` in this show's glossary if its copies carry no English subtitles"
+                " for the Japanese audio."
+            )
         log(
-            f"  REFUSED {os.path.basename(stem)}: every one of {len(targets)} targets was skipped for want of a"
-            f" fansub anchor, but the last run shipped {prior_repairs(stem)} repairs. Rebuilding the srt would"
-            " overwrite them with raw ASR. Declare `unanchored_repair` in this show's glossary if its copies"
-            " carry no English subtitles for the Japanese audio."
+            f"  REFUSED {os.path.basename(stem)}: {why}, but the last run shipped {prior_repairs(stem)} repairs."
+            f" Rebuilding the srt would overwrite them with raw ASR. {remedy}"
         )
         write_stage(stem, "repair", "refused", "prior-repairs")
         return "refused"
@@ -2104,7 +2339,7 @@ def _process_episode(conf_path):
             continue
         text = resolved["text"]
         allow_over_cps = resolved["verdict"] in ("correct", "force")
-        if not fits_card(text, c["end"] - c["start"], c["text"], allow_over_cps=allow_over_cps):
+        if not fits_card(text, c["end"] - c["start"], c["text"], allow_over_cps=allow_over_cps, name_gloss=gloss):
             cw = card_split.card_words(words_doc, c["start"], c["end"])
             split = card_split.find_legal_split(text, c["start"], c["end"], cw, allow_over_cps=allow_over_cps)
             if split is None:

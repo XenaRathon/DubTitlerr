@@ -44,7 +44,7 @@ and must not treat HTTP 200 alone as a saved batch.
 | POST `/api/discard`         | `{"stem","id"}` where `id` is a `StaleChange.id` from `/api/episode`                                                                                                                                   | 200 `{"discarded":true,"show":string,"id":string,"kind":string}`; an unknown episode, an id from another episode, or an active (not stale) id changes nothing and answers `{"discarded":false,"error":string}`                                                                                                                                                                                                |
 | POST `/api/apply`           | `{"stem"}`                                                                                                                                                                                             | Existing apply report including `changed`, optional `restored`, `stamp_dropped`, `ass_dropped`, or `error`                                                                                                                                                                                                                                                                                                    |
 | DELETE `/api/requests/<id>` | Admin only; `<id>` is a request id from `GET /api/requests`                                                                                                                                            | 200 `{"id","status":"removed","removed_by","removed_at",...}` with the full stored request; 400 malformed id; 404 unknown id; 409 when the request is running, done, failed or already removed; 401/403 without an admin credential                                                                                                                                                                           |
-| GET `/api/audio`            | Query `stem`, `index`, `id`, optional `occurrence`                                                                                                                                                     | `audio/wav` on 200; JSON error otherwise                                                                                                                                                                                                                                                                                                                                                                      |
+| GET `/api/audio`            | Query `stem`, `index`, `id`, optional `occurrence` and `line_start` (names the card to play)                                                                                                           | `audio/wav` on 200; JSON error otherwise                                                                                                                                                                                                                                                                                                                                                                      |
 | GET `/healthz`              | None                                                                                                                                                                                                   | Unauthenticated `{"ok":true}` on 200, or `{"ok":false,"reasons":[]}` on 503                                                                                                                                                                                                                                                                                                                                   |
 
 Unknown workspace assets return 404. A missing frontend build returns 503 with build
@@ -81,7 +81,7 @@ Apply writes a small record under `review_applies[episode_key]` in the show deci
 still match a card with the last Apply's `saved_changes`; an applied entry whose card no
 longer exists is ignored, so discarding a stale change never needs to touch the Apply record.
 A new or re-worded correction or removal, a revert to the original wording, or a later
-show-wide decision that changes a card's effective text blocks until another Apply. A plain
+decision that changes a card's effective text blocks until another Apply. A plain
 pipeline card change drops the declaration but does not block declaring again when no saved
 change differs. The decision store survives mux deleting the `.srt`, so a finished muxed
 episode can still be declared. When no record exists (an older install), the on-disk `.srt`
@@ -96,12 +96,15 @@ legacy row with no timing names the first matching card. Removals and restores m
 plus start/end window, and the Apply record hashes every card and expected change by time,
 not just wording.
 
-Verdicts made from the repair queue stay show-wide by original text as before. A correction,
+Verdicts made from the repair queue apply to their own episode; a shared verdict covers every
+episode the shared list shows, and only an entry saved with no episode applies across the show. A correction,
 removal or restore made from **Show all lines** is card-scoped: corrections are stored in their
 own `card_rulings` list and removals in `removals`, keyed by episode, card timing and text, and
 changing only that card occurrence — an identical line in the same episode or another episode
-of the show keeps its text and card. A removal on a card supersedes any earlier card-scoped
-correction on that same card, so restoring it later shows the card's original text. Show-wide
+of the show keeps its text and card. A removal from **Show all lines** supersedes any earlier
+card-scoped correction on that same card, so restoring it later shows the card's original text.
+A removal from the repair queue hides the card but keeps that correction, so restoring the line
+brings the correction back. Show-wide
 readers (`lookup`, `corrected_text`, `forced_text`, `for_orig`, `undecided` and the export
 counts) never read `card_rulings`; `ruling_for`/`ruling_for_card` resolve it only for the named
 episode and timing, with priority over any show-wide verdict for that card, so a repair or mux
@@ -117,11 +120,13 @@ The local checked-lines record uses the `review_record.py` format unchanged and 
 the per-show decision store (`DECISIONS_DIR/<Show>.json`) under
 `review_records["<show>/<season>/<episode>"]`; `review_notices` carries the dropped-declaration
 notice. The install peer secret is beside that directory in `review_install_secret`, never
-inside the store. Nothing is published by these routes: export (#294, not merged) would read
-`review_records[entry_key]` from the same store, reconcile its lines against the published
-cards and files, bind the published `subtitle` hashes, and pass a replacement through
-`guard_replacement`. The local binding uses the dialogue SRT hash (`ass_uncompressed_sha256`
-is null) until export writes the public `*.review.json`.
+inside the store. Nothing is published by these routes, and the exporter
+(`tools/export_subtitles.py`) does not
+read `review_records`, so a declaration made on the page is not published. The exporter builds
+each public `<episode>.review.json` from the published subtitle and any earlier published
+record; a scheduled export checks a line when its published text reads what the human verdict in
+force says. The local record binds to the dialogue SRT hash (`ass_uncompressed_sha256` is
+null).
 
 `Entry` includes queue fields `stage`, `reason`, `original_text`, `proposed_text`, optional
 `reference`, and derived fields:
@@ -159,13 +164,16 @@ changes the Apply record; an applied entry whose card is gone is ignored when de
 
 `SharedPair` contains opaque stable `id`, `show`, `original_text`, `proposed_text`,
 `episodes`, `risk`, and `offered`. `pair` is a display order only. `SharedDecision`
-contains `id`, `verdict`, and optional correction `text`. Shared decisions affect the
-show-wide store without rewriting each episode's queue. No shared audio endpoint exists.
+contains `id`, `verdict`, and optional correction `text`. A shared decision writes one
+entry for each episode and occurrence the list shows, and resolves those queue rows. No shared
+audio endpoint exists.
 
 Per-item save errors identify the item by `index` (episode saves) or `id` (shared saves);
 `id` is `null` for a malformed item or a store failure, whose message names the show.
 Re-fetch the authoritative list to determine which drafts remain open following partial
-success; do not discard the whole draft batch on failure.
+success; do not discard the whole draft batch on failure. A `text`, `note` or `reason` that is not
+a string is a per-item error on `/api/decide`, `/api/shared` and `/api/lines`, as is a `/api/decide`
+item for a timed queue row that matches no card.
 
 ## Password login
 

@@ -404,6 +404,9 @@ def test_container_run_traps_before_launch_and_caps_the_wait_above_the_server_dr
     assert '[ "$_waited" -lt 75 ]' in src
     assert 75 * 0.2 > review_server.SHUTDOWN_DRAIN_S + 0.5
     assert "review server still alive after 15s" in src
+    # The loop's own kill deadline: above the drain, the poll and the two 1 s thread joins around it.
+    assert "kill_ticks=65" in src
+    assert 65 * 0.2 > review_server.SHUTDOWN_DRAIN_S + 2.5
 
 
 def test_container_run_waits_for_the_review_servers_graceful_exit(tmp_path):

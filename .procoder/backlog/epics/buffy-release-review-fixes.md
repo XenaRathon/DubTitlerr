@@ -1,6 +1,6 @@
 # buffy-release-review-fixes
 
-Status: open
+Status: done 2026-12-31
 Created: 2026-09-24
 Source Review: `docs/Adversarial Reviews/BUFFY-2026-09-24-v0-2-0-release-review.md`
 Reviewed Commit: `6f6f0731ca55bde03c89d4a90d90a921e715ffa9` (main HEAD, reviewed tree)
@@ -229,3 +229,15 @@ already done.
 > **Unverified-evidence note:** Section D of the source review lists ten live-host claims that
 > the reviewer could not verify (SSH refused). This epic treats them as evidence to revalidate,
 > not as completed facts — see R-2 and H-2 actions.
+
+## Outcome
+
+2026-11-05, user decision (#51); recorded 2026-12-31.
+
+| Item                               | Where it went                                                                                                                              |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| H-1, hygiene and lockfile          | Landed (`787a0a7`). The carried OSV story is closed.                                                                                       |
+| F-1, fail-closed mux records       | Landed (`787a0a7`).                                                                                                                        |
+| R-1, release CI gate               | Landed (`787a0a7`). The owner question on tags is decided: no tag changes; 0.2.1 was never tagged and its fixes first shipped in `v0.2.2`. |
+| R-2, representative-media evidence | Live revalidation dropped (user: the S33 playback symptom fixed itself and was the player, not the dubtitles).                             |
+| H-2, publish unit pin              | Moved to the publish-unit task, which landed as `2c33d40` (`20261214-publish-unit-image`, first in `v0.4.0`).                              |

@@ -20,6 +20,12 @@ line's name is neither a miss nor an invention. Duplicate reference cues at the 
 spoken words after caption stripping, compared case- and punctuation-insensitively) are counted
 once, and a source's stated ``reference_offset_s`` is subtracted from reference cue times for
 scoring. The prompt and accept gate use production's exact truncated, S-6-gated reference unchanged.
+The exception is a card selected by its reference (``repair.is_reference_target``): that rule, and the
+selected card's prompt and accept gate, see the reference with the offset subtracted (production reads
+the video's own track and has no offset).
+
+The word list (``WORDLIST_PATH``, ``wamerican`` in the image) decides which lines are selected, so ``run``
+stops when it cannot be read. ``--allow-missing-wordlist`` runs anyway and marks the report.
 The report states the offset used per source and flags a track detected as not lining up. Reports
 carry a scoring version and ``compare`` refuses reports from different versions.
 
@@ -63,8 +69,8 @@ Source manifest (JSON list, paths relative to the manifest file):
   ]
 
 ``reference_offset_s`` is optional (default 0): the seconds the reference cues sit later than the
-cards, subtracted from reference cue times for scoring only. Scoring never changes a model request;
-the offset is reported, and a detectable mismatch is flagged rather than silently guessed.
+cards, subtracted from reference cue times for scoring and for the reference-name rule. The offset is
+reported, and a detectable mismatch is flagged rather than silently guessed.
 """
 
 from __future__ import annotations
@@ -107,6 +113,10 @@ COVERAGE_NOTE = (
     "Coverage compares the frozen name list against proper-name candidates mined from the reference "
     "track (mine_glossary: mid-sentence, 4+ letters, common-word and lowercase-share gates); check the "
     "draft list by hand for short or sentence-initial names."
+)
+NO_WORDLIST_NOTE = (
+    "WARNING: the word list could not be read, so line selection differs from production and these numbers are "
+    "not comparable with production's."
 )
 NAME_LIST_FILE_SUFFIX = ".names.json"
 SUBTITLE_SUFFIXES = (".srt", ".ass", ".ssa")
@@ -700,12 +710,13 @@ def _overlap_text(ivals, a, b):
     return " ".join(text for (s, e, text) in ivals if e > a and s < b)
 
 
-def produce_finished_texts(cards, gloss, ivals, arc, episode, model, settings, key_env, cache):
+def produce_finished_texts(cards, gloss, ivals, arc, episode, model, settings, key_env, cache, offset_s=0.0):
     """(finished, refs, stats, meta) for every card, mirroring production's repair flow."""
     finished = [None] * len(cards)
     refs = [""] * len(cards)
     meta = []
     rec = qc.Recorder()
+    seen = repair.seen_words([c.get("text", "") for c in cards if isinstance(c, dict)] + [t for _s, _e, t in ivals])
     stats = {
         "targets": 0,
         "model_targets": 0,
@@ -722,6 +733,8 @@ def produce_finished_texts(cards, gloss, ivals, arc, episode, model, settings, k
         "cached_tokens": 0,
         "replies_with_usage": 0,
     }
+    shifted = [(s - offset_s, e - offset_s, text) for s, e, text in ivals]
+    name_entries = repair.reference_name_entries(gloss)
     for i, card in enumerate(cards):
         card = card if isinstance(card, dict) else {}
         orig = card.get("text", "") if isinstance(card.get("text", ""), str) else ""
@@ -738,15 +751,29 @@ def produce_finished_texts(cards, gloss, ivals, arc, episode, model, settings, k
         ref_for_score = _overlap_text(ivals, a, b)
         refs[i] = ref_for_score
         target = repair.is_target(card, gloss)
+        by_reference = not target and repair.is_reference_target(card, shifted, name_entries)
+        if by_reference:
+            target = True
+            ref_for_prompt = repair.overlap_ref(shifted, a, b)
         if target:
             stats["targets"] += 1
-        meta.append({"target": target, "model_target": False, "admitted": False, "reused": False, "error": False, "empty": False})
+        meta.append(
+            {
+                "target": target,
+                "model_target": False,
+                "admitted": False,
+                "reused": False,
+                "error": False,
+                "empty": False,
+                "reference_name": by_reference,
+            }
+        )
         if not target or repair.skips_unanchored(ref_for_prompt, gloss):
             finished[i] = orig
             continue
         stats["model_targets"] += 1
         meta[-1]["model_target"] = True
-        prompt = repair.build_prompt(orig, ref_for_prompt, gloss, prev_text, next_text, arc, episode)
+        prompt = repair.build_prompt(orig, ref_for_prompt, gloss, prev_text, next_text, arc, episode, seen)
         key = request_key(model, prompt, settings)
         entry = cache.get(key)
         if entry is not None:
@@ -859,7 +886,9 @@ def measure_source(source, model, settings, key_env, cache, price):
     video = source.get("video") or source["reference"]
     arc = glossary.arc_for(video)
     episode = ordering.episode_key(video)
-    finished, _refs, stats, meta = produce_finished_texts(cards, gloss, raw_ivals, arc, episode, model, settings, key_env, cache)
+    finished, _refs, stats, meta = produce_finished_texts(
+        cards, gloss, raw_ivals, arc, episode, model, settings, key_env, cache, offset_s=offset_s
+    )
     scoring_refs = []
     for card in cards:
         card = card if isinstance(card, dict) else {}
@@ -868,7 +897,7 @@ def measure_source(source, model, settings, key_env, cache, price):
         scoring_refs.append(_overlap_text(scoring_ivals, a, b))
     counts, details = score_cards(cards, finished, scoring_refs, entries, ivals=scoring_ivals)
     for row, m in zip(details, meta, strict=True):
-        row.update({k: m[k] for k in ("target", "model_target", "admitted", "reused", "error", "empty")})
+        row.update({k: m[k] for k in ("target", "model_target", "admitted", "reused", "error", "empty", "reference_name")})
     ref_lines = [text for _, _, text in unique_ivals]
     coverage = coverage_report(ref_lines, entries)
     mismatches = reference_mismatches(gloss, ref_lines)
@@ -1036,6 +1065,14 @@ def run_measurement(args):
     sources = load_sources(args.sources)
     if not sources:
         _die("the sources manifest is empty")
+    wordlist = glossary.wordlist_status()
+    if wordlist == "missing":
+        if not args.allow_missing_wordlist:
+            _die(
+                f"word list {glossary.WORDLIST_PATH} cannot be read, so line selection would not match production "
+                "(install wamerican, set WORDLIST_PATH, or pass --allow-missing-wordlist)"
+            )
+        print(f"name_accuracy: {NO_WORDLIST_NOTE}", file=sys.stderr, flush=True)
     settings = {
         "url": args.openai_url,
         "max_tokens": args.max_tokens,
@@ -1052,6 +1089,7 @@ def run_measurement(args):
         "scoring_version": SCORING_VERSION,
         "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "model": args.model,
+        "wordlist": wordlist,
         "settings": {
             "url": settings["url"],
             "max_tokens": settings["max_tokens"],
@@ -1239,6 +1277,8 @@ def _escape_md_cell(text):
 
 def format_markdown(report):
     lines = ["# Name accuracy in the finished subtitle", ""]
+    if report.get("wordlist") == "missing":
+        lines += [NO_WORDLIST_NOTE, ""]
     lines.append(f"- model: `{report.get('model')}`")
     lines.append(f"- scoring version: {report.get('scoring_version', LEGACY_SCORING_VERSION)}")
     settings = report.get("settings") or {}
@@ -1395,6 +1435,11 @@ def _build_parser():
     run.add_argument("--input-price-per-mtok", type=float, default=None)
     run.add_argument("--output-price-per-mtok", type=float, default=None)
     run.add_argument("--cached-input-price-per-mtok", type=float, default=None)
+    run.add_argument(
+        "--allow-missing-wordlist",
+        action="store_true",
+        help="run even though the word list cannot be read; the report is marked as unlike production",
+    )
     run.set_defaults(func=run_measurement)
 
     draft = sub.add_parser("draft-names", help="draft frozen per-source name lists from the reference tracks")

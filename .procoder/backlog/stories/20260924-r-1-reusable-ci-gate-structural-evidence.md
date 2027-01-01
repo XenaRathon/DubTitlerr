@@ -21,7 +21,7 @@ Establish and structurally verify a reusable CI gate workflow ensuring release i
 - Initial RED structural test failed: `ci.yml must declare workflow_call... found ['pull_request','push']`.
 - Focused workflow tests passed successfully after correction.
 - Final main-based full suite (`1776 passed`), Ruff, actionlint, bash, and uv checks pass cleanly.
-- Implementation resides on local branch `fix/buffy-release-review-remediation` based on main commit `6f6f073` (with no commit or push executed).
+- The change landed on `main` as `787a0a7` (an ancestor of `v0.2.2` and `v0.3.0`).
 
 ### Operational Proof (R-1):
 

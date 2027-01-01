@@ -3318,6 +3318,7 @@ def test_a_legacy_ruling_does_not_change_another_episodes_target_line(tmp_path, 
     monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
     monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
     monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 1.0, "the official sub")])
+    monkeypatch.setattr(repair, "adds_unheard_name", lambda *a: False)  # about ruling scope; spondum -> Spandine must ship
     monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
 
     assert repair.process(conf_a) == "repaired"
@@ -3354,10 +3355,9 @@ def test_two_episodes_rule_differently_on_the_same_pair_and_each_ships_its_own_w
     assert "B human text" in srt_b and "A human text" not in srt_b and "Spandine" not in srt_b
 
 
-def test_a_third_unreviewed_episode_gets_the_newest_pair_ruling_like_origin_main(tmp_path, monkeypatch):
-    """B3: two episodes rule one pair differently; a third episode with no ruling of its
-    own, whose model returns the exact pair, ships the newest ruling's outcome -- what
-    origin/main's pair-wide replace left behind."""
+def test_a_third_unreviewed_episode_gets_neither_of_two_other_episodes_rulings(tmp_path, monkeypatch):
+    """#361: two episodes rule one pair differently; a third episode with no ruling of its
+    own takes neither, and its model's proposal is judged as usual."""
     orig, old_prop = "I saw spondum", "I saw Spandam"
     stem_c, conf_c = _one_target(tmp_path, "ep_third_unruled")
     ep_a = "/media/Show/Season 1/E01"
@@ -3374,9 +3374,9 @@ def test_a_third_unreviewed_episode_gets_the_newest_pair_ruling_like_origin_main
 
     assert repair.process(conf_c) == "repaired"
     srt = open(stem_c + repair.SRT_SUFFIX).read()
-    assert orig in srt and "A episode wording" not in srt and old_prop not in srt
+    assert old_prop in srt and "A episode wording" not in srt
     summary = json.load(open(stem_c + ".dubtitles.repair-summary.json"))
-    assert summary["verdict_reject"] == 1
+    assert summary["verdict_reject"] == 0
 
 
 def test_an_older_ruling_uses_its_episode_queue_pair_not_the_newest_showwide_ruling(tmp_path, monkeypatch):
@@ -3433,6 +3433,7 @@ def test_a_legacy_ruling_matches_queue_source_start_within_one_episode(tmp_path,
     monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
     monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
     monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 7.0, "the official sub")])
+    monkeypatch.setattr(repair, "adds_unheard_name", lambda *a: False)  # about ruling scope; spondum -> Spandine must ship
     monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
 
     assert repair.process(conf_path) == "repaired"
@@ -3473,6 +3474,7 @@ def test_an_own_scoped_ruling_matches_its_line_start_not_the_twins(tmp_path, mon
     monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
     monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
     monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 7.0, "the official sub")])
+    monkeypatch.setattr(repair, "adds_unheard_name", lambda *a: False)  # about ruling scope; spondum -> Spandine must ship
     monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
 
     assert repair.process(conf_path) == "repaired"
@@ -4766,6 +4768,18 @@ def test_default_backends_keep_outage_like_statuses_unreachable(monkeypatch, cal
         raise repair._HttpError(status, f"HTTP {status}: x")
 
     monkeypatch.setattr(repair, "_post_json", boom)
+    assert call("P", None) == repair.LLM_UNREACHABLE and repair._take_reject() is None
+
+
+@_BACKEND_CALLS
+def test_default_backends_drop_an_earlier_rejection_on_entry(monkeypatch, call):
+    """#463: a leftover rejection from an earlier call must not be read as this call's."""
+
+    def boom(url, body, headers=None):
+        raise repair._HttpError(408, "x")
+
+    monkeypatch.setattr(repair, "_post_json", boom)
+    monkeypatch.setattr(repair, "_last_reject", 400)
     assert call("P", None) == repair.LLM_UNREACHABLE and repair._take_reject() is None
 
 

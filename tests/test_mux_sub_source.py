@@ -197,8 +197,7 @@ def test_publish_export_reads_the_conf_json_from_output_root(tree):
     from tools import export_subtitles
 
     _conf(tree.stem)
-    srt = export_subtitles.dialogue_srt(tree.stem)
-    assert srt is not None and "Hello there." in srt
+    assert "Hello there." in [card["text"] for card in export_subtitles._episode_cards(tree.stem)]
 
 
 def test_publish_export_unchanged_with_output_root_empty(tree, monkeypatch):
@@ -206,4 +205,4 @@ def test_publish_export_unchanged_with_output_root_empty(tree, monkeypatch):
 
     monkeypatch.setattr(common, "OUTPUT_ROOT", "")
     _conf(tree.stem)
-    assert "Hello there." in export_subtitles.dialogue_srt(tree.stem)
+    assert "Hello there." in [card["text"] for card in export_subtitles._episode_cards(tree.stem)]

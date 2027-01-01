@@ -762,6 +762,23 @@ def test_an_append_on_a_reviewed_episode_waits_for_confirmation():
     assert len(once["pending"]) == 1
 
 
+@pytest.mark.parametrize("append_first", [True, False])
+def test_an_append_and_an_edit_of_the_last_checked_line_conflict_in_either_order(append_first):
+    rec = checked_record()
+    append = {
+        "op": "add",
+        "id": rr.new_line_id(),
+        "after_line_id": None,
+        "line": {"start_ms": 8000, "end_ms": 9000, "text": "A closing line."},
+    }
+    edit = edit_op(rec["lines"][-1], text="We reach the harbor.")
+    first, second = (append, edit) if append_first else (edit, append)
+    waiting = rr.submit_proposal(rec, [first], PEER_A, AT)
+    waiting = rr.load_record(rr.dumps_record(waiting))
+    with pytest.raises(rr.PendingConflictError):
+        rr.submit_proposal(waiting, [second], PEER_B, AT2)
+
+
 def test_an_add_after_a_checked_line_waits_but_after_an_unchecked_line_applies():
     rec = json.loads(json.dumps(record()))
     rec["lines"][0]["checked"] = True
@@ -870,3 +887,229 @@ def test_an_empty_record_cannot_be_declared_reviewed():
     }
     assert rr.validate_record(claimed)["declared_reviewed"] is None
     assert rr.manifest_status(claimed) == "unreviewed"
+
+
+# --- #360: waiting proposals expire, and one peer cannot take the whole queue ----------
+
+PEERS = [rr.derive_peer(f"{n:02x}" * 32, EPISODE) for n in range(1, 11)]
+JUST_INSIDE = "2027-01-26T18:04:11Z"  # AT + 30 days
+JUST_OUTSIDE = "2027-01-26T18:04:12Z"
+
+
+def long_record(count):
+    cards = [{"start_ms": n * 1000, "end_ms": n * 1000 + 500, "text": f"Line number {n}."} for n in range(count)]
+    return rr.declare_reviewed(rr.new_record(EPISODE, SUBTITLE, cards), PEER_A, AT)
+
+
+def submit_edits(rec, indexes, peer, at=AT):
+    for index in indexes:
+        rec = rr.submit_proposal(rec, [edit_op(rec["lines"][index], text=f"Fixed line {index}.")], peer, at)
+    return rec
+
+
+def full_record(extra_lines=1):
+    rec = long_record(rr.MAX_OPS + extra_lines)
+    per_peer = rr.MAX_PEER_PENDING
+    for n in range(rr.MAX_OPS // per_peer):
+        rec = submit_edits(rec, range(n * per_peer, (n + 1) * per_peer), PEERS[n])
+    assert len(rec["pending"]) == rr.MAX_OPS
+    return rec
+
+
+def test_an_abandoned_proposal_stops_blocking_its_line_after_it_expires():
+    rec = checked_record()
+    once = submit_edits(rec, [0], PEER_A)
+    other = edit_op(rec["lines"][0], text="The ferry leaves at dusk.")
+    with pytest.raises(rr.PendingConflictError):
+        rr.submit_proposal(once, [other], PEER_B, JUST_INSIDE)
+    after = rr.submit_proposal(once, [other], PEER_B, JUST_OUTSIDE)
+    assert [entry["ops"] for entry in after["pending"]] == [[other]]
+
+
+def test_a_proposal_dated_in_the_future_does_not_block():
+    rec = checked_record()
+    once = submit_edits(rec, [0], PEER_A, at="9999-01-01T00:00:00Z")
+    other = edit_op(rec["lines"][0], text="The ferry leaves at dusk.")
+    after = rr.submit_proposal(once, [other], PEER_B, AT)
+    assert [entry["ops"] for entry in after["pending"]] == [[other]]
+
+
+@pytest.mark.parametrize("ahead", ["2026-12-27T18:05:11Z", "2026-12-27T18:09:11Z"])
+def test_a_proposal_dated_within_the_clock_skew_still_blocks(ahead):
+    rec = checked_record()
+    once = submit_edits(rec, [0], PEER_A, at=ahead)
+    with pytest.raises(rr.PendingConflictError):
+        rr.submit_proposal(once, [edit_op(rec["lines"][0], text="The ferry leaves at dusk.")], PEER_B, AT)
+
+
+def test_a_proposal_dated_just_past_the_clock_skew_does_not_block():
+    rec = checked_record()
+    once = submit_edits(rec, [0], PEER_A, at="2026-12-27T18:09:12Z")
+    other = edit_op(rec["lines"][0], text="The ferry leaves at dusk.")
+    after = rr.submit_proposal(once, [other], PEER_B, AT)
+    assert [entry["ops"] for entry in after["pending"]] == [[other]]
+
+
+def test_an_expired_proposal_cannot_be_confirmed():
+    rec = checked_record()
+    once = submit_edits(rec, [0], PEER_A)
+    again = rr.submit_proposal(once, once["pending"][0]["ops"], PEER_B, JUST_OUTSIDE)
+    assert again["lines"] == rec["lines"]
+    assert [entry["confirmations"] for entry in again["pending"]] == [[{"peer": PEER_B, "at": JUST_OUTSIDE}]]
+
+
+def test_one_peer_cannot_take_the_whole_pending_queue():
+    rec = submit_edits(long_record(rr.MAX_PEER_PENDING + 2), range(rr.MAX_PEER_PENDING), PEER_A)
+    with pytest.raises(rr.PendingLimitError):
+        submit_edits(rec, [rr.MAX_PEER_PENDING], PEER_A)
+    rec = submit_edits(rec, [rr.MAX_PEER_PENDING], PEER_B)
+    # At the cap, a peer can still confirm someone else's proposal.
+    confirmed = rr.submit_proposal(rec, rec["pending"][-1]["ops"], PEER_A, AT2)
+    assert len(confirmed["pending"]) == rr.MAX_PEER_PENDING
+
+
+def test_one_peer_cannot_fill_the_record_with_large_proposals():
+    rec = checked_record()
+    line = rec["lines"][0]
+    parts = [{"start_ms": 1000, "end_ms": 2500, "text": "x" * rr.MAX_TEXT_CHARS} for _ in range(20)]
+    with pytest.raises(rr.PendingLimitError):
+        rr.submit_proposal(rec, [split_op(line, parts)], PEER_A, AT)
+
+
+def test_one_peers_proposals_are_limited_in_total_size():
+    rec = checked_record()
+
+    def big_split(line):
+        step = (line["end_ms"] - line["start_ms"]) // 9
+        parts = [
+            {
+                "start_ms": line["start_ms"] + n * step,
+                "end_ms": line["start_ms"] + (n + 1) * step,
+                "text": "x" * rr.MAX_TEXT_CHARS,
+            }
+            for n in range(9)
+        ]
+        return split_op(line, parts)
+
+    once = rr.submit_proposal(rec, [big_split(rec["lines"][0])], PEER_A, AT)
+    second = big_split(rec["lines"][1])
+    with pytest.raises(rr.PendingLimitError):
+        rr.submit_proposal(once, [second], PEER_A, AT)
+    assert len(rr.submit_proposal(once, [second], PEER_B, AT)["pending"]) == 2
+
+
+def test_a_record_full_of_expired_proposals_accepts_a_new_one():
+    rec = full_record()
+    after = submit_edits(rec, [rr.MAX_OPS], PEERS[-1], at=JUST_OUTSIDE)
+    assert len(after["pending"]) == 1
+
+
+def test_a_record_full_of_stale_proposals_accepts_a_new_one():
+    rec = full_record(extra_lines=2)
+    rec = rr.set_checked(rec, [rec["lines"][-1]["id"]], checked=False)
+    moved = submit_edits(rec, [-1], PEER_B)
+    assert len(moved["pending"]) == rr.MAX_OPS
+    after = submit_edits(moved, [0], PEERS[-1])
+    assert [entry["base"] for entry in after["pending"]] == [base_of(moved)]
+
+
+# --- #360: the 1 MiB limit is measured on the file dumps_record() writes ---------------
+
+
+def wide_split(line, count, text):
+    step = (line["end_ms"] - line["start_ms"]) // count
+    parts = [
+        {"start_ms": line["start_ms"] + n * step, "end_ms": line["start_ms"] + (n + 1) * step, "text": text} for n in range(count)
+    ]
+    return split_op(line, parts)
+
+
+def nudge(rec, text):
+    """An unchecked edit: it publishes at once, so every waiting proposal is left on an old base."""
+    return rr.submit_proposal(rec, [edit_op(rec["lines"][-1], text=text)], PEER_B, AT)
+
+
+def stale_proposals(count, parts, text):
+    rec = long_record(3)
+    rec = rr.set_checked(rec, [rec["lines"][-1]["id"]], checked=False)
+    for n in range(count):
+        rec = rr.submit_proposal(rec, [wide_split(rec["lines"][0], parts, text)], PEER_A, AT)
+        rec = nudge(rec, f"Nudge {n}.")
+    return rec
+
+
+def file_size(rec):
+    return len(rr.dumps_record(rec).encode("utf-8"))
+
+
+def test_stale_proposals_are_dropped_when_the_written_file_would_be_too_large():
+    rec = stale_proposals(15, 15, "x" * rr.MAX_TEXT_CHARS)
+    big = wide_split(rec["lines"][1], 15, "x" * rr.MAX_TEXT_CHARS)
+    after = rr.submit_proposal(rec, [big], PEER_A, AT)
+
+    # Keeping everything would fit as compact JSON but not as the written file.
+    kept = dict(rec, pending=[*rec["pending"], after["pending"][-1]])
+    assert len(json.dumps(kept, separators=(",", ":")).encode()) <= rr.MAX_RECORD_BYTES
+    assert len(json.dumps(kept, indent=2).encode()) > rr.MAX_RECORD_BYTES
+
+    assert [entry["base"] for entry in after["pending"]] == [base_of(rec)]
+    assert file_size(after) <= rr.MAX_RECORD_BYTES
+    assert rr.submit_proposal(after, [big], PEER_B, AT2)["pending"] == []
+
+
+def test_an_unchecked_edit_drops_stale_proposals_that_no_longer_fit():
+    rec = stale_proposals(15, 15, "x" * rr.MAX_TEXT_CHARS)
+    for batch in range(3):
+        ops = [
+            {
+                "op": "add",
+                "id": rr.new_line_id(),
+                "after_line_id": None,
+                "line": {"start_ms": 10_000, "end_ms": 10_500, "text": f"Added {batch} {n}."},
+            }
+            for n in range(rr.MAX_OPS)
+        ]
+        rec = rr.submit_proposal(rec, ops, PEER_B, AT)
+    assert rec["pending"] == []
+    assert file_size(nudge(rec, "Still editable.")) <= rr.MAX_RECORD_BYTES
+
+
+def test_reconciliation_drops_stale_proposals_that_no_longer_fit(monkeypatch):
+    rec = stale_proposals(1, 9, "x" * rr.MAX_TEXT_CHARS)
+    cards = [{"start_ms": n * 1000, "end_ms": n * 1000 + 500, "text": f"New card {n}."} for n in range(20)]
+    monkeypatch.setattr(rr, "MAX_RECORD_BYTES", file_size(rec) + 10)
+    assert rr.reconcile(rec, SUBTITLE, cards)["pending"] == []
+
+
+def test_declaring_drops_stale_proposals_that_no_longer_fit(monkeypatch):
+    rec = stale_proposals(1, 9, "x" * rr.MAX_TEXT_CHARS)
+    monkeypatch.setattr(rr, "MAX_RECORD_BYTES", file_size(rec) + 10)
+    after = rr.declare_reviewed(rec, PEER_A, AT)
+    assert after["declared_reviewed"] is not None
+    assert after["pending"] == []
+
+
+def test_a_proposal_that_cannot_be_written_to_the_file_is_refused(monkeypatch):
+    rec = checked_record()
+    result = submit_edits(rec, [0], PEER_A)
+    limit = file_size(result) - 1
+    assert len(json.dumps(result, separators=(",", ":")).encode()) <= limit
+    monkeypatch.setattr(rr, "MAX_RECORD_BYTES", limit)
+    with pytest.raises(rr.ValidationError):
+        submit_edits(rec, [0], PEER_A)
+
+
+def test_pruning_drops_expired_proposals():
+    once = submit_edits(checked_record(), [0], PEER_A)
+    assert rr.prune_stale_pending(once, JUST_INSIDE)["pending"] == once["pending"]
+    assert rr.prune_stale_pending(once, JUST_OUTSIDE)["pending"] == []
+
+
+@pytest.mark.parametrize(
+    "char", ["\u2028", "\u2029", "\u3164", "\uffa0", "\u2800", "\ufe0f", "\ue000", "\u034f", "%E3%85%A4"], ids=ascii
+)
+def test_a_blank_or_private_use_character_is_not_a_safe_path(char):
+    key = f"Maple{char}Harbor/Season 01/Episode"
+    assert not rr.is_safe_record_path(f"subtitles/{key}.review.json")
+    with pytest.raises(rr.ValidationError):
+        rr.record_path(key)

@@ -2,6 +2,8 @@
 """ADDITIVE glossary mining. For one show: load its existing dictionary (if any), mine the
 NEW (not-yet-dubtitled) episodes' embedded English subtitles for recurring proper nouns
 (character/place names — the official spellings), and ADD any new ones to the dictionary.
+A run request passes --reuse: an unchanged episode is then taken from what the last
+mine counted (GLOSSARY_DIR/.mined/<show>.jsonl) instead of being read again.
 Never rebuilds from scratch: curated names, hard_fixes and a curated initial_prompt are
 preserved; mining only appends. Runs BEFORE generate (in gen_loop) so the grown dictionary
 applies to the very episodes being transcribed, and grows again whenever new episodes appear.
@@ -11,6 +13,7 @@ MINE_MIN_COUNT (a name must recur >= this across the new episodes, default 3).
 Built with help of Claude (Anthropic).
 """
 
+import hashlib
 import json
 import math
 import os
@@ -34,6 +37,7 @@ from common import (
     stream_title,
     write_json_atomic,
 )
+from glossary import clean_exact_only
 
 EXTRA_DIRS = load_extras()  # data/extras.txt is the source (see common.load_extras)
 
@@ -93,6 +97,10 @@ def _extract_timeout() -> float:
         return EXTRACT_TIMEOUT
 
 
+# Videos the last eng_sub_text call could not read. "" alone also means "no fansub track", which is worth remembering.
+_unread: set = set()
+
+
 def eng_sub_text(video):
     """Return plaintext of the video's English (or und) ASS/SSA/SRT subtitle, or ''.
 
@@ -131,11 +139,14 @@ def eng_sub_text(video):
             stdin=subprocess.DEVNULL,
         )
         streams = json.loads(r.stdout).get("streams", [])
+        if r.returncode != 0:
+            _unread.add(video)
     except Exception as exc:
         # SAID, not swallowed. "" is the right answer for a release with no fansub track,
         # and that is common -- but a broken probe must not be indistinguishable from it.
         # Silence is how a wrong argument list ran against the whole library unnoticed.
         print(f"mine: could not read subtitle streams from {video}: {exc}")
+        _unread.add(video)
         return ""
     cand = [
         s
@@ -166,7 +177,7 @@ def eng_sub_text(video):
             # first. Measured 2026-08-28 on one 352MB AV1 episode over the media mount:
             # `-c:s copy` took 51.7s and the plain path 0.8s, for a byte-identical 586,559
             # byte result. 60x, the wrong way round, on the shape of file this walks 25 of.
-            subprocess.run(
+            r = subprocess.run(
                 ["ffmpeg", "-y", "-v", "error", "-nostdin", "-i", video, "-map", f"0:{idx}", out],
                 capture_output=True,
                 timeout=_extract_timeout(),
@@ -180,12 +191,16 @@ def eng_sub_text(video):
             # the probe failure is: a show that mines nothing and a show that could not be
             # read must not look the same.
             print(f"mine: could not extract subtitles from {video}: {exc}")
+            _unread.add(video)
             return ""
+        if r.returncode != 0 or not os.path.exists(out):
+            _unread.add(video)
         if not os.path.exists(out):
             return ""
         try:
             subs = pysubs2.load(out)
         except Exception:
+            _unread.add(video)
             return ""
         # Skipping the furniture INSIDE the track, not just the wrong track. See
         # common.NON_DIALOGUE_STYLE for the measurement and for why this is a heuristic.
@@ -333,6 +348,96 @@ def mine(text, min_count=None, common=None, existing: Collection = frozenset()):
     return admit(bare, poss, mid, min_count, common, existing, lower)
 
 
+# Bump when eng_sub_text or mine_text changes what an episode yields, so a request never reuses counts made the old way.
+CACHE_VERSION = 1
+CACHE_DIR = ".mined"  # a dot-directory: nothing that lists GLOSSARY_DIR's *.json sees it
+
+
+def _load_cache(path):
+    """{video path inside the show: record} from the last mines; anything unusable is left out and read again."""
+    records, damaged = {}, 0
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                try:
+                    rec = json.loads(line)
+                    if rec["v"] == CACHE_VERSION:
+                        records[rec["video"]] = rec
+                except (ValueError, KeyError, TypeError):
+                    damaged += 1
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeError) as e:
+        print(f"mine: cannot read the mine cache {path}; reading the videos: {e}")
+    if damaged:
+        print(f"mine: {damaged} damaged line(s) in the mine cache {path}; reading those videos")
+    return records
+
+
+class _Cache:
+    """What each episode yielded, saved as each is read. A cache that cannot be written is said once and never stops mining."""
+
+    def __init__(self, path):
+        self.path, self.old, self.seen, self.broken = path, _load_cache(path), {}, False
+
+    def _failed(self, e):
+        if not self.broken:
+            print(f"mine: cannot save the mine cache {self.path}: {e}")
+        self.broken = True
+
+    def get(self, video, stat):
+        """The record of an unchanged video, or None. A record found is kept, so a failed re-read does not lose it."""
+        rec = self.old.get(video)
+        if rec and rec.get("size") == stat.st_size and rec.get("mtime_ns") == stat.st_mtime_ns:
+            self.seen[video] = rec
+            return rec
+        return None
+
+    def put(self, rec):
+        self.seen[rec["video"]] = rec
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with open(self.path, "a", encoding="utf-8") as f:
+                f.write("\n" + json.dumps(rec))  # leading newline: a line torn by a crash never swallows the next
+        except OSError as e:
+            self._failed(e)
+
+    def compact(self):
+        """After a whole walk: keep one line for each episode still counted, drop the rest. A walk that found none (the
+        storage did not list them) leaves the file as it is."""
+        if not self.seen:
+            return
+        tmp = self.path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(rec) + "\n" for rec in self.seen.values())
+            os.replace(tmp, self.path)
+        except OSError as e:
+            self._failed(e)
+
+
+def _episode(video, rel, stat):
+    """Read one video -> its record: the counts mine_text makes, or none at all for a video with no fansub text."""
+    _unread.discard(video)
+    text = eng_sub_text(video)
+    bare, poss, mid, lower = {}, {}, set(), {}
+    if text:
+        mine_text(text, bare, poss, mid, lower=lower)
+    return {
+        "v": CACHE_VERSION,
+        "video": rel,
+        "size": stat.st_size if stat else None,
+        "mtime_ns": stat.st_mtime_ns if stat else None,
+        "text": bool(text),
+        "bare": bare,
+        "poss": poss,
+        "mid": sorted(mid),
+        "lower": lower,
+    }
+
+
 def queue_for_review(cfg, queue):
     """Record the crossing lane in the glossary's `flagged` review queue -> newly-added terms.
 
@@ -357,20 +462,22 @@ def queue_for_review(cfg, queue):
 
 
 def main():
-    if len(sys.argv) < 2:
-        print("usage: mine_glossary.py <show_dir>")
+    args = [a for a in sys.argv[1:] if a != "--reuse"]
+    reuse = len(args) < len(sys.argv) - 1
+    if not args:
+        print("usage: mine_glossary.py [--reuse] <show_dir>")
         return
-    show_dir = sys.argv[1].rstrip("/")
+    show_dir = args[0].rstrip("/")
     show = os.path.basename(show_dir)
     gpath = os.path.join(GLOSS_DIR, show + ".json")
     import glossary_lock
 
     with glossary_lock.locked(gpath, "mine") as ok:  # the whole read-count-write: a busy glossary skips this sweep's mining
         if ok:
-            _mine(show_dir, show, gpath)
+            _mine(show_dir, show, gpath, reuse)
 
 
-def _mine(show_dir, show, gpath):
+def _mine(show_dir, show, gpath, reuse=False):
     cfg = {"show": show, "initial_prompt": "", "names": [], "hard_fixes": {}}
     try:
         with open(gpath, encoding="utf-8") as f:
@@ -388,6 +495,8 @@ def _mine(show_dir, show, gpath):
     counter, poss, mid, lower = {}, {}, set(), {}
     mined_eps = 0
     read_eps = 0
+    reused_eps = 0
+    cache = _Cache(os.path.join(GLOSS_DIR, CACHE_DIR, show + ".jsonl"))
     for dp, dns, fs in os.walk(show_dir):
         dns[:] = [d for d in dns if d.lower() not in EXTRA_DIRS]
         for fn in fs:
@@ -405,11 +514,31 @@ def _mine(show_dir, show, gpath):
             if stop_requested():
                 print(f"stop requested: leaving mine after {read_eps} episodes")
                 return
-            read_eps += 1
-            txt = eng_sub_text(os.path.join(dp, fn))
-            if txt:
-                mine_text(txt, counter, poss, mid, lower=lower)
-                mined_eps += 1
+            video = os.path.join(dp, fn)
+            # a hashed key: a file name that is not valid UTF-8 cannot be written to the cache as text
+            rel = hashlib.sha256(os.fsencode(os.path.relpath(video, show_dir))).hexdigest()
+            try:
+                stat = os.stat(video)
+            except OSError:
+                stat = None  # still read it; nothing to remember it by
+            known = cache.get(rel, stat) if stat else None
+            rec = known if reuse else None
+            if rec:
+                reused_eps += 1
+            else:
+                read_eps += 1
+                rec = _episode(video, rel, stat)
+                if stat and video not in _unread:  # a failed read is tried again next time
+                    cache.put(rec)
+            for total, part in ((counter, rec["bare"]), (poss, rec["poss"]), (lower, rec["lower"])):
+                for word, n in part.items():
+                    total[word] = total.get(word, 0) + n
+            mid.update(rec["mid"])
+            mined_eps += rec["text"]
+
+    cache.compact()
+    if reused_eps:
+        print(f"mine[{show}]: {reused_eps} unchanged ep(s) taken from the last mine, {read_eps} read")
 
     dropped = []
     deleted = cfg.get(DELETED_NAMES) or []
@@ -427,6 +556,7 @@ def _mine(show_dir, show, gpath):
         title = re.sub(r"\s*\{tvdb-\d+\}|\s*\(\d{4}\)", "", show)
         cfg["initial_prompt"] = f"This is {title}, a Japanese anime (English dub). Spell names correctly: " + ", ".join(top) + "."
     os.makedirs(GLOSS_DIR, exist_ok=True)
+    clean_exact_only(cfg)
     # POSIX line at the end (trailing_newline): prettier flags a glossary without it. The lock this runs under is unchanged.
     write_json_atomic(gpath, cfg, trailing_newline=True, indent=2, ensure_ascii=False)
     review = f" | {len(queued)} queued for review: {queued[:5]}" if queued else ""

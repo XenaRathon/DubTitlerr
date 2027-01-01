@@ -188,13 +188,19 @@ def parse_ass(text, style=None):
 
 def artifact_names(stem):
     """Where the assembled subtitle lives: the pipeline's own names, then the delivered
-    name (a custom OUTPUT_SUFFIX renames the delivery, so the audit finds that too)."""
-    names = [stem + ".eng.dubtitles.srt", stem + ".eng.dubtitles.ass"]
+    name (a custom OUTPUT_SUFFIX renames the delivery, so the audit finds that too).
+    Checks under OUTPUT_ROOT first when a separate output root is configured."""
     suffix = common.output_suffix()
+    raws = [stem + ".eng.dubtitles.srt", stem + ".eng.dubtitles.ass"]
     for ext in (".srt", ".ass"):
         candidate = stem + suffix + ext
-        if candidate not in names:
-            names.append(candidate)
+        if candidate not in raws:
+            raws.append(candidate)
+    names = []
+    for raw in raws:
+        for path in (common.out_path(raw), raw):
+            if path not in names:
+                names.append(path)
     return names
 
 
@@ -509,6 +515,8 @@ def evaluate(cues, duration=None, mishears=(), max_chars=None, max_line=None):
 # A re-pass stage keeps its work when the file it was handed already failed: the refusal
 # is the input's, and the stage downstream repairs it. `evaluate()`'s messages are the
 # vocabulary; this table is how they are compared.
+# No production caller yet: this cluster, up to regressions(), is kept for that re-pass stage
+# to use; only the tests call it (#409).
 #   direction +1: a larger number is better (more coverage, more punctuation)
 #   direction -1: a smaller number is better (shorter lines, fewer over-long cards)
 #   direction  0: presence alone is the failure; already present is not a regression.

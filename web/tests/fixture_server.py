@@ -153,6 +153,8 @@ def main():
                 timeout=15,
                 stdin=subprocess.DEVNULL,
             )
+            # A real episode with cards has a delivery identity; without one Apply refuses (#363).
+            common.write_pending(stem, stem + ".mkv")
 
         # The "nothing to review" episode is created only when a review-all-lines test asks for it, so
         # the dashboard fixture stays its four documented episodes.
@@ -229,6 +231,8 @@ def main():
                         (base / "config" / stale).unlink(missing_ok=True)
                     (base / "stop").unlink(missing_ok=True)
                     (base / "schedule.json").unlink(missing_ok=True)
+                    for record in glossary_dir.glob(".flagged/*.json"):
+                        record.unlink()
                     for show in ("Neon Harbor", "Paper Moon"):
                         (glossary_dir / f"{show}.json").write_text(json.dumps({"show": show}))
                     for stem, cards in original_cards.items():
@@ -241,6 +245,7 @@ def main():
                             ".dubtitles.delivered",
                         ):
                             Path(stem + suffix).unlink(missing_ok=True)
+                        common.write_pending(stem, stem + ".mkv")
                     Path(empty_stem + rs.CONF_SUFFIX).unlink(missing_ok=True)
                     Path(empty_stem + ".mkv").unlink(missing_ok=True)
                     for suffix in (

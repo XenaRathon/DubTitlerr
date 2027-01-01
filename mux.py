@@ -58,6 +58,7 @@ import tempfile
 import time
 
 import decisions
+import feedback_prompt
 import publish_gate
 import unresolved
 from common import (
@@ -119,8 +120,6 @@ _shows_seen: set = set()
 # actually is for other content) and added to this set. Everything else (fre, spa,
 # ger, …) is dropped. Video + the new Dubtitles track + all font attachments always kept.
 KEEP_LANGS = set(os.environ.get("KEEP_LANGS", "eng,en,und,").split(","))
-_val = os.environ.get("HARDLINK_ROOTS")
-HL_ROOTS = _val.split(":") if _val else ROOTS
 DUR_TOL = float(os.environ.get("DUR_TOL", "2"))
 MIN_FREE_GB = float(os.environ.get("MIN_FREE_GB", "5"))  # skip a remux if the pool is this low
 SIZE_FACTOR = 1.1  # temp ~ source size (+headroom)
@@ -535,9 +534,6 @@ def stored_duration(stem):
 _premeasured_orig_duration = None
 
 
-_partners_cache: dict[tuple[int, int], list[str]] = {}
-
-
 def original_langs(info):
     """Original-language audio = the default audio track's language (fallback: first
     audio track). Anime -> jpn, but adapts to whatever the content actually is."""
@@ -925,6 +921,7 @@ def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
             _move_into_place(src, dest)  # atomic; a copy first when src is under OUTPUT_ROOT on another filesystem
         _store_delivered_copy(stem, dest)
         write_stamp(stamp, orig, stages=stages, mode="sidecar", sidecar=os.path.basename(dest))
+        feedback_prompt.note_processed()
         # One English sidecar, never two: what the last delivery left under another name or extension (.ass -> .srt, a changed
         # OUTPUT_SUFFIX) is out of date now.
         _remove_old_deliveries(stem, previous, keep=dest)
@@ -1650,6 +1647,7 @@ def process(orig, apply, redeliver=False):
             previous = read_stamp(stamp)  # a sidecar delivery's file is removed below: the embedded track replaces it
             write_stamp(stamp, out, stages=_stages_ran(stem, src), mode="mux")
             stamped = True
+            feedback_prompt.note_processed()
         except OSError as e:
             # The stamp is the ONLY record that a file is done (the ffprobe backstop is
             # gone), so don't install an unstamped mkv: that would re-mux every sweep.

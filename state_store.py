@@ -553,9 +553,9 @@ def _stored_root(conn):
 
 
 def _has_state_rows(conn):
-    if conn.execute("SELECT 1 FROM episodes LIMIT 1").fetchone() is not None:
-        return True
-    return conn.execute("SELECT 1 FROM artifacts LIMIT 1").fetchone() is not None
+    """True when any table that can hold rows without a parent does: unresolved and lease rows need an episodes row."""
+    queries = ("SELECT 1 FROM episodes LIMIT 1", "SELECT 1 FROM artifacts LIMIT 1", "SELECT 1 FROM spend_entries LIMIT 1")
+    return any(conn.execute(query).fetchone() is not None for query in queries)
 
 
 def _write_root_binding(conn, root_key):
@@ -568,7 +568,7 @@ def _check_or_bind_root(conn, root, *, action, bind, target):
     """Refuse a command whose root differs from the database's bound root (#386).
 
     import --apply establishes the bound root only for an unbound database with no state.
-    An unbound database that already holds episodes or artifacts is never bound implicitly:
+    An unbound database that already holds episodes, artifacts or spend entries is never bound implicitly:
     its real root is unknown, so guessing one could delete or write another root's rows."""
     root_key = _library_root(root)
     stored = _stored_root(conn)
@@ -1414,8 +1414,8 @@ def export_library(root, *, db=None, apply=False, kind=None, force=False):
     """Export rows back to legacy sidecars byte-for-byte with their recorded mtime/mode.
 
     Dry-run by default; --apply writes atomically and keeps the rows. --kind limits the
-    export to one artifact kind (live and parked). A differing destination is a conflict:
-    apply skips it and reports it unless force is set."""
+    export to one artifact kind (live and parked). A differing or unreadable destination is a
+    conflict: it is skipped and reported, in the dry run as in the real run, unless force is set."""
     target = os.fspath(db) if db is not None else db_path(os.environ)
     if kind is not None:
         _check_kind(kind)
@@ -1494,12 +1494,12 @@ def export_library(root, *, db=None, apply=False, kind=None, force=False):
                         continue
                     meta = row["meta"]
                     state = _export_file_state(dest, row["payload"], meta)
-                    if state == "different":
+                    if state in ("different", "unreadable"):
                         result["mismatched"] += 1
                     if state == "current":
                         result["current"] += 1
                         action = "current"
-                    elif apply and state in ("different", "unreadable") and not force:
+                    elif state in ("different", "unreadable") and not force:
                         result["skipped"].append(
                             {
                                 "path": _safe_display(rel_out),

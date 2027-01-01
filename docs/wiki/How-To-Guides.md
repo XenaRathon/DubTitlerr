@@ -66,6 +66,8 @@ Cowboy Bebop (1998)
 # Trigun (1998)   <- queued but paused
 ```
 
+A line starting with `#` is a comment, unless a show folder has exactly that name. A folder whose own name starts with `#` is swept like any other.
+
 **Jump to where you actually are** with `/config/season_priority.txt`:
 
 ```
@@ -91,6 +93,8 @@ When you move further along, bump the number and restart the container.
 
 ## Redo an episode from scratch
 
+Since 0.5.5, a local faster-whisper transcription checks long wordless stretches again and recovers speech it skipped. New episodes need nothing from you. A finished episode keeps its old subtitle until you redo it with the steps below.
+
 The pipeline never reads its own previous output here: stages that look at embedded subtitles skip the track named `Dubtitles`, and in mux mode the mux replaces the old `Dubtitles` track in the same pass that adds the new one, so re-running needs no separate strip step for the old track. In sidecar mode the new file replaces the old one.
 
 Library-wide regeneration follows the pipeline's version stamps, `TRANSCRIBE_VERSION` and `TEXT_VERSION` in `common.py`. When a release raises one, episodes whose stamp records an older version are redone on later sweeps and their subtitle is replaced in place; a failed run leaves the old one untouched. The [CHANGELOG](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md) says which releases changed them.
@@ -105,12 +109,13 @@ rm "Show - S01E05".dubtitles.done \
    "Show - S01E05".dubtitles.conf.json
 ```
 
-The next sweep re-transcribes it.
+The next sweep re-transcribes it, even though `.dubtitles.words.json` is still there, so this also recovers skipped speech.
 
 Deleting only the delivered subtitle leaves it gone: in sidecar mode the episode stays skipped as done and no merge pass or generate run makes it again on its own. Open the episode's review page and press **Make subtitle again** to restore exactly what was shipped from the stored `.dubtitles.delivered` copy (or, for older deliveries, from stored `conf.json`, repair summary, human rulings/removals and embedded signs) with no GPU transcription or model call. A failed re-delivery leaves no subtitle beside the video. Delete the completion stamp and `conf.json` too (as in the command above) to rebuild from scratch.
 
-**To redo only the text, not the audio pass**, keep `.dubtitles.words.json`. Word-level
-confidences live there, so the text tier replays without the GPU.
+**A text-only redo happens on its own.** When a release raises `TEXT_VERSION`, the text tier replays
+from the words in `.dubtitles.words.json` without the GPU. Keep that file. A text-only redo does not
+recover skipped speech.
 
 **This does not remove a track that an earlier mux put inside the video.** To strip it first:
 
@@ -509,7 +514,7 @@ still obey the reading-speed limit.
 
 **Restore a removed line.** The episode's review page lists its removed lines under **Removed lines**, each with its time, text and any reason or note. Choose **Restore line** (or press Tab to it and Enter) to take that removal back; the page confirms it and the pending restore is saved in the decision store. Press **Apply saved decisions** on the episode to rebuild its subtitle: the line returns, the completion stamp drops and a rebuild is queued. Restoring adds no text verdict, so other removals in the episode stay in place, including the same text at another time. A restore stays pending across a server restart and a failed Apply until one succeeds.
 
-**Rebuilding and your saved verdicts (0.5.1).** When the model proposes different wording on a rebuild, your ruling keeps the outcome in the episode where you made it (your typed correction, the accepted or forced wording, or the original text for a rejection), and the model's proposal goes to `verdict_stale_proposal` in the all-reasons view. An exact match of the ruled `(original, proposed)` pair still applies across the show as before. A correction too long for its card with no legal two-card split keeps the original text: cards the repair loop processes are flagged `decision_unfittable` (default view), and cards repair skipped (no fansub anchor, empty reply or unreachable backend) are flagged `verdict_unfittable` (all-reasons view).
+**Rebuilding and your saved verdicts (0.5.1).** When the model proposes different wording on a rebuild, your ruling keeps the outcome in the episode where you made it (your typed correction, the accepted or forced wording, or the original text for a rejection), and the model's proposal goes to `verdict_stale_proposal` in the all-reasons view. Since 0.5.5, Apply and repair keep a verdict in the episode you gave it in; only a verdict saved with no episode applies across the show. Restoring a deleted subtitle for an episode with no repair summary can still pick up another episode's correction. A correction too long for its card with no legal two-card split keeps the original text: cards the repair loop processes are flagged `decision_unfittable` (default view), and cards repair skipped (no fansub anchor, empty reply or unreachable backend) are flagged `verdict_unfittable` (all-reasons view).
 
 If an episode was already rebuilt on 0.5.0 and lost your wording, upgrading alone leaves it as it is. On 0.5.1 press **Apply decisions to this episode** and let the next merge pass run. That drops the completion stamp and queues a rebuild for that episode. If the page says no rebuild was queued, queue the episode from the **Runs** page (choose the show and put the episode number or a matching filter in **Episode filter**). That works when the file name has no season and episode number, but not when the page said the show folder was not found, because the Runs page checks the same thing. Lines whose review queue row is still resolved to you get their saved ruling back. If a row was reopened or superseded, rule on that line and save again before pressing Apply.
 
@@ -530,7 +535,9 @@ respellings. See [Why the queues are smaller](Why-It-Works-This-Way.md#why-the-q
 5. If **Stale saved changes** appears, the pipeline has since changed a card you had saved something for. Read each entry and press **Discard**. Nothing is dropped unless you do.
 6. Press **Declare fully reviewed** and confirm. Every spoken line is marked checked.
 
-A correction or removal made under **Show all lines** changes that one card. An identical line elsewhere, in this episode or another, stays as it was, including after later rebuilds. Verdicts from the queue apply across the show, except **Remove line**, which affects only that line in that episode. To undo a removal, use **Restore line** under **Removed lines**; removing a card also replaces any earlier correction on it, so restoring brings back the original wording.
+If **Apply saved decisions** reports that the episode is being rebuilt, your changes are saved: press it again when the rebuild has finished. It also refuses when it cannot write the marker that queues the rebuild, and leaves the subtitle unchanged.
+
+A correction or removal made under **Show all lines** changes that one card. An identical line elsewhere, in this episode or another, stays as it was, including after later rebuilds. A verdict from an episode's queue also stays in that episode; a verdict from the **Shared lines** list covers every episode it lists. To undo a removal, use **Restore line** under **Removed lines**; removing a card also replaces any earlier correction on it, so restoring brings back the original wording.
 
 **If Declare fully reviewed is disabled**, the reason is shown beside it: a queued line is still open, a correction does not fit its card, a stale saved change is listed, a saved change has not been applied yet, or the episode is already declared.
 
@@ -832,6 +839,32 @@ Unusable payloads on any of the three routes return `200 ignored` with reason `u
 
 ---
 
+## Contribute a glossary or an episode's subtitles
+
+**No public intake is running yet, so there is nowhere to send a contribution.** The buttons stay hidden on a normal install. This section describes what they do once an intake exists.
+
+The Contribute buttons are shown to admins, and only when `CONTRIBUTE_URL` holds the https address of a submission intake (Settings > Connect, then restart). There is no default.
+
+1. Choose **Contribute glossary** on the Glossary page, or **Contribute subtitles** on an open episode in the Review inbox.
+2. Read what would be sent: the file it is taken from, every field, and the exact request body. Preparing an episode reads the public subtitle repository on GitHub, which tells GitHub which show you are looking at.
+3. Tick the statement and choose **Send**. Keep the link: it shows whether the submission is queued, published or refused. It is also appended to `contributions.jsonl` in the config folder.
+
+Sent: the episode key (show, season, episode), its length, and its spoken lines with their times; or the glossary's shareable terms. A submission with something that looks like a path, an address, an email or a key is refused before anything leaves. If no answer comes back, **Send again** sends the very same bytes.
+
+## Flag a wrong shared-glossary entry
+
+**Problem:** an entry you got from a shared glossary is wrong, and updating the glossary would bring it back.
+
+1. On the Glossary page, choose **Flag** beside the entry. It stops being used here at once, for episodes processed from now on. It moves to **Flagged as wrong** below the list.
+2. To use it again, choose **Restore** there. If an update has since removed the entry from your glossary, Restore adds it back.
+3. Flagging works on every install and nothing is sent. Reporting a flag needs a submission intake, and no public one is running yet. With `CONTRIBUTE_URL` set, an admin also gets **Send flag**, which shows everything that would be sent and needs the statement ticked.
+
+Sent: the glossary's file name, the list it is in, the entry, and for a hard fix the spelling it writes. Nothing about you. One flag changes nothing in the shared glossary: it is removed after a second report from another network. An entry that is only in your own glossary is answered `not_found`.
+
+The flag is kept in `GLOSSARY_DIR/.flagged/<Show>.json`, so copying a newer shared glossary over your file does not undo it. Keep that folder when you move your glossaries. If the record cannot be read, the show's glossary is not used at all until it is repaired or deleted; the log says `glossary load failed`. Restoring does not take back a flag you already sent.
+
+To correct a flagged hard fix, add the same misheard text with the right replacement. A hard fix that writes a flagged name is a separate entry: flag it too if it is wrong. A flagged name is also taken out of the name list in the transcription prompt; a mention in a prompt you wrote as a sentence stays, so edit that by hand.
+
 ## Share your glossaries and verdicts
 
 **Problem:** curated glossaries and reviewed seasons are trapped on one machine.
@@ -872,7 +905,7 @@ A manifest entry for a mux or `.ass` sidecar delivery lists both files under `fi
    ```sh
    docker run --rm --entrypoint python3 \
      -v /path/to/subtitles-checkout:/subs \
-     ghcr.io/xenarathon/dubtitlerr:v0.5.4 /app/tools/compress_subtitles.py --repo /subs
+     ghcr.io/xenarathon/dubtitlerr:v0.5.7 /app/tools/compress_subtitles.py --repo /subs
    ```
 
    For every `.ass` it writes a `.ass.xz`, checks that the compressed file unpacks to the original bytes, and only then removes the original. It also updates the manifests and the README (with how to read a compressed file) and prints the largest file against GitHub's 100 MB limit.

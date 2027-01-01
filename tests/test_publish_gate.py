@@ -602,6 +602,46 @@ def test_enforce_refusal_holds_without_regating_until_the_subtitle_or_a_threshol
     assert len(evaluated) == 3, "a changed subtitle re-gates"
 
 
+def test_load_cues_reads_built_subtitle_under_separate_output_root(tmp_path, monkeypatch):
+    import common
+
+    media_root = tmp_path / "media"
+    output_root = tmp_path / "output"
+    show_dir = media_root / "Show"
+    show_dir.mkdir(parents=True)
+    stem = str(show_dir / "ep01")
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(media_root))
+    monkeypatch.setattr(common, "OUTPUT_ROOT", str(output_root))
+    monkeypatch.delenv("OUTPUT_SUFFIX", raising=False)
+
+    built_out = common.out_path(stem + ".eng.dubtitles.srt")
+    assert built_out.startswith(str(output_root))
+    os.makedirs(os.path.dirname(built_out), exist_ok=True)
+    with open(built_out, "w", encoding="utf-8") as fh:
+        fh.write(srt([(1, 3, "Line from output root.")]))
+
+    names = g.artifact_names(stem)
+    assert names[0] == built_out
+    assert stem + ".eng.dubtitles.srt" in names
+
+    path, cues = g.load_cues(stem)
+    assert path == built_out
+    assert [text for _, _, text in cues] == ["Line from output root."]
+
+    # Built subtitle under OUTPUT_ROOT wins over a stale file beside the video.
+    with open(stem + ".eng.dubtitles.srt", "w", encoding="utf-8") as fh:
+        fh.write(srt([(1, 3, "Stale media-root line.")]))
+    path, cues = g.load_cues(stem)
+    assert path == built_out
+    assert [text for _, _, text in cues] == ["Line from output root."]
+
+    # Without an OUTPUT_ROOT file, load_cues still falls back to a subtitle beside the video.
+    os.remove(built_out)
+    path, cues = g.load_cues(stem)
+    assert path == stem + ".eng.dubtitles.srt"
+    assert [text for _, _, text in cues] == ["Stale media-root line."]
+
+
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _MERGE_PASS = os.path.join(_REPO, "merge_pass.sh")
 _PASS_STUB = """\

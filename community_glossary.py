@@ -1,7 +1,8 @@
 """Pure validation, merge and share-copy helpers for community glossaries.
 
 No network I/O: validates untrusted shared JSON with the editor's term rules and the verifier's wiki
-URL guards, merges additively with local data winning, and prepares a review-state-free share copy.
+URL guards, merges additively with local data winning, prepares a review-state-free share copy and cleans
+ordinary words out of glossaries that are published as is.
 """
 
 from __future__ import annotations
@@ -16,7 +17,18 @@ import glossary_verify
 import review_glossary
 from review_glossary import _BAD_CATEGORIES
 
-SHAREABLE_KEYS = ("show", "names", "phrases", "hard_fixes", "wiki", "wiki_scope", "arc_aliases", "arc_waived", "initial_prompt")
+SHAREABLE_KEYS = (
+    "show",
+    "names",
+    "phrases",
+    "exact_only",
+    "hard_fixes",
+    "wiki",
+    "wiki_scope",
+    "arc_aliases",
+    "arc_waived",
+    "initial_prompt",
+)
 MAX_BODY, MAX_ENTRIES, MAX_PROMPT, MAX_WIKI, MAX_SEASON_OFFSET, MAX_EPISODE = 64 * 1024, 2000, 512, 300, 10000, 100000
 _WIKI_SCOPE_STR_KEYS = ("index_page", "part", "arc_column", "episode_column", "season_page", "episode_list_page")
 _WIKI_SCOPE_KEYS = _WIKI_SCOPE_STR_KEYS + ("rung", "wiki", "season_parts", "season_offsets", "uncovered_ok")
@@ -134,6 +146,14 @@ def _bounded_map(value, field, rejected, cleaner):
 
 def _clean_terms(value, key, rejected):
     return _bounded_list(value, key, rejected, lambda item: _text(item, key, "term"))
+
+
+def _clean_marks(value, rejected):
+    # One list holds marked names and marked phrases, so each entry takes the limits of its shape.
+    def clean(item):
+        return _text(item, "phrases" if isinstance(item, str) and " " in item.strip() else "names", "term")
+
+    return _bounded_list(value, "exact_only", rejected, clean)
 
 
 def _clean_fixes(value, rejected):
@@ -263,6 +283,7 @@ _SHARED_CLEANERS = {
     "show": lambda value, _r: _clean_text(value, "show"),
     "names": lambda value, r: _clean_terms(value, "names", r),
     "phrases": lambda value, r: _clean_terms(value, "phrases", r),
+    "exact_only": lambda value, r: _clean_marks(value, r),
     "hard_fixes": lambda value, r: _clean_fixes(value, r),
     "wiki": lambda value, _r: _wiki(value),
     "wiki_scope": lambda value, r: _clean_wiki_scope(value, r),
@@ -407,6 +428,16 @@ def _merge_scalars(merged, shared, added, skipped, conflicts):
             conflicts.append({"field": field, "local": copy.deepcopy(local_value), "shared": copy.deepcopy(shared_value)})
 
 
+def _merge_marks(merged, shared, added):
+    """Mark the terms this merge added that the shared copy marked. A term the local file already had keeps its local
+    setting, so an unmarked local name stays fuzzy."""
+    glossary.clean_exact_only(merged)
+    marked = {_fold(term) for term in glossary.exact_only_names(shared.get("exact_only"), shared.get("show", ""))}
+    new = [term for term in added["names"] + added["phrases"] if _fold(term) in marked]
+    if new:
+        merged["exact_only"] = (merged.get("exact_only") or []) + new
+
+
 def merge_into(local, shared):
     """Return ``(merged, report)``; adds only, keeps local values/order/unknown keys, mutates neither input."""
     if not isinstance(local, dict) or not isinstance(shared, dict):
@@ -417,6 +448,7 @@ def merge_into(local, shared):
     conflicts = []
     _merge_unique_list(merged, shared, "names", added, skipped, skip_empty=True)
     _merge_unique_list(merged, shared, "phrases", added, skipped, skip_empty=True)
+    _merge_marks(merged, shared, added)
     _merge_unique_map(merged, shared, "hard_fixes", added, skipped, conflicts)
     _merge_scalars(merged, shared, added, skipped, conflicts)
     _merge_unique_map(merged, shared, "arc_aliases", added, skipped, conflicts)
@@ -424,35 +456,64 @@ def merge_into(local, shared):
     return merged, {"added": added, "skipped": skipped, "conflicts": conflicts}
 
 
-def _shareable_names(names, curated, verified):
-    if not isinstance(names, list):
-        return names, 0
-    kept, dropped = [], 0
+def _split_ordinary(local):
+    """``(kept, removed)`` over ``local["names"]``. Removed: ordinary single words, unless the file is curated or the
+    word is verified. The one rule for share copies and for cleaning published files (#230)."""
+    names = local["names"]
+    if not isinstance(names, list) or local.get("_curated"):
+        return names, []
+    raw_verified = local.get("verified")
+    verified = (
+        {_fold(term.strip()) for term in raw_verified if isinstance(term, str)} if isinstance(raw_verified, list) else set()
+    )
+    kept, removed = [], []
     for item in names:
-        if isinstance(item, str) and not curated:
+        if isinstance(item, str):
             clean = unicodedata.normalize("NFC", item.strip())
             single_word = bool(clean) and not any(char.isspace() for char in clean)
             if single_word and glossary.is_ordinary_word(clean) and _fold(clean) not in verified:
-                dropped += 1
+                removed.append(clean)
                 continue
         kept.append(item)
-    return kept, dropped
+    return kept, removed
+
+
+def clean_glossary(doc):
+    """Return ``(cleaned_copy, removed_names)`` for a glossary file that is published as is.
+
+    Unlike ``share_copy`` it keeps every other key: ``verified`` and ``_curated`` are what protect names on the next run."""
+    if not isinstance(doc, dict):
+        raise ValueError("glossary must be a JSON object")
+    cleaned = copy.deepcopy(doc)
+    if "names" not in cleaned:
+        return cleaned, []
+    if not isinstance(cleaned["names"], list):
+        raise ValueError("names must be a list")
+    cleaned["names"], removed = _split_ordinary(cleaned)
+    if removed and isinstance(cleaned.get("exact_only"), list):
+        gone = {_fold(term) for term in removed}
+        cleaned["exact_only"] = [t for t in cleaned["exact_only"] if not (isinstance(t, str) and _fold(t.strip()) in gone)]
+    return cleaned, removed
 
 
 def share_copy(local):
     """Return ``(shareable_dict, dropped_names_count)``; drops ordinary single words unless verified/curated."""
     if not isinstance(local, dict):
         raise ValueError("local must be a JSON object")
-    curated = bool(local.get("_curated"))
-    raw_verified = local.get("verified")
-    verified = (
-        {_fold(term.strip()) for term in raw_verified if isinstance(term, str)} if isinstance(raw_verified, list) else set()
-    )
-    candidate = {key: copy.deepcopy(local[key]) for key in SHAREABLE_KEYS if key != "names" and key in local}
+    own_keys = ("names", "exact_only")
+    candidate = {key: copy.deepcopy(local[key]) for key in SHAREABLE_KEYS if key not in own_keys and key in local}
     dropped = 0
     if "names" in local:
-        candidate["names"], dropped = _shareable_names(local["names"], curated, verified)
+        candidate["names"], removed = _split_ordinary(local)
+        dropped = len(removed)
+    marks = glossary.exact_only_names(local.get("exact_only"), local.get("show", ""))
+    if marks:
+        candidate["exact_only"] = marks
     clean, _rejected = _validate_obj(candidate)
+    # Only marks for terms that are sent: a dropped ordinary word must not leave the copy through its mark.
+    sent = {_fold(term) for term in clean.get("names", []) + clean.get("phrases", [])}
+    if "exact_only" in clean:
+        clean["exact_only"] = [term for term in clean["exact_only"] if _fold(term) in sent]
     encoded = json.dumps(clean, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(encoded) > MAX_BODY:
         raise ValueError(f"shareable copy is too large: {len(encoded)} bytes (max {MAX_BODY})")

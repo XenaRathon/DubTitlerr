@@ -338,11 +338,6 @@ def has_subtitle_sidecar(stem: str, stamp: dict | None = None) -> bool:
     return existing_subtitle_sidecar(stem, stamp) is not None
 
 
-def built_subtitle_exists(stem: str, suffix: str) -> bool:
-    """Whether the built subtitle with ``suffix`` exists at its writer path or the raw legacy path."""
-    return any(os.path.exists(p) for p in built_subtitle_paths(stem) if p.endswith(suffix))
-
-
 # TRACK_NAME: the mkv subtitle-track name mux.py stamps on our own generated dubtitle.
 # It is self-authored and used nowhere else, so it doubles as the marker that keeps the
 # pipeline from reading its OWN previous output as if it were the human fansub -- every
@@ -940,11 +935,11 @@ def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | N
         "size": st.st_size,
         "mtime": st.st_mtime,
         "muxed": True,
-        # "version" is written for backward compatibility ONLY: an older build of this
-        # pipeline, and scripts/migrate_write_v1_stamps.py, read it. A stamp without it
-        # reads to them as pre-versioning (GRANDFATHER_VERSION) and therefore stale,
-        # which would re-transcribe the library. TEXT_VERSION is the right value: it is
-        # the version of the OUTPUT, which is what those readers are asking about.
+        # "version" is written for backward compatibility ONLY: older builds of this
+        # pipeline read it. A stamp without it reads to them as pre-versioning
+        # (GRANDFATHER_VERSION) and therefore stale, which would re-transcribe the
+        # library. TEXT_VERSION is the right value: it is the version of the OUTPUT,
+        # which is what those readers are asking about.
         "version": build_version,
         "transcribe_version": TRANSCRIBE_VERSION,
         "text_version": build_version,
@@ -997,6 +992,43 @@ def delivered_sidecar_paths(stem: str, stamp: dict | None) -> list[str]:
     if stamp.get("sidecar_size") != st.st_size or stamp.get("sidecar_mtime") != st.st_mtime:
         return []
     return [path]
+
+
+def vouched_path(path: str, stem: str, stamp: dict | None) -> bool:
+    """True when the stamp owns this exact file (media or OUTPUT_ROOT spelling), including recorded bytes if hashed."""
+    recorded = recorded_sidecar_path(stem, stamp)
+    if recorded is None:
+        return False
+    accepted = {os.path.abspath(recorded), os.path.abspath(out_path(recorded))}
+    if os.path.abspath(path) not in accepted:
+        return False
+    sha = stamp.get("sidecar_sha256") if isinstance(stamp, dict) else None
+    if isinstance(sha, str) and sha:
+        digest = hashlib.sha256()
+        try:
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    digest.update(chunk)
+        except OSError:
+            return False
+        return digest.hexdigest() == sha
+    matches = delivered_sidecar_paths(stem, stamp)
+    if matches:
+        if any(os.path.abspath(candidate) == os.path.abspath(path) for candidate in matches):
+            return True
+        try:
+            with open(path, "rb") as f:
+                candidate_bytes = f.read()
+            with open(matches[0], "rb") as f:
+                delivered_bytes = f.read()
+        except OSError:
+            return False
+        return candidate_bytes == delivered_bytes
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return stamp.get("sidecar_size") == st.st_size and stamp.get("sidecar_mtime") == st.st_mtime
 
 
 def remove_own_delivered_sidecar(stem: str, stamp: dict | None) -> list[str]:
@@ -1218,25 +1250,9 @@ def failed_stage(stem: str, only=None) -> str | None:
     return None
 
 
-def stale_version_stamp(stamp: dict | None, video: str) -> bool:
-    """True if the stamp is OUR stamp for exactly this file (muxed, size+mtime match) but
-    records an older version in either tier.
-
-    That state means the video IS our own output from a superseded pipeline — and
-    therefore that any ``.eng.dubtitles.*`` sidecar sitting next to it is that same old
-    run's leftover (mux removes sidecars on success, so one surviving here means the mux
-    was interrupted after stamping). Those sidecars must NOT be treated as new work: the
-    sidecar-existence skips in generate.py would otherwise block the re-transcribe while
-    mux happily re-embedded the OLD subtitle and stamped it current — a version bump that
-    silently no-ops on exactly the files it was meant to fix."""
-    if not stamp or not stamp.get("muxed") or not _stamp_matches_file(stamp, video):
-        return False
-    return bool(stale_tiers(stamp, video))
-
-
 def superseded_stamp(stamp: dict | None, video: str) -> bool:
     """Our stamp for this episode that no longer describes it: the video was replaced (size or mtime moved), or a version tier
-    or the delivery mode is behind. Superset of stale_version_stamp, which needs the stamp to still match the file."""
+    or the delivery mode is behind."""
     return bool(stamp and stamp.get("muxed")) and not stamp_valid(stamp, video)
 
 

@@ -58,6 +58,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 
 from faster_whisper import WhisperModel
 
@@ -986,7 +987,7 @@ def write_words(
 def _sidecar_paths(stem, suffixes=None):
     """Where each pipeline sidecar is parked, found and dropped: the writer's path (common.out_path: all of
     SIDECAR_SUFFIXES are written through out_for), then the raw path where it differs. park_stale_sidecars,
-    parked_sidecars and drop_parked_sidecars all use this one list, so parking and restoring cannot disagree under
+    and drop_parked_sidecars both use this one list, so parking and restoring cannot disagree under
     OUTPUT_ROOT."""
     written = [stem + s for s in suffixes or SIDECAR_SUFFIXES]
     at_writer = [common.out_path(p) for p in written]
@@ -995,7 +996,7 @@ def _sidecar_paths(stem, suffixes=None):
 
 def park_stale_sidecars(stem, suffixes=None):
     """Move the sidecars LEFT BEHIND by a superseded pipeline version (see
-    common.stale_version_stamp) out of the way. They are last version's output, not
+    common.superseded_stamp) out of the way. They are last version's output, not
     pending work: left in place they'd make the skips in process() return
     "already-ass"/"already-srt" forever while mux re-embedded that same old subtitle and
     stamped it as current -- and a leftover qc.json would aggregate as this version's
@@ -1059,12 +1060,6 @@ def restore_parked_sidecars(stem, parked):
             log("  restored previous sidecar", os.path.basename(p))
         except OSError:
             pass
-
-
-def parked_sidecars(stem):
-    """Basenames of this episode's parked previous output, sorted, each name once (a copy parked at both the writer's and
-    the raw path is one sidecar). Empty when there is none."""
-    return sorted({os.path.basename(p + STALE_SUFFIX) for p in _sidecar_paths(stem) if os.path.exists(p + STALE_SUFFIX)})
 
 
 def drop_parked_sidecars(stem):
@@ -1512,10 +1507,6 @@ def _stored_words_state(stem):
     return "unusable"
 
 
-def _stored_words_usable(stem):
-    return _stored_words_state(stem) == "usable"
-
-
 def _marker_for_another_video(stem, video):
     """True when a pending marker exists but names a different video than this one."""
     return common.read_pending(stem) is not None and not common.pending_matches(stem, video)
@@ -1764,6 +1755,347 @@ def _segs_to_words(segs):
     return words, segments
 
 
+# issue #441: faster-whisper can advance a whole window after one short segment, and the
+# skipped stretch varies run to run (a 31.72 s gap on 2026-12-29). Every wordless stretch long
+# enough to hide dialogue is checked with the Silero speech detector on the same filtered wav,
+# and re-transcribed only when the detector hears speech, with no limit on count or length.
+# Threshold evidence (2026-12-29): 10 s is below the smallest old-signature gap in the library
+# scan (11.12 s) and covers wider seeks. Detector threshold 0.3 (the library default is 0.5) was
+# chosen on stretches captured from 7 episodes.
+SKIP_WINDOW_MIN_GAP_SECONDS = 10.0
+SKIP_WINDOW_VAD_THRESHOLD = 0.3
+SKIP_WINDOW_MAX_SECONDS_PER_WORD = 2.5
+# Strict confidence gates for recovered slices only: faster-whisper's default no_speech threshold
+# (0.6), half the decode log_prob threshold (0.9 margin above the measured real recovered lines at
+# -0.36 to -0.42), and whisper's default compression_ratio_threshold (2.4).
+SKIP_WINDOW_MAX_NO_SPEECH_PROB = 0.6
+SKIP_WINDOW_MIN_AVG_LOGPROB = -1.0
+SKIP_WINDOW_MAX_COMPRESSION_RATIO = 2.4
+SKIP_WINDOW_FILLER_WORDS = frozenset(
+    {
+        "ah",
+        "aah",
+        "uh",
+        "uhh",
+        "oh",
+        "ooh",
+        "eh",
+        "ehh",
+        "er",
+        "erm",
+        "um",
+        "umm",
+        "hm",
+        "hmm",
+        "hr",
+        "hrm",
+        "m",
+        "mm",
+        "ugh",
+        "urgh",
+        "argh",
+        "gah",
+        "hah",
+        "ha",
+        "heh",
+        "huh",
+        "hmph",
+        "pfft",
+        "pff",
+        "tch",
+        "tsk",
+        "shh",
+        "sh",
+        "psst",
+        "ow",
+        "ouch",
+        "oof",
+        "meh",
+        "ew",
+        "brr",
+        "grr",
+        "ngh",
+    }
+)
+# Whole-segment stock phrases whisper emits over silence or music, rejected in recovered slices only.
+# Offline replay (2026-12-29, 7 captured episodes, every stretch): 19 of the 24 non-speech segments
+# that passed the other gates were one of these, and no speech segment was. avg_logprob did not
+# separate them (-0.24 to -0.99), so tightening it lost unsure dialogue first.
+SKIP_WINDOW_STOCK_PHRASES = frozenset({"thank you", "you", "the end"})
+_SKIP_WINDOW_EPS = 1e-6
+# A recovered line starting (or ending) this close to its neighbour with the neighbour's own words
+# is the slice hearing that line twice (2026-12-29 holdout: an identical line touching the last).
+SKIP_WINDOW_ECHO_SECONDS = 0.1
+_SKIP_WINDOW_STATS: dict[str, dict] = {}
+
+
+def _empty_skip_window_stats():
+    return dict.fromkeys(("checked", "redone", "skipped", "recovered", "empty", "failed", "detect_failed"), 0)
+
+
+def _skip_window_recovery_applies(model, raw_is_result=False):
+    """True only for a local faster-whisper model result (not a hosted provider or audio.cpp)."""
+    if raw_is_result or isinstance(model, asr_provider.ProviderModel):
+        return False
+    if _asr_backend() in AUDIOCPP_BACKENDS:
+        return False
+    return hasattr(model, "transcribe")
+
+
+def _seg_bounds(seg):
+    if isinstance(seg, dict):
+        start, end = seg.get("start"), seg.get("end")
+    else:
+        start, end = getattr(seg, "start", None), getattr(seg, "end", None)
+    if isinstance(start, bool) or isinstance(end, bool):
+        return None
+    if not isinstance(start, (int, float)) or not isinstance(end, (int, float)):
+        return None
+    if not math.isfinite(start) or not math.isfinite(end):
+        return None
+    return float(start), float(end)
+
+
+def _speech_intervals(segments):
+    """Timed spans of the decoded segments, in time order."""
+    intervals = [b for seg in segments or [] for b in [_seg_bounds(seg)] if b is not None and b[1] > b[0]]
+    intervals.sort()
+    return intervals
+
+
+def skipped_window_gaps(segments, audio_duration=None):
+    """Return the (gap_start, gap_end) stretches with no words that can hide dialogue.
+
+    Every stretch at least SKIP_WINDOW_MIN_GAP_SECONDS long is flagged, whatever length
+    faster-whisper skipped: before the first segment, between consecutive segments, and
+    after the last segment to the end of audio when that duration is known.
+    """
+    intervals = _speech_intervals(segments)
+    gaps = []
+    known_duration = isinstance(audio_duration, (int, float)) and not isinstance(audio_duration, bool) and audio_duration > 0
+    if not intervals:
+        return [(0.0, float(audio_duration))] if known_duration and audio_duration >= SKIP_WINDOW_MIN_GAP_SECONDS else []
+    if intervals[0][0] >= SKIP_WINDOW_MIN_GAP_SECONDS:
+        gaps.append((0.0, intervals[0][0]))
+    for (_s_start, s_end), (n_start, _n_end) in zip(intervals, intervals[1:], strict=False):
+        if n_start - s_end >= SKIP_WINDOW_MIN_GAP_SECONDS:
+            gaps.append((s_end, n_start))
+    if known_duration:
+        _s_start, s_end = intervals[-1]
+        if float(audio_duration) - s_end >= SKIP_WINDOW_MIN_GAP_SECONDS:
+            gaps.append((s_end, float(audio_duration)))
+    return gaps
+
+
+def _recovered_segment_text(seg):
+    joined = " ".join(t for w in (getattr(seg, "words", None) or []) for t in [(getattr(w, "word", "") or "").strip()] if t)
+    return joined or (getattr(seg, "text", "") or "").strip()
+
+
+def _filler_token(token):
+    return re.sub(r"(.)\1+", r"\1", token) in SKIP_WINDOW_FILLER_WORDS
+
+
+def _skip_window_confidence_rejects(seg):
+    """Strict confidence gates for a recovered segment (unknown values do not fire)."""
+
+    def known(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+    nsp = getattr(seg, "no_speech_prob", None)
+    if known(nsp) and nsp > SKIP_WINDOW_MAX_NO_SPEECH_PROB:
+        return True
+    lp = getattr(seg, "avg_logprob", None)
+    if known(lp) and lp < SKIP_WINDOW_MIN_AVG_LOGPROB:
+        return True
+    cr = getattr(seg, "compression_ratio", None)
+    return known(cr) and cr > SKIP_WINDOW_MAX_COMPRESSION_RATIO
+
+
+def _skip_window_show_name():
+    return os.environ.get("SHOW_NAME", "") or GLOSS.get("show", "")
+
+
+def _recovered_segment_usable(seg, show_name=None):
+    """Strict gates for one recovered segment: real words, plausible timing, the normal
+    hallucination drop rules (blocklist, CJK in the English dub, repetition), plus the strict
+    recovery-only gates: stock phrases, confidence limits, credits, foreign script, repeated filler,
+    title line."""
+    text = _recovered_segment_text(seg)
+    tokens = re.findall(r"[a-z0-9']+", text.lower())
+    if not tokens or all(_filler_token(t) for t in tokens):
+        return False
+    if " ".join(tokens) in SKIP_WINDOW_STOCK_PHRASES:
+        return False
+    if hallucination.drop_reason({"text": text}):
+        return False
+    if hallucination.is_credit_line(text) or hallucination.has_foreign_script(text):
+        return False
+    if hallucination.is_repeated_filler(text) or hallucination.is_show_title_line(text, show_name):
+        return False
+    if _skip_window_confidence_rejects(seg):
+        return False
+    word_bounds = [b for w in (getattr(seg, "words", None) or []) for b in [_seg_bounds(w)] if b is not None]
+    if word_bounds:
+        span = max(e for _s, e in word_bounds) - min(s for s, _e in word_bounds)
+    else:
+        bounds = _seg_bounds(seg)
+        if bounds is None:
+            return False
+        span = bounds[1] - bounds[0]
+    return span > 0 and span / len(tokens) <= SKIP_WINDOW_MAX_SECONDS_PER_WORD
+
+
+def _admitted_span(item, gap_start, gap_end, taken):
+    """A recovered word's or segment's bounds clamped into the stretch, or None when they are
+    unusable, outside it, or overlap a span already taken."""
+    bounds = _seg_bounds(item)
+    if bounds is None:
+        return None
+    s, e = bounds
+    if e <= s or e <= gap_start + _SKIP_WINDOW_EPS or s >= gap_end - _SKIP_WINDOW_EPS:
+        return None
+    if any(s < be - _SKIP_WINDOW_EPS and e > bs + _SKIP_WINDOW_EPS for bs, be in taken):
+        return None
+    cs, ce = max(s, gap_start), min(e, gap_end)
+    return (cs, ce) if ce > cs else None
+
+
+def _admitted_segment(seg, gap_start, gap_end, taken):
+    """``seg`` reduced to what fits the stretch without overlap, or None when nothing does."""
+    if not seg.words:
+        span = _admitted_span(seg, gap_start, gap_end, taken) if (seg.text or "").strip() else None
+        if span is None:
+            return None
+        start, end, text, kept = *span, seg.text, []
+    else:
+        kept, spans = [], []
+        for w in seg.words:
+            span = _admitted_span(w, gap_start, gap_end, [*taken, *spans]) if (w.word or "").strip() else None
+            if span is not None:
+                kept.append(asr_result.ASRWord(word=w.word, start=span[0], end=span[1], prob=w.prob))
+                spans.append(span)
+        if not kept:
+            return None
+        start, end = min(w.start for w in kept), max(w.end for w in kept)
+        text = seg.text if len(kept) == len(seg.words) else "".join(w.word for w in kept)
+    return asr_result.ASRSegment(
+        start=start,
+        end=end,
+        text=text,
+        avg_logprob=seg.avg_logprob,
+        no_speech_prob=seg.no_speech_prob,
+        words=kept,
+        compression_ratio=seg.compression_ratio,
+    )
+
+
+def _text_tokens(seg):
+    return re.findall(r"[a-z0-9']+", _recovered_segment_text(seg).lower())
+
+
+def _is_edge_echo(seg, neighbours):
+    """True when ``seg`` touches a neighbouring line and only repeats that line's adjacent words."""
+    tokens = _text_tokens(seg)
+    if not tokens:
+        return False
+    for other in neighbours:
+        bounds = _seg_bounds(other)
+        if bounds is None:
+            continue
+        if abs(seg.start - bounds[1]) <= SKIP_WINDOW_ECHO_SECONDS and _text_tokens(other)[-len(tokens) :] == tokens:
+            return True
+        if abs(bounds[0] - seg.end) <= SKIP_WINDOW_ECHO_SECONDS and _text_tokens(other)[: len(tokens)] == tokens:
+            return True
+    return False
+
+
+def _merge_recovered_segments(existing_segments, recovered, gap_start, gap_end, show_name=None):
+    """Merge usable recovered segments into the episode result without overlap or duplicates."""
+    taken = _speech_intervals(existing_segments)
+    added = []
+    for seg in recovered.segments:
+        if not _recovered_segment_usable(seg, show_name):
+            continue
+        kept = _admitted_segment(seg, gap_start, gap_end, taken)
+        if kept is None or _is_edge_echo(kept, existing_segments):
+            continue
+        added.append(kept)
+        taken.extend([(w.start, w.end) for w in kept.words] or [(kept.start, kept.end)])
+    if not added:
+        return list(existing_segments), False
+    merged = sorted(
+        [*existing_segments, *added],
+        key=lambda s: (s.start if isinstance(s.start, (int, float)) else 0.0, s.end if isinstance(s.end, (int, float)) else 0.0),
+    )
+    return merged, True
+
+
+def _stretch_has_speech(wav, start, end):
+    """True when the Silero detector hears speech in ``start``-``end`` of the extracted wav."""
+    import numpy
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    with wave.open(wav, "rb") as f:
+        rate = f.getframerate()
+        if (rate, f.getnchannels(), f.getsampwidth()) != (16000, 1, 2):
+            raise ValueError("expected a 16 kHz mono 16-bit wav")
+        first = min(int(start * rate), f.getnframes())
+        f.setpos(first)
+        pcm = f.readframes(int(end * rate) - first)
+    audio = numpy.frombuffer(pcm, dtype="<i2").astype(numpy.float32) / 32768.0
+    return bool(get_speech_timestamps(audio, VadOptions(threshold=SKIP_WINDOW_VAD_THRESHOLD), sampling_rate=rate))
+
+
+def _recover_skipped_windows(result, wav, audio_duration, model):
+    """Re-transcribe each long wordless stretch the speech detector hears speech in; one
+    attempt per stretch, no recursion."""
+    stats = _empty_skip_window_stats()
+    segments = list(result.segments)
+    show_name = _skip_window_show_name()
+    for gap_start, gap_end in skipped_window_gaps(segments, audio_duration):
+        stats["checked"] += 1
+        try:
+            speech = _stretch_has_speech(wav, gap_start, gap_end)
+        except Exception as e:  # noqa: BLE001 - an optional recovery must not fail the episode
+            stats["detect_failed"] += 1
+            log(f"  skip window: speech detector failed at {gap_start:.2f}-{gap_end:.2f}s ({type(e).__name__})")
+            continue
+        if not speech:
+            stats["skipped"] += 1
+            continue
+        stats["redone"] += 1
+        try:
+            recovered = _transcribe_skip_slice(model, wav, gap_start, gap_end)
+        except Exception as e:  # noqa: BLE001 - as above
+            stats["failed"] += 1
+            log(f"  skip window: recovery failed at {gap_start:.2f}-{gap_end:.2f}s ({type(e).__name__})")
+            continue
+        segments, added = _merge_recovered_segments(segments, recovered, gap_start, gap_end, show_name)
+        stats["recovered" if added else "empty"] += 1
+    if stats["checked"]:
+        log(
+            f"  skip window: checked {stats['checked']} stretch(es), redone {stats['redone']}, "
+            f"skipped {stats['skipped']}, recovered {stats['recovered']}"
+        )
+    if stats["recovered"]:
+        confidence_source = result.confidence_source
+        # An empty main pass reports "none" only because it had no records to judge.
+        if confidence_source == "whisper" or not result.segments:
+            confidence_source = asr_result.detect_confidence_source(segments)
+        result = asr_result.ASRResult(
+            segments=segments,
+            confidence_source=confidence_source,
+            cost_usd=result.cost_usd,
+        )
+    _SKIP_WINDOW_STATS[os.path.abspath(wav)] = stats
+    return result
+
+
+def _pop_recovery_stats(wav):
+    return _SKIP_WINDOW_STATS.pop(os.path.abspath(wav), None)
+
+
 def _transcribe_wav(wav, duration_seconds=None):
     """Run the configured ASR model over one extracted WAV and return real segments."""
     beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
@@ -1826,10 +2158,13 @@ def _transcribe_wav(wav, duration_seconds=None):
     if isinstance(raw, asr_result.ASRResult):
         return raw
     segs, _info = raw
-    return _coerce_asr_result(list(segs))
+    result = _coerce_asr_result(list(segs))
+    if _skip_window_recovery_applies(WMODEL):
+        result = _recover_skipped_windows(result, wav, duration_seconds, WMODEL)
+    return result
 
 
-def _transcribe_local_wav(model, wav):
+def _transcribe_local_wav(model, wav, duration_seconds=None):
     """Transcribe one WAV with a local faster-whisper model (never a provider-only keyword)."""
     beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
     raw = model.transcribe(
@@ -1848,7 +2183,10 @@ def _transcribe_local_wav(model, wav):
     if isinstance(raw, asr_result.ASRResult):
         return raw
     segs, _info = raw
-    return _coerce_asr_result(list(segs))
+    result = _coerce_asr_result(list(segs))
+    if _skip_window_recovery_applies(model):
+        result = _recover_skipped_windows(result, wav, duration_seconds, model)
+    return result
 
 
 def _transcribe_with_fallback(wav, duration_seconds=None):
@@ -1875,10 +2213,10 @@ def _transcribe_with_fallback(wav, duration_seconds=None):
         # episode-specific hiccup: switch the run's model to local so later episodes are neither sent
         # to the failing provider nor billed again. The wrapper carries the fallback record for them.
         globals()["WMODEL"] = _FallbackLocalModel(local, info)
-        return _transcribe_local_wav(local, wav), info
+        return _transcribe_local_wav(local, wav, duration_seconds=duration_seconds), info
 
 
-def _transcribe_batch_wavs(wavs):
+def _transcribe_batch_wavs(wavs, durations):
     """Run the configured ASR model over several extracted WAVs in one batch call."""
     beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
     batch = WMODEL.transcribe_batch(
@@ -1895,13 +2233,39 @@ def _transcribe_batch_wavs(wavs):
         initial_prompt=INITIAL_PROMPT,
     )
     out = []
-    for item in batch:
+    for i, item in enumerate(batch):
         segs = item[0] if isinstance(item, tuple) else item
-        out.append(_coerce_asr_result(segs))
+        result = _coerce_asr_result(segs)
+        if i < len(wavs) and _skip_window_recovery_applies(WMODEL, raw_is_result=isinstance(segs, asr_result.ASRResult)):
+            result = _recover_skipped_windows(result, wavs[i], durations[i], WMODEL)
+        out.append(result)
     return out
 
 
-def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=None, identity=None):
+def _transcribe_skip_slice(model, wav, gap_start, gap_end):
+    """Transcribe one skipped slice from the same wav with the same whisper options."""
+    beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
+    raw = model.transcribe(
+        wav,
+        language="en",
+        task="transcribe",
+        beam_size=beam_size,
+        best_of=beam_size,
+        word_timestamps=True,
+        vad_filter=False,
+        condition_on_previous_text=False,
+        no_speech_threshold=0.9,
+        log_prob_threshold=-2.0,
+        initial_prompt=INITIAL_PROMPT,
+        clip_timestamps=f"{gap_start:.3f},{gap_end:.3f}",
+    )
+    if isinstance(raw, asr_result.ASRResult):
+        return raw
+    segs, _info = raw
+    return _coerce_asr_result(list(segs))
+
+
+def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=None, identity=None, recovery=None):
     """Persist one episode's transcription: words.json first, then every text stage."""
     result = _coerce_asr_result(segs)
     words, segments = _segs_to_words(result)
@@ -1923,6 +2287,9 @@ def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback
     # balance instead -- mid-phrase, across speaker changes). Any failure is a no-op; see
     # punctuation.restore's docstring.
     rec = qc.Recorder()
+    if recovery:
+        for key, value in recovery.items():
+            rec.count(f"skip_window_{key}", value)
     try:
         punctuation.restore(words, segments, rec, stem=stem)
         if identity is not None and not _video_identity_matches(video, identity):
@@ -2034,6 +2401,7 @@ def process(video, prepared=None):
                 pass
             _ASR_STARTED.append(video)
             segs, fallback = _transcribe_with_fallback(wav, duration_seconds=audio_duration)
+        recovery = _pop_recovery_stats(wav)  # popped on every outcome, a discarded result too
         if identity is not None and not _video_identity_matches(video, identity):
             log("  video changed during transcription; discarding the result")
             try:
@@ -2045,9 +2413,11 @@ def process(video, prepared=None):
         if fallback is None:
             fallback = getattr(WMODEL, "fallback_info", None)
         if fallback is None:
-            status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, identity=identity)
+            status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, identity=identity, recovery=recovery)
         else:
-            status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=fallback, identity=identity)
+            status = _commit_transcription(
+                video, stem, idx, fail, segs, audio_duration, fallback=fallback, identity=identity, recovery=recovery
+            )
     except BaseException:
         restore_parked_sidecars(stem, parked)
         raise
@@ -2109,9 +2479,10 @@ def _prepare_batch(videos):
 
 
 def _commit_batch_item(item, segs, results, fallback=None):
-    video, stem, idx, fail, _wav, audio_duration = item[:6]
+    video, stem, idx, fail, wav, audio_duration = item[:6]
     parked = item[6] if len(item) > 6 else []
     identity = item[7] if len(item) > 7 else None
+    recovery = _pop_recovery_stats(wav) if wav else None
     _LAST_WORDS_STATS.clear()
     try:
         if identity is not None and not _video_identity_matches(video, identity):
@@ -2125,9 +2496,11 @@ def _commit_batch_item(item, segs, results, fallback=None):
             return
         try:
             if fallback is None:
-                status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, identity=identity)
+                status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, identity=identity, recovery=recovery)
             else:
-                status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=fallback, identity=identity)
+                status = _commit_transcription(
+                    video, stem, idx, fail, segs, audio_duration, fallback=fallback, identity=identity, recovery=recovery
+                )
         except RuntimeError:
             restore_parked_sidecars(stem, parked)
             raise
@@ -2151,6 +2524,10 @@ def _transcribe_one_batch_item(item, results):
     parked = item[6] if len(item) > 6 else []
     _LAST_WORDS_STATS.clear()
     _BATCH_WORDS_STATS[video] = dict(_LAST_WORDS_STATS)
+    try:
+        open(_fail, "w").close()  # mark in-flight: a hard crash leaves it, so a resume skips this file
+    except OSError:
+        pass
     try:
         segs, fallback = _transcribe_with_fallback(wav, duration_seconds=audio_duration)
     except (RuntimeError, asr_provider.ASRSpendLimitError):
@@ -2177,10 +2554,6 @@ def _retry_batch_one_by_one(ready, results):
         except OSError:
             pass
     for item in ready:
-        try:
-            open(item[3], "w").close()
-        except OSError:
-            pass
         _transcribe_one_batch_item(item, results)
 
 
@@ -2203,7 +2576,7 @@ def process_batch(videos, *, prepared=None):
         if not ready:
             return results
         try:
-            batch_out = list(_transcribe_batch_wavs([item[4] for item in ready]))
+            batch_out = list(_transcribe_batch_wavs([item[4] for item in ready], [item[5] for item in ready]))
         except RuntimeError:
             raise
         except asr_provider.ASRSpendLimitError as e:
@@ -2510,7 +2883,11 @@ def _record_hosted_empty_strike(stem, video):
     Zero cues fails the text stage instead of shipping an empty subtitle, and the hosted
     request was billed: without a strike the next sweep re-sends and re-bills it forever."""
     msg = "hosted provider returned an empty transcript (no cues)"
-    extra, _detail = _bump_hosted_retry_state(stem, video, msg, increment=True)
+    extra, detail = _bump_hosted_retry_state(stem, video, msg, increment=True)
+    try:
+        common.write_stage(stem, "transcribe", "backend-unreachable", detail)
+    except (OSError, ValueError):
+        pass
     try:
         doc = {"path": video, "exc_type": "EmptyTranscript", "msg": msg, "time": time.time()}
         doc.update(extra)
@@ -2645,16 +3022,15 @@ def _batch_transcribe(videos, batch_size, sweep, words_totals=None):
                     raise
             try:
                 if ready_pre and not hasattr(WMODEL, "transcribe_batch"):
+                    results = dict(results_pre)
                     try:
                         if hasattr(WMODEL, "transcribe"):
-                            results = dict(results_pre)
                             for item in ready_pre:
                                 _transcribe_one_batch_item(item, results)
                         else:
                             # Cannot transcribe with the loaded model at all: fall back to the
                             # single-episode path, which uses a test seam or reports the failure,
                             # reusing the WAVs _prepare_batch already extracted (no second extraction).
-                            results = dict(results_pre)
                             prepared_by_video = {item[0]: item for item in ready_pre}
                             for v in batch:
                                 if v in results:
@@ -2663,6 +3039,8 @@ def _batch_transcribe(videos, batch_size, sweep, words_totals=None):
                                 _LAST_WORDS_STATS.clear()
                                 try:
                                     results[v] = process(v, prepared=item) if item is not None else process(v)
+                                except (RuntimeError, asr_provider.ASRSpendLimitError):
+                                    raise  # the handlers below exit 3 and 2
                                 except Exception as e:
                                     log("  ERROR", type(e).__name__, e)
                                     _record_episode_failure(v, e)
@@ -2673,7 +3051,8 @@ def _batch_transcribe(videos, batch_size, sweep, words_totals=None):
                         # Successes already dropped their parked files; failures and any
                         # unprocessed item get the previous working sidecars back.
                         for item in ready_pre:
-                            restore_parked_sidecars(item[1], item[6] if len(item) > 6 else [])
+                            if results.get(item[0]) != "ok":
+                                restore_parked_sidecars(item[1], item[6] if len(item) > 6 else [])
                         td_prep.cleanup()
                 else:
                     results = process_batch(batch, prepared=prepared)

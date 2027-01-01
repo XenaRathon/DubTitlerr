@@ -3,6 +3,7 @@ characters and the writers strip override blocks before rendering dialogue."""
 
 import hashlib
 import json
+import os
 
 import pytest
 
@@ -156,8 +157,11 @@ def test_review_apply_srt_write_normalizes_override_syntax(tmp_path, monkeypatch
             ],
             f,
         )
-    with open(stem + ".dubtitles.done", "w") as f:
-        json.dump({"muxed": True, "version": 7}, f)
+    with open(stem + ".mkv", "wb") as f:
+        f.write(b"x")
+    st = os.stat(stem + ".mkv")
+    with open(stem + ".dubtitles.done", "w") as f:  # real stamps record the video's identity (#363)
+        json.dump({"size": st.st_size, "mtime": st.st_mtime, "muxed": True, "version": 7}, f)
 
     store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
     review_apply.apply_episode(stem, store, apply=True)

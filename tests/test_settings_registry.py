@@ -8,7 +8,7 @@ import pytest
 import settings_registry as reg
 
 FIRST_WAVE = {
-    "general": ["REVIEW_PORT", "REVIEW_BIND"],
+    "general": ["REVIEW_PORT", "REVIEW_BIND", "FEEDBACK_PROMPT"],
     "library": ["REQUIRE_ENG", "SKIP_IF_SRT", "KEEP_LANGS", "SUB_LANGS", "MIN_FREE_GB", "REMOTE_PATH_MAPPINGS"],
     "transcription": [
         "WHISPER_MODEL",
@@ -52,7 +52,15 @@ FIRST_WAVE = {
         "MERGE_INTERVAL",
     ],
     "schedule": ["MERGE_WINDOW", "WATCH_QUEUE_WINDOW_DAYS", "WATCH_QUEUE_PIN", "LIBRARY_SWEEP"],
-    "connect": ["PLEX_URL", "PLEX_TOKEN", "PLEX_SECTION", "WATCHSTATE_URL", "WATCHSTATE_API_KEY", "WEBHOOK_TOKEN"],
+    "connect": [
+        "PLEX_URL",
+        "PLEX_TOKEN",
+        "PLEX_SECTION",
+        "WATCHSTATE_URL",
+        "WATCHSTATE_API_KEY",
+        "CONTRIBUTE_URL",
+        "WEBHOOK_TOKEN",
+    ],
 }
 FIELDS = ("key", "category", "label", "help", "type", "default", "advanced", "applies", "scope", "editable", "secret")
 

@@ -96,6 +96,7 @@ def test_detail_round_trip_has_editable_keys_and_sha256_version(gdir):
         "phrases": ["Straw Hat Pirates"],
         "hard_fixes": {"lufi": "Luffy", "straw hat": "Straw Hat"},
         "wiki": "",
+        "flagged": [],
     }
 
 

@@ -33,6 +33,9 @@
   import Login from './pages/Login.svelte';
   import Setup from './pages/Setup.svelte';
   import AccountMenu from './lib/AccountMenu.svelte';
+  import FeedbackCard from './lib/FeedbackCard.svelte';
+  import Contribute from './lib/Contribute.svelte';
+  import { isAdmin } from './lib/roles.js';
   import { apiFetch, logout as endSession, me as fetchMe } from './lib/session.js';
   import { canonicalHash, hashFor, parseHash, parseSettingsCategory } from './lib/route.js';
   import { isSaveShortcut } from './lib/settingsModel.js';
@@ -268,6 +271,16 @@
   ) => api<any>(path, options?.body, options?.headers, options?.method);
   function report(exc: unknown) {
     error = exc instanceof Error ? exc.message : 'Request failed. Please try again.';
+  }
+  // The reload after a write. Its failure is reported beside the success, never in place of it (#337).
+  async function refreshFailure(reload: () => Promise<void>): Promise<string> {
+    try {
+      await reload();
+      return '';
+    } catch (exc) {
+      const why = exc instanceof Error ? exc.message : 'Request failed.';
+      return `The page could not be refreshed: ${why.replace(/\.$/, '')}. Use Refresh queue to see the current state.`;
+    }
   }
   async function loadIndex() {
     episodes = (await api<{ episodes: Episode[] }>(`/api/episodes${showEmpty ? '?all=1' : ''}`)).episodes;
@@ -622,10 +635,13 @@
       const before = shown;
       for (const id of savedDraftIds(decisions, result.errors ?? [])) delete drafts[id];
       if (shown !== before) releaseAudio(); // now, in case the reload below fails
-      if (view === 'shared') shared = (await api<{ pairs: Shared[] }>('/api/shared')).pairs;
-      else if (selected) await loadEpisode(selected);
-      const live = new Set((view === 'shared' ? shared : entries).map((e) => e.id));
-      for (const id of Object.keys(drafts)) if (!live.has(id)) delete drafts[id];
+      const stale = await refreshFailure(async () => {
+        if (view === 'shared') shared = (await api<{ pairs: Shared[] }>('/api/shared')).pairs;
+        else if (selected) await loadEpisode(selected);
+        const live = new Set((view === 'shared' ? shared : entries).map((e) => e.id));
+        for (const id of Object.keys(drafts)) if (!live.has(id)) delete drafts[id];
+        await loadIndex();
+      });
       message = `${result.saved} choice${result.saved === 1 ? '' : 's'} saved. ${result.warning ?? 'Apply is a separate step; media was not rewritten.'}`;
       const serverErrors = result.errors ?? [];
       if (serverErrors.length) {
@@ -648,7 +664,7 @@
         }
       }
       stopAudio();
-      await loadIndex();
+      if (stale) error = error ? `${error} · ${stale}` : stale;
     } catch (exc) {
       report(exc);
     } finally {
@@ -679,9 +695,12 @@
     message = '';
     try {
       await api<{ restored: boolean }>('/api/restore', { stem: selected.stem, id });
-      await loadEpisode(selected);
-      await loadIndex();
       message = 'Removed line restored. Apply saved decisions to bring it back to the subtitle.';
+      const episode = selected;
+      error = await refreshFailure(async () => {
+        await loadEpisode(episode);
+        await loadIndex();
+      });
     } catch (exc) {
       report(exc);
     } finally {
@@ -826,15 +845,18 @@
       return;
     saving = true;
     error = '';
+    message = '';
     try {
       const result = await api<{ changed: number; queued?: boolean; queue_error?: string; warning?: string }>(
         '/api/apply',
         { stem: selected.stem },
       );
       const summary = applySummary(result);
-      await loadIndex();
-      if (selected) await loadEpisode(selected);
       message = result.warning ? `${summary} ${result.warning}.` : summary;
+      error = await refreshFailure(async () => {
+        await loadIndex();
+        if (selected) await loadEpisode(selected);
+      });
     } catch (exc) {
       report(exc);
     } finally {
@@ -1070,6 +1092,7 @@
           category={settingsCategory}
         />
       {:else}
+        {#if view === 'inbox' && account.role === 'admin'}<FeedbackCard />{/if}
         <header class="page-header">
           <div>
             {#if view === 'inbox' && selected}<div class="page-eyebrow">
@@ -1231,6 +1254,15 @@
                   </button>
                   {#if review.blocked_reason}
                     <p class="declare-reason">{review.blocked_reason}</p>
+                  {/if}
+                  {#if isAdmin(account.role)}
+                    {#key selected.stem}
+                      <Contribute
+                        {api}
+                        target={{ kind: 'lines', stem: selected.stem }}
+                        label="Contribute subtitles"
+                      />
+                    {/key}
                   {/if}
                 </div>
               </section>

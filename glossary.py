@@ -12,6 +12,9 @@ mis-capitalized ordinary words like pirates->Pirate, along->Arlong):
 Recall for far mishears (spondum->Spandam) comes from curated hard_fixes; the rest is
 left to the C3 LLM repair stage. ``name_suspect`` flags lines the LLM should look at.
 
+A name listed in a glossary's ``exact_only`` is known and protected, but is never a fuzzy
+or phonetic target: a bulk-added name list otherwise rewrites ordinary dialogue (#353).
+
 Pure stdlib + a wordlist file — unit-testable without CUDA/LLM. See
 specs/c1-glossary-precision/spec.md.  Built with help of Claude (Anthropic).
 """
@@ -22,6 +25,7 @@ import difflib
 import json
 import os
 import re
+import unicodedata
 
 try:  # V2 A4: tier-4 phonetic match. Optional dep -- degrade to the
     import jellyfish  # existing 3-tier behavior if it isn't installed (see Dockerfile.builder).
@@ -144,8 +148,25 @@ def is_english(token: str) -> bool:
     return token.lower() in _load_words()
 
 
+def exact_only_names(value, show: str = "") -> list[str]:
+    """The string entries of an ``exact_only`` value. Absent or null is empty; anything else that is not a list of
+    strings is reported, because a mark that is silently dropped turns fuzzy rewriting back on."""
+    if value is None:
+        return []
+    kept = [n for n in value if isinstance(n, str)] if isinstance(value, list) else []
+    if not isinstance(value, list) or len(kept) != len(value):
+        print(f"glossary {show!r}: exact_only must be a list of strings, ignoring the rest of {value!r:.200}", flush=True)
+    return kept
+
+
+def clean_exact_only(doc: dict) -> None:
+    """Call before writing a glossary: leaves ``exact_only`` a list of strings, and an absent one absent."""
+    if doc.get("exact_only") is not None:
+        doc["exact_only"] = exact_only_names(doc["exact_only"], doc.get("show", ""))
+
+
 def load_dict(cfg: dict) -> dict:
-    """Normalize a raw glossary dict into {names, phrases, token_fixes, phrase_fixes,
+    """Normalize a raw glossary dict into {names, phrases, exact_only, token_fixes, phrase_fixes,
     initial_prompt, show}: split hard_fixes into phrase (has space) vs token maps."""
     token_fixes, phrase_fixes = {}, {}
     for k, v in (cfg.get("hard_fixes") or {}).items():
@@ -155,6 +176,7 @@ def load_dict(cfg: dict) -> dict:
         "show": cfg.get("show", ""),
         "names": list(cfg.get("names") or []),
         "phrases": list(cfg.get("phrases") or []),
+        "exact_only": exact_only_names(cfg.get("exact_only"), cfg.get("show", "")),
         "token_fixes": token_fixes,
         "phrase_fixes": phrase_fixes,
         "initial_prompt": cfg.get("initial_prompt") or "",
@@ -173,11 +195,86 @@ def load_dict(cfg: dict) -> dict:
     }
 
 
+FLAG_DIR = ".flagged"
+FLAG_FIELDS = ("names", "phrases", "hard_fixes")
+
+
+def flags_path(path: str) -> str:
+    """Where this install records the entries its user flagged (#231): beside the glossary, not in it, so that
+    replacing the glossary with a newer shared copy does not bring them back. Raises ValueError when the record would
+    resolve outside the glossary's own folder."""
+    root = os.path.realpath(os.path.dirname(path))
+    target = os.path.realpath(os.path.join(root, FLAG_DIR, os.path.basename(path)))
+    if not target.startswith(os.path.join(root, "")):
+        raise ValueError("the flag record resolves outside the glossary folder")
+    return target
+
+
+def flag_key(field: str, entry, value=None) -> tuple:
+    """One entry, however it is capitalised or composed. A hard_fix is its spelling and what it writes."""
+    fold = [unicodedata.normalize("NFC", str(text).strip()).casefold() for text in (entry, value or "")]
+    return (field, fold[0], fold[1] if field == "hard_fixes" else "")
+
+
+def read_flags(path: str) -> list:
+    """The flagged entries of the glossary at ``path``. Only a missing record means none: anything else raises."""
+    try:
+        with open(flags_path(path), encoding="utf-8") as f:
+            records = json.load(f)["entries"]
+    except FileNotFoundError:
+        return []
+    except (KeyError, TypeError) as exc:
+        raise ValueError("the flag record does not have the expected shape") from exc
+    if not isinstance(records, list) or not all(
+        isinstance(r, dict) and r.get("field") in FLAG_FIELDS and isinstance(r.get("entry"), str) for r in records
+    ):
+        raise ValueError("the flag record does not have the expected shape")
+    return records
+
+
+def drop_flagged(cfg: dict, records: list) -> dict:
+    """A copy of the raw glossary ``cfg`` without the flagged entries, in its lists and in its transcription prompt."""
+    if not records:
+        return cfg
+    flagged = {flag_key(r["field"], r["entry"], r.get("value")) for r in records}
+    out = dict(cfg)
+    for field in ("names", "phrases"):
+        if isinstance(out.get(field), list):
+            out[field] = [item for item in out[field] if flag_key(field, item) not in flagged]
+    if isinstance(out.get("hard_fixes"), dict):
+        out["hard_fixes"] = {k: v for k, v in out["hard_fixes"].items() if flag_key("hard_fixes", k, v) not in flagged}
+    if out.get("initial_prompt"):
+        gone = {flag_key("names", r["entry"])[1] for r in records if r["field"] != "hard_fixes"}
+        gone -= {flag_key("names", item)[1] for field in ("names", "phrases") for item in out.get(field) or []}
+        out["initial_prompt"] = _without(str(out["initial_prompt"]), gone)
+    return out
+
+
+def _without(prompt: str, gone: set) -> str:
+    """``prompt`` without the items of its name lists that are in ``gone`` (folded). Only whole list items are dropped:
+    what stands between a label's colon or a comma and the next comma or sentence end. A prompt without a ``label:`` is
+    one list. Prose is never edited."""
+    if not gone:
+        return prompt
+    label = re.search(r":\s", prompt)
+    start = label.start() if label else 0
+    terms = "|".join(map(re.escape, sorted(gone, key=len, reverse=True)))
+    item = re.compile(rf"(?<![^:,])\s*(?<!\w)(?:{terms})\s*(?=,|$|[.;](?:\s|$))", re.I)
+    text = item.sub(lambda m: "" if m.start() >= start else m.group(), prompt)
+    if text == prompt:
+        return prompt
+    text = re.sub(r"\s*,(?:\s*,)+", ",", text)  # two commas left side by side
+    text = re.sub(r":\s*,", ":", text)
+    text = re.sub(r"\s*,\s*(?=[.;]|$)", "", text)
+    return re.sub(r":\s*\.(?=\s|$)", ":", text).strip()
+
+
 def load(path: str) -> dict:
-    """Load a glossary JSON file via load_dict. Missing/blank -> empty (no-op) glossary."""
+    """Load a glossary JSON file via load_dict, without the entries flagged here. Missing/blank -> empty (no-op)
+    glossary, and so does a flag record that cannot be read: what it hides must not be used."""
     if path and os.path.exists(path):
         try:
-            return load_dict(json.load(open(path)))
+            return load_dict(drop_flagged(json.load(open(path)), read_flags(path)))
         except Exception as e:
             print("glossary load failed:", path, e, flush=True)
     return load_dict({})
@@ -396,7 +493,13 @@ def _phonetic_match(token: str, names: list[str]) -> str | None:
     return None
 
 
-def _fix_token(tok: str, names: list[str], token_fixes: dict) -> tuple[str, int]:
+def _near_targets(names: list[str], gloss: dict) -> list[str]:
+    """The names the fuzzy and phonetic tiers may correct towards: all but the ``exact_only`` ones."""
+    exact = {n.lower() for n in gloss.get("exact_only") or ()}
+    return [n for n in names if n.lower() not in exact]
+
+
+def _fix_token(tok: str, names: list[str], near: list[str], token_fixes: dict) -> tuple[str, int]:
     m = _TOKEN_RE.match(tok)
     if m:
         pre, core, post = m.groups()
@@ -416,10 +519,10 @@ def _fix_token(tok: str, names: list[str], token_fixes: dict) -> tuple[str, int]
         return tok, 0
     if len(core) < MIN_FUZZY_LEN or "'" in core or is_english(low):
         return tok, 0
-    cand = difflib.get_close_matches(core.title(), names, n=1, cutoff=fuzzy_cutoff(len(core)))
+    cand = difflib.get_close_matches(core.title(), near, n=1, cutoff=fuzzy_cutoff(len(core)))
     if cand and cand[0].lower() != low and not _one_indel(low, cand[0].lower()):
         return pre + cand[0] + post, 1
-    phon = _phonetic_match(low, names)
+    phon = _phonetic_match(low, near)
     if phon and phon.lower() != low and not _one_indel(low, phon.lower()):
         # Same one-char-indel exclusion as the fuzzy tier just above: a one-char
         # insert/delete mishear (e.g. "spandm"/"Spandam") also Metaphones identically,
@@ -456,8 +559,9 @@ def correct(text: str, gloss: dict) -> tuple[str, int]:
         text, c = re.compile(r"\b" + re.escape(key) + r"\b", re.I).subn(lambda _m, v=phrase_fixes[key]: v, text)
         n += c
     out = []
+    near = _near_targets(names, gloss)
     for tok in text.split():
-        new, ch = _fix_token(tok, names, token_fixes)
+        new, ch = _fix_token(tok, names, near, token_fixes)
         out.append(new)
         n += ch
     return " ".join(out), n
@@ -483,6 +587,7 @@ def name_suspect(text: str, gloss: dict) -> bool:
     exact) or an unknown capitalized proper-noun-like token — a candidate for LLM repair."""
     names = gloss["names"]
     names_lower = {n.lower() for n in names}
+    near = _near_targets(names, gloss)
     for tok in text.split():
         m = _TOKEN_RE.match(tok)
         if not m:
@@ -495,6 +600,6 @@ def name_suspect(text: str, gloss: dict) -> bool:
             continue
         if core[0].isupper():  # unknown proper noun
             return True
-        if names and difflib.get_close_matches(core.title(), names, n=1, cutoff=0.78):
+        if near and difflib.get_close_matches(core.title(), near, n=1, cutoff=0.78):
             return True  # lowercase near-name mishear
     return False
