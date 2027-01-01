@@ -36,7 +36,8 @@ Done: a show with `#` or `?` in its name now keeps its checked-lines record. The
 
 - `#` / `?` show published with its record (verified): `test_a_show_with_a_hash_or_question_mark_keeps_its_checked_lines_record` (3 names). With the old `review_record.py`, it and `test_a_hash_or_question_mark_is_part_of_a_name` fail (5 cases).
 - Unsafe keys refused (verified): `test_a_hash_or_question_mark_does_not_carry_an_unsafe_key_through` and `test_a_key_with_a_hash_or_question_mark_still_has_three_parts`, beside the older unsafe-path tests.
-- Gate and tests (verified): `procoder check`: 0 blocking. `pytest -n auto` with 8 workers: 9697 passed, 2 skipped. `ruff check .` passes.
+- Gate and tests (verified): `pytest -n auto` with 8 workers: 9697 passed, 2 skipped, four runs in a row on the final code. `ruff check .` passes. `procoder check` on the whole change: 0 blocking in five runs in a row.
+- One earlier `procoder check` run reported `python tests: FAILED` with a test failure it did not name, and my command committed past it. It did not come back in the runs above or in a full run with 16 workers. Which test failed is unknown (unverified: a flaky test).
 
 ### Walkers (#521, read only, nothing run)
 
