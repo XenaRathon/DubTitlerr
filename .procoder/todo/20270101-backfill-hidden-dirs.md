@@ -12,10 +12,12 @@ Route: none
 
 Checkout /home/xena/work/dubtitlerr/DubTitlerr-hidden, branch fix/backfill-hidden-dirs. A dry run on a real library listed `.scryer-recycle` (a recycle folder) as a show. tools/publish_subtitles.sh --backfill and tools/export_subtitles.py must skip folders whose name starts with a dot, in the list and in a real run. Check whether the scheduled publisher walks them too, and apply the same rule there if it does. Show folders starting with `#` must still be processed.
 
+Change 2027-01-01 (lead): a folder whose name starts with a dot is skipped only when it carries no TVDB tag ({tvdb-<digits>}); real shows such as the .hack series are tagged and must still be processed.
+
 ## Acceptance criteria
 
 - [ ] A hidden folder is neither listed nor published; a test fails without the change.
-- [ ] A `#` folder is still listed.
+- [ ] A `#` folder, and a dot folder with a {tvdb-N} tag, are still listed.
 - [ ] `procoder check` has no blocking finding and the test suite passes.
 
 ## Evidence
