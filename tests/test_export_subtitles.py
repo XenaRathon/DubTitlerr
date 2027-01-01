@@ -4785,7 +4785,7 @@ def test_a_failed_manifest_write_takes_the_record_back_too(tmp_path, monkeypatch
 
 
 def test_an_episode_the_record_format_cannot_name_is_still_published(tmp_path, capsys):
-    _record_ep(_paths(tmp_path)[0], name="One Pace - S31E01 - What#Now")
+    _record_ep(_paths(tmp_path)[0], name="One Pace - S31E01 - Love \u2764\ufe0f")
 
     assert _run_export(tmp_path) == 0
 
@@ -5438,3 +5438,24 @@ def test_backfill_list_has_the_files_column_when_nothing_would_be_pushed(tmp_pat
     assert _backfill_main(tmp_path, "--backfill-list") == 0
 
     assert capsys.readouterr().out.splitlines()[0] == "show | episode | why | status | files"
+
+
+@pytest.mark.parametrize("show", ["Room #9", "Who Goes There?", "100% Sure #?"])
+def test_a_show_with_a_hash_or_question_mark_keeps_its_checked_lines_record(tmp_path, capsys, show):
+    import review_record
+    import tools.export_subtitles as es
+
+    media, out = tmp_path / "media", tmp_path / "out" / "subtitles"
+    manifest = tmp_path / "out" / "manifest" / f"{show}.json"
+    ep = _stem(media, show, "Season 01", f"{show} - S01E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "Hello world"}])
+    _write_sidecar(ep, ".ass", _delivered_sidecar(".ass", [(0.0, 2.0, "Hello world")]))
+    argv = ["--show", show, "--media-root", str(media), "--out", str(out), "--manifest", str(manifest)]
+
+    assert es.main([*argv, "--decisions-dir", str(tmp_path / "dec")]) == 0
+
+    (entry,) = json.loads(manifest.read_text(encoding="utf-8"))
+    assert entry["review"]["path"] == f"subtitles/{show}/Season 01/{show} - S01E01.review.json"
+    data = (out.parent / entry["review"]["path"]).read_bytes()
+    assert review_record.load_record(data)["episode_key"] == f"{show}/Season 01/{show} - S01E01"
+    assert "no checked-lines record" not in capsys.readouterr().err

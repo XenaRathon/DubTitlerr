@@ -798,7 +798,8 @@ It needs `--drop-uncovered`, and every episode it names must be on that list.
 
 Each exported episode has a record beside its subtitles, `<episode>.review.json`, and its
 manifest entry points to it: `"review": {"path": "subtitles/<show>/<season>/<episode>.review.json",
-"sha256": "..."}`. The record lists the spoken lines (the merged `.ass` dialogue, or the `.srt`
+"sha256": "..."}`. The path is the file's name in the repository, as written: percent-encode each part to put it in a link,
+since a name may hold `#` or `?`. The record lists the spoken lines (the merged `.ass` dialogue, or the `.srt`
 when that is all there is; signs and songs are left out) with an ID, timing, a text hash and a
 `checked` flag, and it is written before the manifest entry that names it.
 
@@ -824,7 +825,7 @@ A status is never lowered. The published files and entry are kept, and the run p
 
 An entry published before records existed has no `review` pointer and stays valid; it gets a
 record the next time it is exported, unless it is `reviewed`, which stays without one. An episode whose name the record format cannot express
-(for example one containing `#`, `?`, or an invisible or private-use character such as an emoji
+(for example one containing an invisible or private-use character such as an emoji
 variation selector) is published without a pointer. A manifest that exists
 but cannot be parsed stops that show, so nothing it protected is overwritten.
 

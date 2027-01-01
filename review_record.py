@@ -367,10 +367,13 @@ def _unquote_all(text: str) -> str:
 
 
 def is_safe_record_path(path) -> bool:
-    """True only for a relative `subtitles/.../<name>.review.json` repository path."""
+    """True only for a relative `subtitles/.../<name>.review.json` repository path.
+
+    `#` and `?` are ordinary characters of a name here (#520): the path is a repository path, and whoever puts it in a
+    link percent-encodes each part."""
     if not isinstance(path, str) or not path or len(path) > 1024:
         return False
-    if path.startswith("/") or any(char in path for char in ("\\", "?", "#", "\x00")):
+    if path.startswith("/") or any(char in path for char in ("\\", "\x00")):
         return False
     if _has_unsafe_path_char(path):
         return False
@@ -383,7 +386,7 @@ def is_safe_record_path(path) -> bool:
         return False
     if not decoded.startswith("subtitles/") or not decoded.endswith(REVIEW_SUFFIX):
         return False
-    if any(char in decoded for char in ("\\", "?", "#", "\x00")):
+    if any(char in decoded for char in ("\\", "\x00")):
         return False
     if _has_unsafe_path_char(decoded):
         return False
