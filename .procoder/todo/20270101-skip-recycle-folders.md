@@ -16,6 +16,7 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-521, branch fix/skip-recycle-fold
 
 - [ ] No walk mines, muxes or repairs a video or sidecar inside a recycle or untagged hidden folder; a test per walker fails without the change.
 - [ ] Tagged dot and # shows are still processed, and backup pruning still works.
+- [ ] The generate step (generate.py and gen_loop.sh progress_count) uses the same rule, so a recycled video is not transcribed; a test fails without the change.
 - [ ] `procoder check` has no blocking finding and the test suite passes.
 
 ## Evidence
