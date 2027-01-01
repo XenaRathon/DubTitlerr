@@ -1113,3 +1113,41 @@ def test_a_blank_or_private_use_character_is_not_a_safe_path(char):
     assert not rr.is_safe_record_path(f"subtitles/{key}.review.json")
     with pytest.raises(rr.ValidationError):
         rr.record_path(key)
+
+
+@pytest.mark.parametrize("key", ["Room #9/Season 01/Room #9 - S01E01", "Who?/Season 01/Who? - S01E01 - Why#Not"])
+def test_a_hash_or_question_mark_is_part_of_a_name(key):
+    path = rr.record_path(key)
+    assert path == f"subtitles/{key}.review.json" and rr.is_safe_record_path(path)
+    assert rr.validate_review_pointer({"path": path, "sha256": "33" * 32})["path"] == path
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "Room #9/../E",
+        "Who?/./E",
+        "../Who?/E",
+        "#/ /E",
+        "/Who?/Season 01/E",
+        "Who?\\Season 01/Season 01/E",
+        "Who?/%2e%2e/E",
+        "Who#/%252e%252e/E",
+        "Who#%2F..%2F..%2Fout/Season 01/E",
+        "Who?/Season 01/E%00",
+        "Who?/Season 01/E\x00",
+        "Who%5C?/Season 01/E",
+        "Who?/Season 01/E\u202e",
+    ],
+    ids=ascii,
+)
+def test_a_hash_or_question_mark_does_not_carry_an_unsafe_key_through(key):
+    assert not rr.is_safe_record_path(f"subtitles/{key}.review.json")
+    with pytest.raises(rr.ValidationError):
+        rr.record_path(key)
+
+
+@pytest.mark.parametrize("key", ["Who?/Season 01", "Who?/Season 01/Extra/E"])
+def test_a_key_with_a_hash_or_question_mark_still_has_three_parts(key):
+    with pytest.raises(rr.ValidationError):
+        rr.record_path(key)
