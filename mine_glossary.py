@@ -31,15 +31,13 @@ from common import (
     STAMP_SUFFIX,
     has_subtitle_sidecar,
     is_our_track,
-    load_extras,
     read_stamp,
     stop_requested,
     stream_title,
+    walk_library,
     write_json_atomic,
 )
 from glossary import clean_exact_only
-
-EXTRA_DIRS = load_extras()  # data/extras.txt is the source (see common.load_extras)
 
 GLOSS_DIR = os.environ.get("GLOSSARY_DIR", "/config/glossaries")
 DELETED_NAMES = "deleted_names"  # tombstones a glossary-page delete writes; the miner never re-adds these
@@ -497,8 +495,7 @@ def _mine(show_dir, show, gpath, reuse=False):
     read_eps = 0
     reused_eps = 0
     cache = _Cache(os.path.join(GLOSS_DIR, CACHE_DIR, show + ".jsonl"))
-    for dp, dns, fs in os.walk(show_dir):
-        dns[:] = [d for d in dns if d.lower() not in EXTRA_DIRS]
+    for dp, _dns, fs in walk_library(show_dir):
         for fn in fs:
             if not fn.lower().endswith((".mkv", ".mp4")) or SKIP_FILE_RE.search(fn):
                 continue

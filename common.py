@@ -253,6 +253,27 @@ def load_extras(path="data/extras.txt"):
 # mismatched junk from the scraper. Pruned from library walks.
 EXTRA_DIRS = load_extras()
 
+# Recycle and system folders whose names do not start with a dot (#521). merge_pass.sh lists the same names.
+SYSTEM_DIRS = frozenset({"#recycle", "@eadir", "$recycle.bin", "lost+found"})
+_TVDB_TAG = re.compile(r"\{tvdb-\d+\}")
+
+
+def skipped_dir(name: str) -> bool:
+    """A folder no library walk enters: extras, recycle and system folders, and a hidden one unless its {tvdb-N} tag says
+    it is a show. Only folders found by a walk are asked about, never the one a walk was given."""
+    low = name.lower()
+    if low in EXTRA_DIRS or low in SYSTEM_DIRS:
+        return True
+    return name.startswith(".") and not _TVDB_TAG.search(name)
+
+
+def walk_library(top: str):
+    """os.walk(top) without the folders `skipped_dir` names."""
+    for dirpath, dirnames, filenames in os.walk(top):
+        dirnames[:] = [d for d in dirnames if not skipped_dir(d)]
+        yield dirpath, dirnames, filenames
+
+
 STAMP_SUFFIX = ".dubtitles.done"
 
 # OUTPUT_MODE: how a finished episode is DELIVERED. "sidecar" (the default) leaves the assembled subtitle beside the video as

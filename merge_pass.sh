@@ -264,9 +264,12 @@ while IFS='	' read -r _kind _value; do
 	[ -n "$_kind" ] || continue
 	case "$_kind" in
 	show)
-		if ! library_sweep_enabled; then
-			[ -n "$_value" ] && [ -d "./$_value" ] && set -- "$@" "./$_value"
+		[ -n "$_value" ] && [ -d "./$_value" ] || continue
+		# The sweep of "." covers every requested show but one it would not enter (#521): that one is named here too.
+		if library_sweep_enabled; then
+			python3 -c "import common,sys; sys.exit(0 if common.skipped_dir(sys.argv[1]) else 1)" "$_value" </dev/null >/dev/null 2>&1 || continue
 		fi
+		set -- "$@" "./$_value"
 		;;
 	episode)
 		[ -n "$_value" ] || continue
@@ -288,14 +291,28 @@ fi
 # Scope file lists for the pass: whole show roots in "$@" (or "." for a sweep) plus exact
 # episode stems from requests that named one. An exact stem is never turned into a folder
 # walk, so a sibling episode's loose sidecar is not touched by a queued Apply rebuild.
+# The names ending in $2 or $3 under the folders after them, printed by $1. Recycle, system and untagged hidden folders
+# are not entered (#521; common.skipped_dir is the Python side, and PATTERN drops extras). -mindepth 1 leaves a folder the
+# pass was given alone, so a show named by a request is scanned whatever its name.
+find_library() {
+	_print=$1
+	_one=$2
+	_two=$3
+	shift 3
+	find "$@" -mindepth 1 \
+		-type d \( -iname '#recycle' -o -iname '@eaDir' -o -iname '[$]RECYCLE.BIN' -o -iname 'lost+found' -o \
+		\( -name '.*' ! -regex '.*/[^/]*{tvdb-[0-9]+}[^/]*' \) \) -prune -o \
+		-type f \( -name "*$_one" -o -name "*$_two" \) "$_print"
+}
+
 list_sidecars() {
 	{
 		if [ "$#" -gt 0 ]; then
-			find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" \)
+			find_library -print .eng.dubtitles.srt .eng.dubtitles.ass "$@"
 			if [ "$_out_root" != "$_media_pwd" ]; then
 				for _scan in "$@"; do
 					_outdir=$(out_path_for "$_scan")
-					[ -d "$_outdir" ] && find "$_outdir" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" \)
+					[ -d "$_outdir" ] && find_library -print .eng.dubtitles.srt .eng.dubtitles.ass "$_outdir"
 				done
 			fi
 		fi
@@ -319,7 +336,7 @@ EOF
 
 list_done() {
 	if [ "$#" -gt 0 ]; then
-		find "$@" -type f -name "*.dubtitles.done"
+		find_library -print .dubtitles.done .dubtitles.done "$@"
 	fi
 	while IFS= read -r _target; do
 		[ -n "$_target" ] || continue
@@ -332,11 +349,11 @@ EOF
 list_stages_nul() {
 	{
 		if [ "$#" -gt 0 ]; then
-			find "$@" -type f -name "*.dubtitles.stages.json" -print0
+			find_library -print0 .dubtitles.stages.json .dubtitles.stages.json "$@"
 			if [ "$_out_root" != "$_media_pwd" ]; then
 				for _scan in "$@"; do
 					_outdir=$(out_path_for "$_scan")
-					[ -d "$_outdir" ] && find "$_outdir" -type f -name "*.dubtitles.stages.json" -print0
+					[ -d "$_outdir" ] && find_library -print0 .dubtitles.stages.json .dubtitles.stages.json "$_outdir"
 				done
 			fi
 		fi

@@ -92,6 +92,7 @@ from common import (
     stamp_mode,
     stamp_valid,
     ts_srt,
+    walk_library,
     write_stage,
     write_stamp,
 )
@@ -1863,7 +1864,7 @@ def main(argv=None):
         for root in ROOTS:
             if not os.path.isdir(root):
                 continue
-            for dp, _, files in os.walk(root):
+            for dp, _, files in walk_library(root):
                 vids += [os.path.join(dp, f) for f in files if f.lower().endswith((".mkv", ".mp4", ".m4v"))]
     counts = {}
     for v in vids:

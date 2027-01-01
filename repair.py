@@ -137,6 +137,7 @@ from common import (
     repair_summary_path,
     stop_requested,
     ts_srt,
+    walk_library,
     write_stage,
 )
 
@@ -2471,7 +2472,7 @@ def main():
             for walk_root in dict.fromkeys((root, out_path(root))):
                 if not os.path.isdir(walk_root):
                     continue
-                for dp, _, files in os.walk(walk_root):
+                for dp, _, files in walk_library(walk_root):
                     for f in files:
                         if f.endswith(CONF_SUFFIX):
                             stem = media_path(os.path.join(dp, f))
