@@ -28,7 +28,7 @@ Done: a show with `#` or `?` in its name now keeps its checked-lines record. The
 ### What changed (#520)
 
 - `review_record.py`: `#` and `?` are now ordinary characters in a record path. Traversal, absolute paths, backslashes, NUL, encoded traversal and invisible characters are still refused. The same rule now lets the submission intake take contributions for these shows.
-- The manifest pointer holds the file's repository name as written, as `files.*.path` already does. The one link built from it, `contribute.py` line 343, percent-encodes each part (read, not run against GitHub).
+- The manifest pointer holds the file's repository name as written, as `files.*.path` already does. The one link built from it, `contribute.py` line 343, percent-encodes each part (read, not run against GitHub). The subtitle repository's README table names shows as plain text, with no links (`tools/render_readme_table.py`).
 - `docs/wiki/Reference.md`, `changelog.d/hash-show-record.md`, tests. One older test used `#` as its example of a name with no record; it now uses an emoji variation selector.
 - An episode already published gets its record when it is next rebuilt, or on the next export run if a saved verdict checks one of its lines (`tools/export_subtitles.py`, `_check_published_lines`; read, not run). An unchanged episode with no verdict stays without one.
 
@@ -46,6 +46,8 @@ Done: a show with `#` or `?` in its name now keeps its checked-lines record. The
 - `mux.py`: **enters**. Line 1866 (videos, when run with no paths) and lines 244 and 301 (backup pruning) do not prune. The backup walks act only on the program's own hidden backup files.
 - `repair.py`: **enters**. Line 2474 walks with no pruning (when run with no paths).
 - In the normal merge pass, `mux.py` and `repair.py` get explicit paths, but those come from `merge_pass.sh` lines 294 and 298, which `find` sidecars with no pruning. So a recycled episode that kept its sidecar would still be processed.
+
+- What a walk starts from matters for a recycle folder at the top of the library (the #276 case): `mux.py` and `repair.py` walk from the library roots, so they enter it. `mine_glossary.py` and `glossary_acquire.py` are given one show folder, so they enter hidden folders inside that show, and a top-level one only if it is passed as the show.
 
 ### Escalations
 
