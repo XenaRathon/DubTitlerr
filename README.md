@@ -110,7 +110,7 @@ If your media lives on an sshfs mount and decoding through the mount is slow, se
 0.5.7 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first. The [0.5.7 changelog](CHANGELOG.md#057---2027-01-01) has the full list.
 
 - **Quicker single-episode requests.** Asking for one episode or season no longer reads the whole show again for names. A show is still read in full once after this update.
-- **Review page.** If a change is saved but the page cannot refresh, it now says both. Removing a line from the repair queue keeps your earlier correction to it, so restoring brings it back.
+- **Review page.** If a change is saved but the page cannot refresh, it now says both.
 - **Clearer settings.** `compose.yaml` now lists the switches for the glossary check and repair, and the fansub font help is corrected. A new image does not update your own `compose.yaml`.
 
 ## Status

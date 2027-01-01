@@ -88,7 +88,7 @@ the default output changed from muxing to a sidecar file.
 0.5.7 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first.
 
 - **Quicker single-episode requests.** Only new or changed videos are read for names. A show is still read in full once after this update.
-- **Review page.** It says when a change was saved but the page could not refresh, and restoring a removed line brings back your earlier correction.
+- **Review page.** It now says when a change was saved but the page could not refresh.
 - **Clearer settings** in `compose.yaml` and on the Settings page. A new image does not update your own `compose.yaml`.
 
 The [0.5.7 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#057---2027-01-01) has the full list.
