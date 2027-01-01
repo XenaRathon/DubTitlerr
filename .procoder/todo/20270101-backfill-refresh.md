@@ -23,7 +23,7 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-backfill, branch feat/publish-bac
 
 ## Result
 
-Done. `origin/main` (`eb3bf1fc`) is merged and the backfill is now limited to shows with nothing published. Commits `318c72ed` (merge) and `10eade54`; nothing pushed. No run against a real library or repository.
+Done. `origin/main` (`eb3bf1fc`) is merged and the backfill is now limited to shows with nothing published. Commits `318c72ed` (merge), `10eade54` and `0b6432ee`; nothing pushed. No run against a real library or repository.
 
 **Main already contains the backfill.** PR #294 merged this branch on 2026-12-29 (`d7e7a1fa`), so "the code stays unmerged" is true only of today's changes. `main`'s protections (contributed, blocked, reviewed and downloaded files) came with the merge unchanged.
 
@@ -36,15 +36,15 @@ Done. `origin/main` (`eb3bf1fc`) is merged and the backfill is now limited to sh
 
 ### Evidence
 
-- Branch contains `origin/main`, suite passes: `python -m pytest -n auto`, 8 workers: 9631 passed, 2 skipped. `ruff check .`, `shellcheck` and `shfmt -d` on the script pass. `procoder check` on the 6 changed files: 0 unformatted, 0 blocking.
+- Branch contains `origin/main`, suite passes: `python -m pytest -n auto`, 8 workers: 9632 passed, 2 skipped. `ruff check .`, `shellcheck` and `shfmt -d` on the script pass. `procoder check` on the 6 changed files: 0 unformatted, 0 blocking.
 - A published show is skipped: `test_backfill_leaves_a_show_with_anything_published` (8 cases), `test_publish_backfill_apply_makes_no_commit_for_a_published_show`, `test_publish_backfill_dry_run_judges_published_by_what_git_holds_not_the_checked_out_files`.
 - Never `reviewed`: `test_plan_backfill_publishes_only_own_subtitles_and_never_reviewed` and `test_publish_backfill_apply_publishes_own_candidates_never_reviewed_and_scheduled_does_not` pass.
 - Dry run writes nothing and lists per episode: `test_backfill_list_names_the_files_a_real_run_would_push_and_what_it_would_refuse`, `test_publish_backfill_dry_run_lists_without_changing_the_checkout_or_git`.
-- The 15 new test cases failed before the change.
+- The 15 first new test cases failed before the change. Two later cases also failed first: an older git refusing another user's checkout (simulated with a `git` wrapper), and a skipped show pushing a README-only commit.
 
 ### Dry run on the host with the library
 
-Not run there. Paths are the ones in `deploy/dubtitlerr-publish.service`. The released image lacks today's changes, so mount a copy of this branch.
+Not run there, and not run in the container image, so the container path is unverified. Paths are the ones in `deploy/dubtitlerr-publish.service`. The released image lacks today's changes, so mount a copy of this branch.
 
 1. Copy the branch over (it is not pushed), from this machine:
 
@@ -73,6 +73,7 @@ Use the image the worker runs if `/etc/default/dubtitlerr-publish` sets `DUBTITL
 - The backfill covers only episodes with no `.dubtitles.done` record. An episode with an outdated record is neither backfilled nor listed.
 - The dry run extracts embedded tracks to check them, so a long show takes a while.
 - The quality sample the decision asks for is not part of this change.
+- Downloaded files stay out because their record carries an `origin` field. `rg` finds nothing in this tree that downloads subtitles into the library or writes that field, so a download that lost its `.dubtitles.done` record is not tested.
 
 ### Escalations
 
