@@ -2313,7 +2313,7 @@ def main(argv=None):
     backfill_group.add_argument(
         "--backfill-list",
         action="store_true",
-        help="list backfill candidates (show, episode, why, status) without writing or pushing anything",
+        help="list backfill candidates and what each would push, writing nothing; needs --out and --manifest",
     )
     args = parser.parse_args(argv)
     # The list too: without them it cannot tell what is published or what the export would refuse.
