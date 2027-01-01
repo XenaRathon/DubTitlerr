@@ -1,6 +1,6 @@
 # chore(publish): bring the one-time backfill up to date with main (#276)
 
-Status: open
+Status: closed 2027-01-01
 Created: 2027-01-01
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer2), critic: (dubtitlerr-critic)
@@ -14,12 +14,40 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-backfill, branch feat/publish-bac
 
 ## Acceptance criteria
 
-- [ ] The branch contains origin/main and the test suite passes.
-- [ ] A show that already has anything published is skipped; a test covers it.
-- [ ] Backfilled entries are partially_reviewed or unreviewed, never reviewed.
-- [ ] A dry run writes nothing and lists per episode what would be pushed.
+- [x] The branch contains origin/main and the test suite passes.
+- [x] A show that already has anything published is skipped; a test covers it.
+- [x] Backfilled entries are partially_reviewed or unreviewed, never reviewed.
+- [x] A dry run writes nothing and lists per episode what would be pushed.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=6bdc3c950333e1942d477f1af4ffecf1162e3a9bc25d2393c4b976aff420b9f8 -->
+
+Head: e6226ffda855254b64b0957af65b2ee1d5a8010c
+Criteria sha256: cc08748af25da2806724110a359e35cb23ce260eb3e3046fecb54e446be72a54
+
+- reviewer: dubtitlerr-reviewer2; review_sha 14e22ce7a9e45e77c1a4a9dc76e6f13062ad0b01; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20270101-backfill-refresh/reviewer-14e22ce.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: dubtitlerr-critic; review_sha 14e22ce7a9e45e77c1a4a9dc76e6f13062ad0b01; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20270101-backfill-refresh/critic-14e22ce.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53196577274/job/164733879855 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53196577274/job/164733880013 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53196577274/job/164733879638 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/164734007037                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53196580082/job/164733882833 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53196580051/job/164733882797 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53196580051/job/164733882592 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53196580051/job/164733882821 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53196580051/job/164733882964 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53196580051/job/164733882822 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53196580051/job/164733882956 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -91,14 +119,17 @@ Use the image the worker runs if `/etc/default/dubtitlerr-publish` sets `DUBTITL
 
 1395712 reviewer @ dubtitlerr-reviewer: REJECT, verdict file reviews/20270101-backfill-refresh/reviewer-1395712.json
 criteria 3/4 met; not met: 4 (publish_subtitles.sh --backfill (PUBLISH_APPLY unset) is read-only and lists the previewed per-episode files, but the documented direct dry run tools/export_subtitles.py --backfill-list without --out/--manifest neither skips published shows nor previews files (finding F1).)
+
 1. [F1] `tools/export_subtitles.py:2333` — should-fix: The documented direct dry run `tools/export_subtitles.py --backfill-list` still allows omitting `--out`/`--manifest` (line 2321), and both `show_has_published` (line 2333) and `preview_backfill` (line 2353) run only when both are given. Reproduced: with a manifest entry already published for One Pace and one valid sidecar plus one empty-dialogue sidecar in the library, `--backfill-list` without `--out`/`--manifest` printed a 4-column header (`show | episode | why | status`) and listed the published show's episode and the no-dialogue episode both as `unreviewed` (rc 0); the same command with `--out` and `--manifest` skipped the published show, and on an unpublished show marked the no-dialogue row `skipped` with the refusal reason. Yet the updated docs/wiki/Reference.md presents `tools/export_subtitles.py --backfill-list` as listing the fifth `files` column of what a real run would push and leaving published shows alone. Require `--out` and `--manifest` for `--backfill-list` (updating help and Reference.md) or make the published check and preview work without them, so a dry run never lists what a real run would refuse.
 2. [N1] `tools/export_subtitles.py:2138` — nit: format_backfill_list adds the `files` header only when at least one row already carries a `files` key, which preview_backfill sets only on successfully previewed rows. A dry run where every candidate is skipped (for example only foreign subtitle tracks, or an empty candidate list) therefore prints the old 4-column header without `files`, while changelog.d/backfill-one-show.md states the list has a fifth column `files`. Always emit the `files` column on the CLI backfill list.
 
 14e22ce reviewer @ dubtitlerr-reviewer2: PASS, verdict file reviews/20270101-backfill-refresh/reviewer-14e22ce.json
 criteria 4/4 met
+
 1. [prior-fixed] `tools/export_subtitles.py:2322` — info: reviewer-1395712's F1 and N1 are fixed. F1: --out and --manifest are now required in every mode (main:2322 parser.error), so `--backfill-list` without them exits 2 and lists nothing; reproduced directly (`export_subtitles.py --show 'One Pace' --media-root /tmp --backfill-list` -> exit 2, '--out and --manifest are required', no rows), and with both the published check and the per-episode preview run. N1: format_backfill_list always emits the five-column header; reproduced directly on a show folder with no candidates -> 'show | episode | why | status | files' then 'backfill: no candidates'. The Result's claim that the two new tests failed before the fix is consistent with the base code (no such guard, and the header only added a files cell when a row had one).
 
 14e22ce critic @ dubtitlerr-critic: PASS, verdict file reviews/20270101-backfill-refresh/critic-14e22ce.json
 criteria 4/4 met
 prior findings: prior-fixed confirmed
+
 1. [N1] `tools/export_subtitles.py:2321` — info: Targeted pytest (290 passed), ruff, and shellcheck ran green here; did not re-run the full 9,637-test suite or procoder check in this sandbox. `reviewer-14e22ce.json`'s `/tmp/review-run.CE6lTT` log is not present here.
