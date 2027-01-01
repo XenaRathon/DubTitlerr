@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder4: free, knows the supervisor from #440), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: container_run.sh, tests/ (soft-stop tests), changelog.d/review-drain-grace.md
 Review: full
-Route: liaison
+Route: none
 
 ## Description
 
