@@ -4,7 +4,7 @@ Status: open
 Created: 2027-01-01
 Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer2), critic: (dubtitlerr-critic)
-Owns: mine_glossary.py, glossary_acquire.py, mux.py, repair.py, merge_pass.sh, gen_loop.sh, common.py, data/, tests/, changelog.d/, docs/
+Owns: generate.py, mine_glossary.py, glossary_acquire.py, mux.py, repair.py, merge_pass.sh, gen_loop.sh, common.py, data/, tests/, changelog.d/, docs/
 Review: full
 Route: none
 
