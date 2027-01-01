@@ -48,3 +48,11 @@ Two shows of the reviewed third revision were rebuilt for comparison: both get t
 4. Judgement calls made per show in the private configs: `drop` of group and title words, `add` of names the wiki files elsewhere or rarely links, Western name order for one show's main cast.
 5. The branch's earlier unpushed commits (`23bd2682` to `25548fd4`) have tests naming characters of shows in the private library. The current tree does not. I did not rewrite history; squash on merge, or tell me to rewrite, before this is pushed.
 6. Outside `Owns:`: `docs/` has no entry for the new tool (usage is in its module docstring).
+
+## Review
+
+3dd537f critic @ dubtitlerr-critic: PASS, verdict file reviews/20270101-glossary-cast-builder/critic-3dd537f.json
+criteria 3/3 met
+prior findings: private-names confirmed, dangling-private-names confirmed, stale-result-escalation confirmed
+1. [N1] `tools/build_glossary.py:1` — info: Private-library leak check: scanned the entire diff origin/main..HEAD and commit messages (328ee4a3, 3dd537fa) against 98 private-library show titles gathered from .team/notes/glossaries-321-batch4/, .team/notes/glossaries-321-install/, and .team/notes/backfill-list-20261227.txt: 0 title hits. Verified old commits 23bd2682 and 25548fd4 are not ancestors of HEAD (`git merge-base --is-ancestor` returned 1 for both).
+2. [N2] `tools/build_glossary.py:467` — info: `if Path(show).name != show:` rejects path separators and `..` traversal segments cleanly (a literal `.` or `..` would only produce `..json` inside `--out`, harmless). Did not re-run the full suite or procoder check in this sandbox.
