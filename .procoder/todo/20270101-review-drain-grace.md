@@ -31,7 +31,8 @@ On a container stop the review server now gets 13 s after TERM, up from 8 s, so 
 
 - `container_run.sh`: `kill_child` waits `kill_ticks` (default 40); the review loop sets 65. Comments updated. The supervisor's 75-tick (15 s) safety net and the rest of the stop path are unchanged.
 - `tests/test_soft_stop.py`: new drain test; the deaf-child test now asserts a lower and upper bound per loop, and is renamed because the review cases exceed 10 s.
-- `changelog.d/review-drain-grace.md`: the fragment.
+- `tests/test_review_sigterm.py`: fails if the review loop's 13 s no longer exceeds `SHUTDOWN_DRAIN_S` and the exit around it.
+- `changelog.d/review-drain-grace.md`: the fragment, under `### Changed`. The 8 s cut-off came with #511 and was never released, so the release owner may drop the line.
 
 13 s is above the server's longest exit by reading `review_server.serve()`: 0.5 s poll, 10 s drain, two thread joins of 1 s each.
 
