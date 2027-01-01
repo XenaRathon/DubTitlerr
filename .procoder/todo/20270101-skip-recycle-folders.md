@@ -53,3 +53,12 @@ Choices made, to check:
 - **A limit:** a show listed in `anime_order.txt` whose folder is an untagged dot name is still transcribed by `gen_loop.sh` (that names the show) but not merged by the sweep. A `{tvdb-N}` tag, or a run request, merges it. Also, a request for an episode inside an untagged hidden folder within a show does not transcribe it: requests reach `generate.py` as the show folder plus a filter (`gen_loop.sh` line 335), and the walk prunes first.
 - **Other walks still unfiltered**, outside this task's files: `dub_signs_merge.py` line 1045 (direct runs only; the merge pass gives it explicit paths), `review_server.py` line 418, `review_apply.py` lines 256 and 1209, `glossary_verify.py` lines 1975 and 2082.
 - **The publisher's show list** (`tools/publish_subtitles.sh` line 137) takes every top-level folder, recycle and hidden ones included.
+
+## Review
+
+7761819 critic @ dubtitlerr-critic: PASS, verdict file reviews/20270101-skip-recycle-folders/critic-7761819.json
+criteria 4/4 met
+prior findings: extras-count confirmed, changelog-fixed confirmed, env-suite confirmed
+1. [N1] `common.py:258` — info: `_TVDB_TAG = re.compile(r"\{tvdb-\d+\}")` and `find_library`'s `-regex` are case-sensitive: a dot-prefixed show with an uppercase `{TVDB-N}` tag would be skipped (verified `skipped_dir('.hack (2002) {TVDB-79099}') == True`). Sonarr/Plex emit lowercase `{tvdb-N}`, so low risk.
+2. [N2] `common.py:265` — info: Sharing `EXTRA_DIRS` (`data/extras.txt`) means `mux.py`, `repair.py`, and `glossary_acquire.py` now also skip any folder named `extras`, `other`, `scenes`, `shorts`, `interviews`, `trailers`, `featurettes`, `behind the scenes`, or `deleted scenes` (already skipped by `generate.py`, `mine_glossary.py`, and `merge_pass.sh`). 0 hits in `anime_order.txt` and `glossaries/*.json`.
+3. [N3] `common.py:270` — info: Targeted pytest (27 passed), ruff, and shellcheck ran green here; did not re-run the full ~9,704-test suite or procoder check in this sandbox. `reviewer-7761819.json`'s `/tmp/review-run.YIlYnf` log is not present here.
