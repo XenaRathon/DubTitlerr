@@ -341,9 +341,7 @@ def completed_episodes(show: str, media_root: str, store: dict | None = None) ->
     when a human review changed that episode's text (``store`` supplies the verdicts). ONE
     `os.walk`, of `media_root/<show>` only: the publisher calls this once per show, and
     review_server measures a library walk at 297s for 989 episodes over a network mount. A
-    show folder that is a symlink or hidden, or a name that would leave the library, yields nothing."""
-    if _is_hidden(show):
-        return []
+    show folder that is a symlink, or a name that would leave the library, yields nothing."""
     try:
         show_dir = _safe_join_under(media_root, show)  # os.walk would follow a symlink given as its top
     except ValueError:
@@ -2008,8 +2006,6 @@ def backfill_candidates(
     carries human review is listed as `skipped`."""
     if stream_probe is None:
         stream_probe = subtitle_stream_infos
-    if _is_hidden(show):
-        return []
     try:
         show_dir = _safe_join_under(media_root, show)  # the same one-show walk as completed_episodes
     except ValueError:

@@ -51,7 +51,7 @@ def test_backfill_list_leaves_out_a_hidden_folder_and_keeps_a_hash_folder(tmp_pa
 
     assert "Invented - S01E01" in proc.stdout
     assert "Binned" not in proc.stdout
-    assert f"{HIDDEN} |" not in proc.stdout
+    assert HIDDEN not in proc.stdout + proc.stderr
 
 
 def test_a_real_backfill_named_a_hidden_folder_publishes_nothing_and_says_so(tmp_path):
@@ -76,6 +76,7 @@ def test_the_scheduled_publisher_does_not_walk_a_hidden_folder(tmp_path):
     assert "subtitles/#Invented Show/Season 01/Invented - S01E01.srt" in files
     assert not [name for name in files if HIDDEN in name]
     assert "Binned" not in proc.stdout
+    assert HIDDEN not in proc.stdout + proc.stderr
 
 
 def test_a_hidden_folder_inside_a_show_is_not_walked_for_completed_episodes(tmp_path):
