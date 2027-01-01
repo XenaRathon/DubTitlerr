@@ -1,6 +1,6 @@
 # fix: mining, mux and repair skip recycle and other hidden folders (#521)
 
-Status: open
+Status: closed 2027-01-01
 Created: 2027-01-01
 Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer2), critic: (dubtitlerr-critic)
@@ -14,12 +14,40 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-521, branch fix/skip-recycle-fold
 
 ## Acceptance criteria
 
-- [ ] No walk mines, muxes or repairs a video or sidecar inside a recycle or untagged hidden folder; a test per walker fails without the change.
-- [ ] Tagged dot and # shows are still processed, and backup pruning still works.
-- [ ] The generate step (generate.py and gen_loop.sh progress_count) uses the same rule, so a recycled video is not transcribed; a test fails without the change.
-- [ ] `procoder check` has no blocking finding and the test suite passes.
+- [x] No walk mines, muxes or repairs a video or sidecar inside a recycle or untagged hidden folder; a test per walker fails without the change.
+- [x] Tagged dot and # shows are still processed, and backup pruning still works.
+- [x] The generate step (generate.py and gen_loop.sh progress_count) uses the same rule, so a recycled video is not transcribed; a test fails without the change.
+- [x] `procoder check` has no blocking finding and the test suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=3c09379bdd614e9250805530332a3a4e2b890de3f10213e582952dfc399ca1a6 -->
+
+Head: ee88f007e173d7cbcf886f130426fc5402eb479b
+Criteria sha256: 48dec9a7fc144e07e4c53fb5d262555dba6227e5381c7829adc517a5a0b964a3
+
+- reviewer: dubtitlerr-reviewer2; review_sha 7761819ccd2e1b11baffbf6f8dee0c0f8b02a7b9; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20270101-skip-recycle-folders/reviewer-7761819.json; findings: 0 blocker, 0 should-fix, 0 nit, 3 info
+- critic: dubtitlerr-critic; review_sha 7761819ccd2e1b11baffbf6f8dee0c0f8b02a7b9; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20270101-skip-recycle-folders/critic-7761819.json; findings: 0 blocker, 0 should-fix, 0 nit, 3 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53215129499/job/164792703529 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53215129499/job/164792703397 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53215129499/job/164792703174 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/164792896369                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53215135270/job/164792716334 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53215135166/job/164792716607 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53215135166/job/164792716084 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53215135166/job/164792716605 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53215135166/job/164792716495 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53215135166/job/164792716665 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53215135166/job/164792716444 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -59,6 +87,7 @@ Choices made, to check:
 7761819 critic @ dubtitlerr-critic: PASS, verdict file reviews/20270101-skip-recycle-folders/critic-7761819.json
 criteria 4/4 met
 prior findings: extras-count confirmed, changelog-fixed confirmed, env-suite confirmed
+
 1. [N1] `common.py:258` — info: `_TVDB_TAG = re.compile(r"\{tvdb-\d+\}")` and `find_library`'s `-regex` are case-sensitive: a dot-prefixed show with an uppercase `{TVDB-N}` tag would be skipped (verified `skipped_dir('.hack (2002) {TVDB-79099}') == True`). Sonarr/Plex emit lowercase `{tvdb-N}`, so low risk.
 2. [N2] `common.py:265` — info: Sharing `EXTRA_DIRS` (`data/extras.txt`) means `mux.py`, `repair.py`, and `glossary_acquire.py` now also skip any folder named `extras`, `other`, `scenes`, `shorts`, `interviews`, `trailers`, `featurettes`, `behind the scenes`, or `deleted scenes` (already skipped by `generate.py`, `mine_glossary.py`, and `merge_pass.sh`). 0 hits in `anime_order.txt` and `glossaries/*.json`.
 3. [N3] `common.py:270` — info: Targeted pytest (27 passed), ruff, and shellcheck ran green here; did not re-run the full ~9,704-test suite or procoder check in this sandbox. `reviewer-7761819.json`'s `/tmp/review-run.YIlYnf` log is not present here.
