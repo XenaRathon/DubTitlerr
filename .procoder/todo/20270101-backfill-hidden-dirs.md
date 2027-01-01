@@ -24,7 +24,7 @@ Change 2027-01-01 (lead): a folder whose name starts with a dot is skipped only 
 
 ## Result
 
-Done. A dot folder is skipped only when it has no `{tvdb-<digits>}` tag; tagged dot folders and `#` folders are listed and published. Commits `65fe12c5`, `e02e4465` and `9cb9bfc5` on `fix/backfill-hidden-dirs`, not pushed.
+Done. A dot folder is skipped only when it has no `{tvdb-<digits>}` tag; tagged dot folders and `#` folders are listed and published. Commits `65fe12c5`, `e02e4465`, `9cb9bfc5` and `4bdb9a79` on `fix/backfill-hidden-dirs`, not pushed.
 
 The scheduled publisher did walk hidden folders: the unit runs `publish_subtitles.sh` with no argument, which built its show list from every top-level folder. The same rule applies there.
 
@@ -39,11 +39,14 @@ The scheduled publisher did walk hidden folders: the unit runs `publish_subtitle
 
 - Hidden folder neither listed nor published, test fails without the change: before the first fix, 5 tests failed (dry-run list, real backfill naming the folder, scheduled run, a hidden folder inside a show for each walk).
 - `#` folder and tagged dot folder still listed: before the tag rule, the 3 tagged-folder tests failed (backfill list and real backfill, scheduled run, tagged folder inside a show); now all 12 tests in the file pass. The `#` assertions are a regression guard.
+- A tagged dot show whose episode files also start with a dot (named after the series) is published by the backfill and the scheduled run, and its manifest entry reaches the remote (`4bdb9a79`, tests only). After it, the hidden-folder and export tests passed again.
 - Near-miss tags stay hidden (`{tvdb-}`, `{tvdb-1x}`, `tvdb-1` without braces), in the publisher's list and when named in `SHOWS`. These passed before the tag rule too: they guard against loosening it.
 - The publisher's own filter is pinned: with it replaced by a pass-through, 5 tests fail; restored afterwards.
 - Gate and tests: `python -m pytest -n auto` with 8 workers gave 9689 passed, 2 skipped, exit 0. After that run only comment lines in `publish_subtitles.sh` moved; the hidden-folder, export, contributed-publisher and publish-gate tests were run again and passed. `ruff check .` passed. `procoder check` on the four changed files: 4 clean, 0 unformatted, 0 blocking.
 
 ### Escalations
+
+Items 1 and 2 are files under `tools/`. I left them: the Description does not name them, and both limits existed before this change.
 
 1. **Community contributions are refused for a tagged dot show.** `tools/submission_content.py` (`_part_is_safe`) rejects any key part starting with a dot: `episode_parts` on such a key answers `bad_episode_key`. It is a guard on untrusted input, so relaxing it is a separate decision.
 2. **`tools/derive_published_srt.py` does not see a dot show's manifest.** It lists `manifest/*.json` with `glob`, which leaves out dot files (confirmed with a scratch file). The publisher and the README table do read them.
