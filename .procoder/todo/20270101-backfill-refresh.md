@@ -3,7 +3,7 @@
 Status: open
 Created: 2027-01-01
 Type: code
-Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
+Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer2), critic: (dubtitlerr-critic)
 Owns: tools/, tests/, changelog.d/, docs/
 Review: full
 Route: none
@@ -86,3 +86,10 @@ Use the image the worker runs if `/etc/default/dubtitlerr-publish` sets `DUBTITL
 
 - **The gate reports a false test failure for a change that touches only `tools/`** (the `pytest -q tools` exit 5 above). It comes from procoder, not this repo, so it is left alone.
 - **`main` still backfills without these limits.** `publish_subtitles.sh --backfill` with `PUBLISH_APPLY=1` on the released code covers the whole library and every show whose entries are `unreviewed`. Whether these guards should merge to `main` is the user's decision. Until then, run the backfill only from this branch.
+
+## Review
+
+1395712 reviewer @ dubtitlerr-reviewer: REJECT, verdict file reviews/20270101-backfill-refresh/reviewer-1395712.json
+criteria 3/4 met; not met: 4 (publish_subtitles.sh --backfill (PUBLISH_APPLY unset) is read-only and lists the previewed per-episode files, but the documented direct dry run tools/export_subtitles.py --backfill-list without --out/--manifest neither skips published shows nor previews files (finding F1).)
+1. [F1] `tools/export_subtitles.py:2333` — should-fix: The documented direct dry run `tools/export_subtitles.py --backfill-list` still allows omitting `--out`/`--manifest` (line 2321), and both `show_has_published` (line 2333) and `preview_backfill` (line 2353) run only when both are given. Reproduced: with a manifest entry already published for One Pace and one valid sidecar plus one empty-dialogue sidecar in the library, `--backfill-list` without `--out`/`--manifest` printed a 4-column header (`show | episode | why | status`) and listed the published show's episode and the no-dialogue episode both as `unreviewed` (rc 0); the same command with `--out` and `--manifest` skipped the published show, and on an unpublished show marked the no-dialogue row `skipped` with the refusal reason. Yet the updated docs/wiki/Reference.md presents `tools/export_subtitles.py --backfill-list` as listing the fifth `files` column of what a real run would push and leaving published shows alone. Require `--out` and `--manifest` for `--backfill-list` (updating help and Reference.md) or make the published check and preview work without them, so a dry run never lists what a real run would refuse.
+2. [N1] `tools/export_subtitles.py:2138` — nit: format_backfill_list adds the `files` header only when at least one row already carries a `files` key, which preview_backfill sets only on successfully previewed rows. A dry run where every candidate is skipped (for example only foreign subtitle tracks, or an empty candidate list) therefore prints the old 4-column header without `files`, while changelog.d/backfill-one-show.md states the list has a fifth column `files`. Always emit the `files` column on the CLI backfill list.
