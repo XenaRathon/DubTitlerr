@@ -62,13 +62,13 @@ flowchart LR
 ```sh
 curl -LO https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/compose.yaml
 curl -L -o .env https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/.env.example
-# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.5.6
+# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.5.7
 docker compose up -d
 ```
 
 Then open `http://<host>:8842/review/setup` to create the admin account. Finished subtitles appear beside each video as `<video name>.eng.dubtitles.ass` (or `.srt` when there are no signs); your video files are not rewritten unless you set `OUTPUT_MODE=mux`. Repair also needs a model endpoint, either one you run or a hosted API; the full setup, from model server to your first subtitled show, is in [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show).
 
-`:latest` follows the project's releases, which land about nightly, so a restart can pull a newer version. To stay on one version, set `DUBTITLERR_TAG=v0.5.6` in `.env` (the variable `compose.yaml` reads; it defaults to `latest`). Moving up from 0.3.0? Read [Upgrading from 0.3.0](#upgrading-from-030) first.
+`:latest` follows the project's releases, which land about nightly, so a restart can pull a newer version. To stay on one version, set `DUBTITLERR_TAG=v0.5.7` in `.env` (the variable `compose.yaml` reads; it defaults to `latest`). Moving up from 0.3.0? Read [Upgrading from 0.3.0](#upgrading-from-030) first.
 
 ## Requirements
 
@@ -105,19 +105,17 @@ If your media lives on an sshfs mount and decoding through the mount is slow, se
 
 0.4.0 saves subtitles beside the video by default instead of muxing them in. **If your library relies on muxed subtitles, set `OUTPUT_MODE=mux` before you upgrade:** add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (in the 0.4.0 `compose.yaml`, uncomment the `OUTPUT_MODE` line and change its value to `mux`), or pass `-e OUTPUT_MODE=mux` to `docker run`, then pull and restart. A muxed library also re-muxes every video once, keeps a backup of each original for 14 days (about twice the disk for those files), and no longer keeps Dutch tracks by default. That re-mux strips Dutch from every muxed video, so if you want those tracks, add `KEEP_LANGS: eng,en,dut,nld,nl,und,` to the same block first (in the 0.4.0 `compose.yaml`, uncomment the `KEEP_LANGS` line and set its value). Read the [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-15) first.
 
-## What's new in 0.5.6
+## What's new in 0.5.7
 
-0.5.6 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first. The [0.5.6 changelog](CHANGELOG.md#056---2026-12-31) has the full list.
+0.5.7 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first. The [0.5.7 changelog](CHANGELOG.md#057---2027-01-01) has the full list.
 
-- **Flag a wrong glossary entry.** The Glossary page has a Flag button: the entry stops being used on your install for episodes processed from then on, even after you update the glossary file, and you can restore it ([#231](https://github.com/XenaRathon/DubTitlerr/issues/231)).
-- **Better name repair.** A line whose reference subtitle names someone it does not is now checked, which adds about 6 repair calls per 22-minute episode. A name fix on a fast line is no longer thrown away, and fewer wrong name forms get through.
-- **More names in the shipped glossaries.** Creatures, places, items and techniques for 13 of the 15 shows. A glossary already in your config folder does not pick them up by itself.
-- **Show folders starting with `#`** are processed again.
-- **Safer publishing.** If you run the publisher, the exported `.srt` now matches its `.ass`, and a damaged track no longer replaces a complete one.
+- **Quicker single-episode requests.** Asking for one episode or season no longer reads the whole show again for names. A show is still read in full once after this update.
+- **Review page.** If a change is saved but the page cannot refresh, it now says both. Removing a line from the repair queue keeps your earlier correction to it, so restoring brings it back.
+- **Clearer settings.** `compose.yaml` now lists the switches for the glossary check and repair, and the fansub font help is corrected. A new image does not update your own `compose.yaml`.
 
 ## Status
 
-Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.5.6`) instead of `:latest`.
+Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.5.7`) instead of `:latest`.
 
 ## Roadmap
 

@@ -8,6 +8,35 @@ that shipped since.
 
 ## [Unreleased]
 
+## 0.5.7 - 2027-01-01
+
+`TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid and nothing needs migrating.
+
+What most installs will notice: a run request for one episode or season no longer reads the whole show again, and the review page says when a change was saved but the page could not be refreshed. No public intake is running, so the sharing changes below are not available to install users yet. The 0.2.0 and 0.2.1 entries further down now carry dated corrections.
+
+### Contract changes
+
+- The miner keeps what it read from each episode in `GLOSSARY_DIR/.mined/`. The folder can be deleted; the next mine reads the videos again.
+- Manifest entries published by the submission job hold `removed`, `dropped` and `baseline` in `corrections`, and the job can refuse a `lines` submission as `mass_removal`.
+
+### Added
+
+- **`tools/derive_published_srt.py --drop-uncovered <file>` rebuilds listed episodes that have sung `.srt` lines the `.ass` lacks (#475).** The file names one `show/season/episode title` per line. Only those episodes may lose uncovered cues, and only cues that fall at least half inside a song event of the `.ass` and do not end after its last dialogue line. Each dropped cue is printed. An episode with any other uncovered cue is left untouched and those cues are named. `--approved-cues <file>` additionally lets single cues of listed episodes go: each line names the episode, the start in milliseconds and the text, separated by tabs, and only that cue is excused.
+- **`tools/verdict_bakeoff.py` scores repair and decision models against the verdicts reviewers have given (#238).** It is a developer tool. Without a model it reports accepted, corrected, rejected and forced repairs by kind of change; with one it compares the model's answers to those verdicts. Its output holds counts, never subtitle text.
+
+### Changed
+
+- **Deleting a wrong line counts as a correction.** The submission job and the publisher count removed lines with checked and corrected ones, so a contribution that only removes a wrong line is accepted and an export that still has it does not replace the file on a tie. A version that lacks more than 20% of an episode's lines, counting earlier removals, is refused; see "What counts" in `docs/submission-job.md`.
+- **A shared-glossary entry needs two reports to be removed.** They must come from different networks. The show's wiki not listing the term no longer counts as the second signal.
+
+### Fixed
+
+- **A run request for some episodes no longer reads the whole show again.** The miner now keeps what each episode yielded in `GLOSSARY_DIR/.mined/`, and a request filtered by season or episode reads only videos that are new or changed. The other unsubtitled episodes are still counted, so the glossary comes out the same. A show is read in full once, until the first mine after this update has recorded it. The sweep and whole-show requests read every unsubtitled video, as before (#351).
+- **The container waits for its background loops when it stops, and a stubborn one no longer holds it up.** The review server now has 8 seconds after the stop signal and is then killed, so a save or Apply still running at that point is cut off (the server itself would have waited 10). If the generate loop dies, the merge and review loops are now stopped and waited for before the container exits.
+- **A failed refresh no longer hides that Apply, Save or restore succeeded.** The review page reports the success and the failed refresh separately (#337).
+- **Removing a line from the repair queue keeps your correction to it.** A correction made on that card from **Show all lines** is no longer dropped, so restoring the line brings it back. The removal also stores the line's end time (#425).
+- **`compose.yaml` and Settings describe the stage switches and fansub font correctly.** `compose.yaml` now has commented lines for `VERIFY`, `REPAIR` and `DUB_FANSUB_LOOK`, and the help for **Match the fansub font** says it styles the dub dialogue, not the signs. Pulling a new image does not update your own `compose.yaml`. The 0.5.3 notes said `DUB_FANSUB_LOOK` can be set in Settings; Settings only shows it, so set it in `compose.yaml` (#339).
+
 ## 0.5.6 - 2026-12-31
 
 `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid and nothing needs migrating. New episodes get the repair fixes with no action from you. A finished episode keeps its subtitle until you redo it.
