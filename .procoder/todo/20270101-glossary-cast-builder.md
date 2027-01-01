@@ -1,6 +1,6 @@
 # feat(tools): build a show's glossary from its wiki, and the next batch (#321)
 
-Status: open
+Status: closed 2027-01-01
 Created: 2027-01-01
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer2), critic: (dubtitlerr-critic)
@@ -14,11 +14,38 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-321, branch feat/glossary-cast-bu
 
 ## Acceptance criteria
 
-- [ ] The tool builds a glossary from a show's wiki; tests cover character-page selection and cleaning without network.
-- [ ] Batch files pass the shared repository's check_glossaries.py and clean_glossary removes nothing more from them.
-- [ ] `procoder check` has no blocking finding and the test suite passes.
+- [x] The tool builds a glossary from a show's wiki; tests cover character-page selection and cleaning without network.
+- [x] Batch files pass the shared repository's check_glossaries.py and clean_glossary removes nothing more from them.
+- [x] `procoder check` has no blocking finding and the test suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=2c564eea9d554dfa4ab06aa325f2a27a5860af62f67383efc24eeadd77342e4f -->
+
+Head: 84d49a093cca4e97d519fc5561231ccbc84bddec
+Criteria sha256: b2499994cb1e434776ba6c5f344eea25806d54099f762e8a75aefcd9bc4b3b20
+
+- reviewer: dubtitlerr-reviewer2; review_sha 3dd537fa96e08fa5b8ea8794ab38e43c497842b5; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20270101-glossary-cast-builder/reviewer-3dd537f.json; findings: 0 blocker, 0 should-fix, 1 nit, 2 info
+- critic: dubtitlerr-critic; review_sha 3dd537fa96e08fa5b8ea8794ab38e43c497842b5; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20270101-glossary-cast-builder/critic-3dd537f.json; findings: 0 blocker, 0 should-fix, 0 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53198369948/job/164739557068 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53198369948/job/164739557298 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53198369948/job/164739557291 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/164739742378                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53198371943/job/164739559454 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53198371943/job/164739559680 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53198371943/job/164739559773 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53198371943/job/164739559694 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53198371943/job/164739559756 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53198371943/job/164739559740 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -54,5 +81,6 @@ Two shows of the reviewed third revision were rebuilt for comparison: both get t
 3dd537f critic @ dubtitlerr-critic: PASS, verdict file reviews/20270101-glossary-cast-builder/critic-3dd537f.json
 criteria 3/3 met
 prior findings: private-names confirmed, dangling-private-names confirmed, stale-result-escalation confirmed
+
 1. [N1] `tools/build_glossary.py:1` — info: Private-library leak check: scanned the entire diff origin/main..HEAD and commit messages (328ee4a3, 3dd537fa) against 98 private-library show titles gathered from .team/notes/glossaries-321-batch4/, .team/notes/glossaries-321-install/, and .team/notes/backfill-list-20261227.txt: 0 title hits. Verified old commits 23bd2682 and 25548fd4 are not ancestors of HEAD (`git merge-base --is-ancestor` returned 1 for both).
 2. [N2] `tools/build_glossary.py:467` — info: `if Path(show).name != show:` rejects path separators and `..` traversal segments cleanly (a literal `.` or `..` would only produce `..json` inside `--out`, harmless). Did not re-run the full suite or procoder check in this sandbox.
