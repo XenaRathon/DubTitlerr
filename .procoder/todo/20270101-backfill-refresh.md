@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Owns: tools/, tests/, changelog.d/, docs/
 Review: full
-Route: liaison
+Route: none
 
 ## Description
 
