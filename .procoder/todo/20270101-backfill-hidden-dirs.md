@@ -24,27 +24,30 @@ Change 2027-01-01 (lead): a folder whose name starts with a dot is skipped only 
 
 ## Result
 
-Done. Hidden folders are no longer listed or published, and `#` folders still are. Commits `65fe12c5` and `e02e4465` on `fix/backfill-hidden-dirs`, not pushed.
+Done. A dot folder is skipped only when it has no `{tvdb-<digits>}` tag; tagged dot folders and `#` folders are listed and published. Commits `65fe12c5`, `e02e4465` and `9cb9bfc5` on `fix/backfill-hidden-dirs`, not pushed.
 
-The scheduled publisher did walk hidden folders: the unit runs `publish_subtitles.sh` with no argument, which built its show list from every top-level folder. The same rule now applies there.
+The scheduled publisher did walk hidden folders: the unit runs `publish_subtitles.sh` with no argument, which built its show list from every top-level folder. The same rule applies there.
 
 ### What changed
 
-- `tools/publish_subtitles.sh`: the show list skips top-level folders whose name starts with a dot.
-- `tools/export_subtitles.py`: a hidden `--show` (also one named in `SHOWS`) is skipped with `hidden folder, skipped`, and neither the scheduled walk nor the backfill walk enters a hidden folder inside a show.
-- `tests/test_hidden_folders.py`: six tests.
-- `changelog.d/hidden-folders.md`: a Fixed entry.
+- `tools/publish_subtitles.sh`: the show list leaves out top-level dot folders with no tag.
+- `tools/export_subtitles.py`: an untagged dot `--show` (also one named in `SHOWS`) is skipped with `hidden folder, skipped`, and neither walk enters an untagged dot folder inside a show.
+- `tests/test_hidden_folders.py`: tests for both sides of the rule.
+- `changelog.d/hidden-folders.md`: a Fixed entry stating the rule.
 
 ### Evidence
 
-- Hidden folder neither listed nor published, test fails without the change: `python -m pytest tests/test_hidden_folders.py` before the fix gave 5 failures (dry-run list, real backfill with `SHOWS` naming the folder, scheduled run, and a hidden folder inside a show for each of the two walks); after it, 6 passed. The sixth, a library that itself sits under a dot folder, passed before and after: it guards against over-skipping.
-- `#` folder still listed: the dry-run test and the scheduled-run test both assert on a `#Invented Show`. This is a regression guard; the old code listed it too.
-- The `find` filter on its own: the dry-run and scheduled-run tests now also assert that the folder name appears nowhere in the output. With `! -name '.*'` removed from the script, both fail; the script was then restored (`e02e4465`).
-- Gate and tests, on `e02e4465`'s tree: `python -m pytest -n auto` with 8 workers gave 9683 passed, 2 skipped, exit 0. `ruff check .` passed. `procoder check` on the four changed files: 4 clean, 0 unformatted, 0 blocking (22 info findings). `lint-scripts`: no changed script to lint.
+- Hidden folder neither listed nor published, test fails without the change: before the first fix, 5 tests failed (dry-run list, real backfill naming the folder, scheduled run, a hidden folder inside a show for each walk).
+- `#` folder and tagged dot folder still listed: before the tag rule, the 3 tagged-folder tests failed (backfill list and real backfill, scheduled run, tagged folder inside a show); now all 12 tests in the file pass. The `#` assertions are a regression guard.
+- Near-miss tags stay hidden (`{tvdb-}`, `{tvdb-1x}`, `tvdb-1` without braces), in the publisher's list and when named in `SHOWS`. These passed before the tag rule too: they guard against loosening it.
+- The publisher's own filter is pinned: with it replaced by a pass-through, 5 tests fail; restored afterwards.
+- Gate and tests: `python -m pytest -n auto` with 8 workers gave 9689 passed, 2 skipped, exit 0. After that run only comment lines in `publish_subtitles.sh` moved; the hidden-folder, export, contributed-publisher and publish-gate tests were run again and passed. `ruff check .` passed. `procoder check` on the four changed files: 4 clean, 0 unformatted, 0 blocking.
 
 ### Escalations
 
-1. **A real show whose name starts with a dot is now skipped** (the `.hack` titles are the obvious case). This follows the rule in the Description; renaming the folder publishes it. The changelog entry says so. Without `SHOWS`, the top-level skip is silent.
-2. **`#` shows are published without a checked-lines record** (existing behaviour, not changed here). The export prints `publishing with no checked-lines record: episode_key is not a safe public path`, because `review_record.py:373` rejects `#` and `?` in a record path. That file is outside `Owns:`. Worth an issue if `#` shows should carry the record.
-3. **Anything already published from a hidden folder stays in the public repository.** Removing it is a deletion; I did not look for any or remove any.
-4. **Other library walkers were not changed or checked** (outside `Owns:`). Nothing outside `tools/export_subtitles.py` calls `completed_episodes` or `backfill_candidates` (`rg`, tests excluded), so the change reaches no other caller through them. The other walkers include `mine_glossary.py:500`, `glossary_acquire.py:233`, `mux.py:244` and `repair.py:2474`. Whether the pipeline processes recycle folders is unverified.
+1. **Community contributions are refused for a tagged dot show.** `tools/submission_content.py` (`_part_is_safe`) rejects any key part starting with a dot: `episode_parts` on such a key answers `bad_episode_key`. It is a guard on untrusted input, so relaxing it is a separate decision.
+2. **`tools/derive_published_srt.py` does not see a dot show's manifest.** It lists `manifest/*.json` with `glob`, which leaves out dot files (confirmed with a scratch file). The publisher and the README table do read them.
+3. **An untagged show whose real name starts with a dot is skipped**, as the Description says. Without `SHOWS`, that top-level skip is silent.
+4. **`#` shows are published without a checked-lines record** (existing behaviour): `review_record.py:373` rejects `#` and `?` in a record path. That file is outside `Owns:`.
+5. **Anything already published from a hidden folder stays in the public repository.** Removing it is a deletion; I did not look for any or remove any.
+6. **Other library walkers were not changed or checked**, for example `mine_glossary.py:500`, `glossary_acquire.py:233`, `mux.py:244` and `repair.py:2474`. Whether the pipeline processes recycle folders is unverified.
