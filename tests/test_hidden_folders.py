@@ -1,8 +1,10 @@
-"""#276: a folder whose name starts with a dot (a recycle bin) is not a show, and nothing in it is published."""
+"""#276: a dot folder with no TVDB tag (a recycle bin) is not a show, and nothing in it is published."""
 
 import os
 import subprocess
 from pathlib import Path
+
+import pytest
 
 import common
 from tests.test_export_subtitles import _mark_finished_sidecar, _run_publish, _seeded_checkout
@@ -106,3 +108,51 @@ def test_a_library_that_sits_under_a_dot_folder_is_still_walked(tmp_path):
     kept = _episode(media, "Invented Show", "Season 01", "Invented - S01E01", stamped=True)
 
     assert es.completed_episodes("Invented Show", str(media)) == [kept]
+
+
+# A dot folder with a TVDB tag is a real show, such as the .hack series (#276).
+TAGGED = ".invented Sign (2002) {tvdb-1}"
+
+
+def test_backfill_list_and_a_real_backfill_keep_a_tagged_dot_show(tmp_path):
+    bare, subs = _seeded_checkout(tmp_path)
+    _episode(tmp_path / "media", TAGGED, "Season 01", "Invented - S01E01")
+
+    listed = _publish(tmp_path, subs, "--backfill")
+    assert "Invented - S01E01" in listed.stdout
+
+    _publish(tmp_path, subs, "--backfill", PUBLISH_APPLY="1", SHOWS=TAGGED)
+    assert f"subtitles/{TAGGED}/Season 01/Invented - S01E01.srt" in _remote_files(bare)
+
+
+def test_the_scheduled_publisher_publishes_a_tagged_dot_show(tmp_path):
+    bare, subs = _seeded_checkout(tmp_path)
+    _episode(tmp_path / "media", TAGGED, "Season 01", "Invented - S01E01", stamped=True)
+
+    _publish(tmp_path, subs, PUBLISH_APPLY="1")
+
+    files = _remote_files(bare)
+    assert f"subtitles/{TAGGED}/Season 01/Invented - S01E01.srt" in files
+    assert f"manifest/{TAGGED}.json" in files
+
+
+def test_a_tagged_dot_folder_inside_a_show_is_walked(tmp_path):
+    import tools.export_subtitles as es
+
+    kept = _episode(tmp_path, "Invented Show", ".specials {tvdb-2}", "Invented - S00E01", stamped=True)
+
+    assert es.completed_episodes("Invented Show", str(tmp_path)) == [kept]
+
+
+@pytest.mark.parametrize("folder", [".recycle {tvdb-}", ".recycle {tvdb-1x}", ".recycle tvdb-1"])
+def test_a_dot_folder_without_a_whole_tag_stays_hidden(tmp_path, folder):
+    _, subs = _seeded_checkout(tmp_path)
+    _episode(tmp_path / "media", folder, "Season 01", "Binned - S01E01")
+
+    listed = _publish(tmp_path, subs, "--backfill")
+    assert "Binned" not in listed.stdout
+    assert folder not in listed.stdout + listed.stderr
+
+    named = _publish(tmp_path, subs, "--backfill", SHOWS=folder)
+    assert "Binned" not in named.stdout
+    assert "hidden folder, skipped" in named.stdout

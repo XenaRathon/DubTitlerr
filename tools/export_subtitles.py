@@ -324,8 +324,9 @@ def _stamp_is_exportable(stamp: dict | None, video: str, *, allow_older_text: bo
 
 
 def _is_hidden(name: str) -> bool:
-    """A folder whose name starts with a dot (a recycle bin, a sync tool's state) is not a show or part of one (#276)."""
-    return name.startswith(".")
+    """A folder whose name starts with a dot (a recycle bin, a sync tool's state) is not a show or part of one, unless
+    it carries a TVDB tag: `.hack` and its like are real shows (#276). publish_subtitles.sh applies the same rule."""
+    return name.startswith(".") and not re.search(r"\{tvdb-[0-9]+\}", name)
 
 
 def _walk_show(show_dir: str):
@@ -2332,7 +2333,7 @@ def main(argv=None):
     if not args.out or not args.manifest:
         parser.error("--out and --manifest are required")
 
-    # Before anything is read or swept. Said aloud: a show whose real name starts with a dot is skipped too.
+    # Before anything is read or swept. Said aloud, so a dot show missing its TVDB tag is not skipped in silence.
     if _is_hidden(args.show):
         print(f"export: {args.show}: hidden folder, skipped")
         return 0
