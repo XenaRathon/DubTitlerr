@@ -1,6 +1,6 @@
 # fix(publish): keep the checked-lines record for shows with # or ? (#520), and check the other walkers (#521)
 
-Status: open
+Status: closed 2027-01-01
 Created: 2027-01-01
 Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer2), critic: (dubtitlerr-critic)
@@ -14,12 +14,40 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-520, branch fix/hash-show-record.
 
 ## Acceptance criteria
 
-- [ ] A show with # or ? in its folder name is published with its checked-lines record; a test fails without the change.
-- [ ] Unsafe keys are still refused; tests cover them.
-- [ ] The Result says, per walker, whether it enters hidden folders, with the line that shows it.
-- [ ] `procoder check` has no blocking finding and the test suite passes.
+- [x] A show with # or ? in its folder name is published with its checked-lines record; a test fails without the change.
+- [x] Unsafe keys are still refused; tests cover them.
+- [x] The Result says, per walker, whether it enters hidden folders, with the line that shows it.
+- [x] `procoder check` has no blocking finding and the test suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=18d460d227af7d5d9cc9b7fe38d85dc2955471451d9bdc97c4b7e306dbf2c024 -->
+
+Head: a88290043e30ea458d7e45f517bf4896073ad0d1
+Criteria sha256: 811f535026071da18b4ba8bf93b58be4f8da0c673514bbc918baa80a59240b74
+
+- reviewer: dubtitlerr-reviewer2; review_sha f72937afe6b4365fa5f0e11d7e019ee95e3f184a; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20270101-hash-show-record/reviewer-f72937a.json; findings: 0 blocker, 0 should-fix, 0 nit, 2 info
+- critic: dubtitlerr-critic; review_sha f72937afe6b4365fa5f0e11d7e019ee95e3f184a; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20270101-hash-show-record/critic-f72937a.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53211320822/job/164780617175 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53211320822/job/164780617293 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53211320822/job/164780616960 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/164780784287                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53211323195/job/164780620008 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53211323181/job/164780620445 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53211323181/job/164780620544 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53211323181/job/164780620459 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53211323181/job/164780620585 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53211323181/job/164780620506 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53211323181/job/164780620205 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -58,4 +86,5 @@ Done: a show with `#` or `?` in its name now keeps its checked-lines record. The
 f72937a critic @ dubtitlerr-critic: PASS, verdict file reviews/20270101-hash-show-record/critic-f72937a.json
 criteria 4/4 met
 prior findings: env-suite confirmed, gate-note confirmed
+
 1. [N1] `review_record.py:376` — info: Targeted pytest (386 passed) and `ruff check` ran green here; did not re-run the full ~9,697-test suite or `procoder check` in this sandbox. `reviewer-f72937a.json`'s `/tmp/review-run.yfOCGl` log is not present here.
