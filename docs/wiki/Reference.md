@@ -830,11 +830,21 @@ but cannot be parsed stops that show, so nothing it protected is overwritten.
 
 ### One-time backfill
 
-`tools/export_subtitles.py --backfill-list` (or `tools/publish_subtitles.sh --backfill` with
-`PUBLISH_APPLY` unset) lists every unstamped episode that carries our own
+The backfill is only for a show with nothing published. A show with any manifest entry or any
+file under `subtitles/<show>` is left alone, whatever its status. A real run of the script needs
+`SHOWS` to name the show or shows, and refuses when it cannot fetch the remote. Start with one
+show. A show name with no folder in the library is refused.
+
+`tools/publish_subtitles.sh --backfill` with `PUBLISH_APPLY` unset (or, directly,
+`tools/export_subtitles.py --backfill-list` with `--show`, `--media-root`, `--out` and
+`--manifest`, all required) lists every unstamped episode that carries our own
 sidecar (`<stem><OUTPUT_SUFFIX>.ass`/`.srt`) or an embedded subtitle track titled
-`Dubtitles`: one `show | episode | why | status` row per candidate. It changes nothing on
-disk or in git. A real run (`--backfill`, or `tools/publish_subtitles.sh --backfill` with
+`Dubtitles`: one `show | episode | why | status | files` row per candidate. The list runs the
+real export into a throwaway directory, so `files` names what a real run would push, and an
+episode the export would refuse is `skipped` with the reason. It changes nothing in the library
+or the repository and needs no network or credential. The script reads what is published from
+git (the newer of the checkout's `HEAD` and its last fetched remote branch, which it does not
+fetch) and prints that commit. A real run (`--backfill`, or `tools/publish_subtitles.sh --backfill` with
 `PUBLISH_APPLY=1`) exports and pushes only what is provably a finished DubTitlerr delivery:
 an embedded `Dubtitles` track in the video counts by itself unless the episode has a
 `.dubtitles.fail` or pending-delivery marker; a sidecar requires no `.dubtitles.fail` marker,

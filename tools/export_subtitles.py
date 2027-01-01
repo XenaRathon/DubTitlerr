@@ -51,7 +51,9 @@ stamps stay excluded from the backfill.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import lzma
 import math
@@ -2069,15 +2071,77 @@ def backfill_candidates(
     return rows
 
 
+def show_has_published(show: str, out_root: str, manifest_path: str) -> bool:
+    """True when the repository carries a manifest entry or any subtitle file for `show`, under any spelling of the
+    name the submission job treats as the same. A manifest or directory that cannot be read raises."""
+    from tools import submission_content  # late: it imports this module
+
+    wanted = submission_content._fold(show)
+
+    def named(folder: str, suffix: str = "") -> list:
+        try:
+            names = os.listdir(folder)
+        except FileNotFoundError:
+            return []
+        return [os.path.join(folder, n) for n in names if n.endswith(suffix) and submission_content._fold(n) == wanted + suffix]
+
+    for path in named(os.path.dirname(os.path.abspath(manifest_path)), ".json"):
+        with open(path, encoding="utf-8") as f:
+            if json.load(f):
+                return True
+
+    def unreadable(exc):
+        raise exc
+
+    return any(files for folder in named(out_root) for _root, _dirs, files in os.walk(folder, onerror=unreadable))
+
+
+def preview_backfill(rows: list, *, store=None, **kw) -> None:
+    """Run the real export of `rows` into a throwaway directory and mark each row with what it would push: its
+    `files`, or status `skipped` with the reason the export refused it."""
+    with tempfile.TemporaryDirectory(prefix="dubtitlerr-backfill-preview-") as scratch:
+        out_root = os.path.join(scratch, "subtitles")
+        for row in sorted(rows, key=lambda r: (r["stem"], r["why"])):  # plan_backfill's order, so the same encode wins
+            if row["status"] == "skipped":
+                continue
+            stem = row["stem"]
+            show, season = show_for(stem), os.path.basename(os.path.dirname(stem))
+            title = published_title(os.path.basename(stem))
+            if os.path.exists(os.path.join(out_root, show, season, title + SRT_SUFFIX)) or os.path.exists(
+                os.path.join(out_root, show, season, title + ASS_SUFFIX)
+            ):
+                row["status"] = "skipped"
+                row["why"] += "; another file of this episode has the same published name"
+                continue
+            said = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(said):
+                    entry = export_episode(stem, out_root, store=store, backfill=True, **kw)
+            except Exception as exc:
+                entry = None
+                print(exc, file=said)
+            if entry is None:
+                reasons = said.getvalue().strip().splitlines()
+                row["status"] = "skipped"
+                row["why"] += f"; the export refuses it: {reasons[-1] if reasons else 'no subtitle to export'}"
+                continue
+            row["status"] = entry["status"]
+            paths = [info["path"] for info in (entry.get("files") or {}).values() if info]
+            if entry.get("review"):
+                paths.append(entry["review"]["path"])
+            row["files"] = ", ".join(paths)
+
+
 def format_backfill_list(rows: list) -> str:
-    """Human-readable pipe table with the four fields the user reads before a real run."""
-    lines = ["show | episode | why | status"]
+    """Human-readable pipe table of the fields the user reads before a real run."""
+    columns = ["show", "episode", "why", "status", "files"]
+    lines = [" | ".join(columns)]
     if not rows:
         lines.append("backfill: no candidates")
         return "\n".join(lines)
     for row in rows:
         cells = []
-        for key in ("show", "episode", "why", "status"):
+        for key in columns:
             cell = str(row.get(key, "")).replace("|", "/").replace("\n", " ").strip()
             cells.append(cell)
         lines.append(" | ".join(cells))
@@ -2249,21 +2313,42 @@ def main(argv=None):
     backfill_group.add_argument(
         "--backfill-list",
         action="store_true",
-        help="list backfill candidates (show, episode, why, status) without writing or pushing anything",
+        help="list backfill candidates and what each would push, writing nothing; needs --out and --manifest",
     )
     args = parser.parse_args(argv)
-    if not args.backfill_list and (not args.out or not args.manifest):
-        parser.error("--out and --manifest are required unless --backfill-list is used")
+    # The list too: without them it cannot tell what is published or what the export would refuse.
+    if not args.out or not args.manifest:
+        parser.error("--out and --manifest are required")
+
+    backfilling = args.backfill or args.backfill_list
+    if backfilling:
+        try:
+            show_dir = _safe_join_under(args.media_root, args.show)
+        except ValueError:
+            show_dir = ""
+        if not os.path.isdir(show_dir):  # a mistyped name must not read as "nothing to backfill"
+            print(f"export: {args.show}: no show folder of that name in the library", file=sys.stderr)
+            return 1
+        # Once, before any export: the backfill writes the manifest after each episode.
+        try:
+            published_already = show_has_published(args.show, args.out, args.manifest)
+        except (OSError, ValueError) as exc:
+            print(f"export: {args.show}: cannot tell what is published ({exc}); nothing changed", file=sys.stderr)
+            return 1
+        if published_already:
+            print(f"export: {args.show}: already has published subtitles, so the backfill leaves it alone")
+            return 0
 
     # read_manifest answers {} for a damaged file, which would hide every entry that must be kept.
-    if args.manifest and not _manifest_is_readable(args.manifest):
+    if not _manifest_is_readable(args.manifest):
         print(f"export: {args.show}: cannot read manifest {args.manifest}; nothing changed", file=sys.stderr)
         return 1
     store = _load_decision_store(args.show, args.decisions_dir)
     if args.backfill_list:
-        published = read_manifest(args.manifest) if args.manifest else {}
+        published = read_manifest(args.manifest)
         try:
             rows = backfill_candidates(args.show, args.media_root, store, out_root=args.out, published=published)
+            preview_backfill(rows, store=store)
         except Exception as exc:
             print(f"export: {args.show}: failed: {exc}", file=sys.stderr)
             return 1
