@@ -40,15 +40,15 @@ pass. See [Stage outcomes](#stage-outcomes).
 creates the stop flag file (`STOP_FLAG`, default `/tmp/dubtitlerr.stop`) and prints
 `soft stop requested`. While the flag exists, no loop starts a new show, episode, glossary step
 or mux. The review server is the exception: the entrypoint sends it SIGTERM, and the server
-stops accepting connections, lets a write already in its handler finish, does not wait for idle
-or long-lived read connections, and exits 0. The entrypoint gives it 8 seconds and then kills it,
-whatever the grace period, and waits for it to be gone before printing `soft stop complete` and
-exiting 0. Without the entrypoint, the server's own limit on a running write is 10 seconds. This
-also covers a review-only container started with `--entrypoint python3 /app/review_server.py`, where Python
+stops accepting connections, gives a write already in its handler up to 10 seconds to finish,
+does not wait for idle or long-lived read connections, and exits 0. The entrypoint kills it if it
+is still running after 13 seconds, and waits for it to be gone before printing
+`soft stop complete` and exiting 0. This also covers a review-only container started with `--entrypoint python3 /app/review_server.py`, where Python
 is PID 1 and an unhandled SIGTERM would otherwise be dropped by the kernel. The flag is
 deleted at startup, so a stopped container that you start again runs normally. `docker stop`
 sends SIGKILL once its `-t` grace period is over (10 seconds by
-default), so set `-t` above your longest single unit of work. The supplied `compose.yaml` sets
+default), so set `-t` above your longest single unit of work. With the default, a long write on
+the Review page can also be cut off. The supplied `compose.yaml` sets
 `stop_grace_period: 15m` on the `dubtitlerr` service, which `docker compose stop` and `docker compose
 restart` honour; an operator with their own compose file must add `stop_grace_period: 15m` under that
 service. Inside the glossary steps,
