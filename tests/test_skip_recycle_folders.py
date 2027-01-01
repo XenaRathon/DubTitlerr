@@ -121,13 +121,17 @@ def test_the_merge_pass_leaves_skipped_folders_alone(tmp_path, monkeypatch):
     assert "MERGE PASS COMPLETE" in res.stdout, res.stdout + res.stderr
 
 
-def test_a_requested_show_is_merged_whatever_its_name(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sweep", ["false", "true"])
+def test_a_requested_show_is_merged_whatever_its_name(tmp_path, monkeypatch, sweep):
     monkeypatch.setattr(common, "OUTPUT_ROOT", "")
-    root = _library(tmp_path, ".hack (2002)")
+    root = _library(tmp_path, ".hack (2002)", "#recycle/Old", "Show")
     (tmp_path / "requests").mkdir()
     (tmp_path / "requests" / "r1.json").write_text(json.dumps({"id": "r1", "show": ".hack (2002)", "status": "pending"}))
     app = _stub_app(tmp_path)
     app.joinpath("review_requests.py").write_text(open(common.__file__.replace("common.py", "review_requests.py")).read())
-    env = {"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(tmp_path / "requests")}
-    res, _calls = _gated_run(tmp_path, root, extra_env=env)
+    env = {"LIBRARY_SWEEP": sweep, "REQUESTS_DIR": str(tmp_path / "requests")}
+    res, calls = _gated_run(tmp_path, root, extra_env=env)
     assert (root / ".hack (2002)" / "ep01.eng.dubtitles.ass").exists(), res.stdout + res.stderr
+    assert not (root / "#recycle" / "Old" / "ep01.eng.dubtitles.ass").exists()
+    assert (root / "Show" / "ep01.eng.dubtitles.ass").exists() == (sweep == "true")
+    assert len([c for c in calls if c.startswith("repair")]) == (2 if sweep == "true" else 1), calls

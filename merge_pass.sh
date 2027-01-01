@@ -264,9 +264,12 @@ while IFS='	' read -r _kind _value; do
 	[ -n "$_kind" ] || continue
 	case "$_kind" in
 	show)
-		if ! library_sweep_enabled; then
-			[ -n "$_value" ] && [ -d "./$_value" ] && set -- "$@" "./$_value"
+		[ -n "$_value" ] && [ -d "./$_value" ] || continue
+		# The sweep of "." covers every requested show but one it would not enter (#521): that one is named here too.
+		if library_sweep_enabled; then
+			python3 -c "import common,sys; sys.exit(0 if common.skipped_dir(sys.argv[1]) else 1)" "$_value" </dev/null >/dev/null 2>&1 || continue
 		fi
+		set -- "$@" "./$_value"
 		;;
 	episode)
 		[ -n "$_value" ] || continue
