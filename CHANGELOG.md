@@ -10,9 +10,9 @@ that shipped since.
 
 ## 0.5.8 - 2027-01-02
 
-`TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid and nothing needs migrating.
+`TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid and need no migration.
 
-What most installs will notice: files in recycle and hidden folders are now left alone. If a show folder's name starts with a dot, give it its `{tvdb-N}` tag so it is still processed. The other changes concern the subtitle publisher, maintainer tools and CI.
+What most installs will notice: files in recycle and hidden folders are now left alone. If a show folder's name starts with a dot and has no `{tvdb-N}` tag, add one so it is still processed. Then rename what is named after the folder to match: its glossary and decisions files, its line in `anime_order.txt`, and its folder under `OUTPUT_ROOT` if you set one. The other changes concern the subtitle publisher, maintainer tools and CI.
 
 ### Contract changes
 
@@ -31,10 +31,10 @@ What most installs will notice: files in recycle and hidden folders are now left
 
 ### Fixed
 
-- **Transcription, mining, repair, mux and the merge pass no longer work on recycled files.** They skip recycle and system folders (`#recycle`, `@eaDir`, `$RECYCLE.BIN`, `lost+found`) and hidden folders, except a hidden folder with a `{tvdb-N}` tag, which is a show (#521). Extras folders are now skipped by all of them too. A show you request is still processed, and so is a file you name outside an extras folder, and old mux backups are still pruned everywhere.
+- **Transcription, mining, repair, mux and the merge pass no longer work on recycled files.** They skip recycle and system folders (`#recycle`, `@eaDir`, `$RECYCLE.BIN`, `lost+found`) and hidden folders, except a hidden folder with a `{tvdb-N}` tag, which is a show (#521). Extras folders are now skipped by all of them too. A show you request is still processed, as is a file you name outside an extras folder. Old mux backups are still pruned everywhere.
 - **The review page, review apply, arc discovery and direct signs-merge runs skip recycle and hidden folders too (#525).** They follow the same rule as transcription. Episodes in a skipped folder are no longer listed for review or applied; the log names each skipped folder except `@eaDir`, and the stored review work stays on disk.
 - **The publisher no longer treats a hidden folder as a show (#276).** A folder whose name starts with a dot and has no `{tvdb-<digits>}` tag, such as a recycle bin, is not listed or published by the scheduled run or the backfill, whether it is at the top of the library or inside a show. A show whose name starts with a dot, such as the `.hack` series, is published when its folder carries the tag.
-- **A show with `#` or `?` in its name keeps its checked-lines record.** Such shows were published without one, so their human-checked lines were not recorded publicly (#520). An episode already published gets its record the next time it is rebuilt, or on the next export run if a saved verdict checks one of its lines. These shows can now be contributed to through the submission intake too.
+- **A show with `#` or `?` in its name keeps its checked-lines record.** Such shows were published without one, so their human-checked lines were not recorded publicly (#520). An episode already published gets its record the next time it is rebuilt, or on the next export run if a saved verdict checks one of its lines. The submission checks accept these names too; no public intake is running yet.
 
 ## 0.5.7 - 2027-01-01
 

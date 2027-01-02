@@ -250,6 +250,9 @@ The review page, `review_apply.py` and `dub_signs_merge.py` log each folder they
 there stays on disk, but the review page does not list it until the folder is renamed or moved back, and a sweep does not
 apply it unless you name the episode or its folder to `review_apply.py`.
 
+If you rename a show folder, for example to add its `{tvdb-N}` tag, rename what is named after it to match: its glossary in
+`GLOSSARY_DIR`, its store in `DECISIONS_DIR`, its line in `anime_order.txt`, and its folder under `OUTPUT_ROOT` if you set one.
+
 > **`ANIME_ROOT` and `MERGE_ROOTS` have different defaults.** The generate loop defaults to
 > `/media/Anime Library` and the merge pass to `/data/Media/Anime Library`. Set both
 > explicitly; do not rely on either default lining up with the other.

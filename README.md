@@ -109,7 +109,7 @@ If your media lives on an sshfs mount and decoding through the mount is slow, se
 
 0.5.8 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first. The [0.5.8 changelog](CHANGELOG.md#058---2027-01-02) has the full list.
 
-- **Recycle and hidden folders are left alone.** Files in `#recycle`, `@eaDir` and similar folders are no longer transcribed, repaired or listed for review. If a show folder's name starts with a dot, such as one in the `.hack` series, give it its `{tvdb-N}` tag so it is still processed.
+- **Recycle and hidden folders are left alone.** Files in `#recycle`, `@eaDir` and similar folders are no longer transcribed, repaired or listed for review. If a show folder's name starts with a dot, such as one in the `.hack` series, and has no `{tvdb-N}` tag, add one so it is still processed. The [changelog](CHANGELOG.md#058---2027-01-02) says what to rename with it.
 - **Subtitle publisher.** A show with `#` or `?` in its name keeps its checked-lines record, and the one-time backfill only covers shows with nothing published. A normal install runs neither.
 
 ## Status

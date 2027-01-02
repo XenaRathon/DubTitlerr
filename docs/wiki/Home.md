@@ -87,8 +87,8 @@ the default output changed from muxing to a sidecar file.
 
 0.5.8 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first.
 
-- **Recycle and hidden folders are left alone.** If a show folder's name starts with a dot, give it its `{tvdb-N}` tag so it is still processed. See [Folders the walks skip](Reference.md).
-- **Subtitle publisher** fixes, for those who run it. A normal install does not.
+- **Recycle and hidden folders are left alone.** If a show folder's name starts with a dot and has no `{tvdb-N}` tag, add one so it is still processed, and [rename what is named after it](Reference.md#paths-and-roots).
+- **Subtitle publisher fixes.** They matter only if you run the publisher, which a normal install does not.
 
 The [0.5.8 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#058---2027-01-02) has the full list.
 
