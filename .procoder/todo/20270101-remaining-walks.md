@@ -1,6 +1,6 @@
 # fix: the last four walks skip recycle and hidden folders (#525)
 
-Status: open
+Status: closed 2027-01-02
 Created: 2027-01-01
 Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer2), critic: (dubtitlerr-critic)
@@ -14,11 +14,39 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-525, branch fix/remaining-walks. 
 
 ## Acceptance criteria
 
-- [ ] None of the four walks enters a recycle or untagged hidden folder; a test per walk fails without the change.
-- [ ] Tagged dot and # shows are still processed.
-- [ ] `procoder check` has no blocking finding and the test suite passes.
+- [x] None of the four walks enters a recycle or untagged hidden folder; a test per walk fails without the change.
+- [x] Tagged dot and # shows are still processed.
+- [x] `procoder check` has no blocking finding and the test suite passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=190bfe2974fd4b39c4613a5d670b885df833b2fae67bdba5d655e3d18e51686e -->
+
+Head: f28aaf39816047e6094d6b4a170ba402f26f2aff
+Criteria sha256: 88a107fb0c39fcf5c831a76424291ce9cf3e5f415670475fd31586c19120a821
+
+- reviewer: dubtitlerr-reviewer2; review_sha 214824c5389d0271e068bedb057e32131f6a085d; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20270101-remaining-walks/reviewer-214824c.json; findings: 0 blocker, 0 should-fix, 0 nit, 3 info
+- critic: dubtitlerr-critic; review_sha 214824c5389d0271e068bedb057e32131f6a085d; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20270101-remaining-walks/critic-214824c.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53230259330/job/164841459016 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53230259330/job/164841458714 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53230259330/job/164841458976 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/164841609512                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53230262549/job/164841462666 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53230262588/job/164841463216 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53230262588/job/164841463613 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53230262588/job/164841463632 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53230262588/job/164841463474 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53230262588/job/164841463477 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/53230262588/job/164841463749 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -59,4 +87,5 @@ Read from the code (verified). Nothing stored is deleted.
 214824c critic @ dubtitlerr-critic: PASS, verdict file reviews/20270101-remaining-walks/critic-214824c.json
 criteria 3/3 met
 prior findings: glossary-verify-quiet confirmed, requested-hidden-show confirmed, env-suite confirmed
+
 1. [N1] `common.py:273` — info: Targeted pytest (34 passed) and `ruff check` ran green here; did not re-run the full ~9,743-test suite or `procoder check` in this sandbox. `reviewer-214824c.json`'s `/tmp/review-run.YIVIC9` log is not present here.
