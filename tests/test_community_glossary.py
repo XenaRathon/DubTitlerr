@@ -666,6 +666,21 @@ def test_deeply_nested_json_raises_value_error_not_recursion_error():
         cg.validate_shared(payload)
 
 
+def test_json_depth_limit_ignores_brackets_inside_strings_and_rejects_excess_depth():
+    import common
+
+    # Many brackets inside a JSON string literal do not count toward nesting depth.
+    bracket_text = "[" * (common.MAX_JSON_DEPTH + 20) + '"' + "]" * (common.MAX_JSON_DEPTH + 20)
+    shared, rejected = cg.validate_shared(raw({"show": "Show", "initial_prompt": bracket_text}))
+    assert rejected == []
+    assert shared["initial_prompt"] == bracket_text
+
+    # Nesting one level past MAX_JSON_DEPTH is rejected regardless of Python version.
+    over = ('{"x":' + "[" * common.MAX_JSON_DEPTH + "1" + "]" * common.MAX_JSON_DEPTH + "}").encode()
+    with pytest.raises(ValueError, match="nest|deep"):
+        cg.validate_shared(over)
+
+
 @pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
 def test_nonstandard_json_constants_raise_value_error(constant):
     with pytest.raises(ValueError, match="constant|JSON"):

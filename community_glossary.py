@@ -12,6 +12,7 @@ import json
 import re
 import unicodedata
 
+import common
 import glossary
 import glossary_verify
 import review_glossary
@@ -325,6 +326,8 @@ def _pairs_hook(pairs):
 
 
 def _load_shared_json(text: str):
+    if common.json_exceeds_depth(text):
+        raise ValueError("shared glossary nesting is too deep")
     try:
         return json.loads(text, object_pairs_hook=_pairs_hook, parse_constant=_reject_constant)
     except _DuplicateKey:

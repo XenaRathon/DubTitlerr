@@ -1933,6 +1933,21 @@ def dialogue_density_score(events: list) -> tuple:
 
 LLM_TIMEOUT_CONNECT = float(os.environ.get("LLM_TIMEOUT_CONNECT", "10"))
 LLM_TIMEOUT_READ = float(os.environ.get("LLM_TIMEOUT_READ", "120"))
+MAX_JSON_DEPTH = 64
+_JSON_STRUCT_RE = re.compile(r'"(?:\\.|[^"\\])*"|([{\[])|([}\]])', re.DOTALL)
+
+
+def json_exceeds_depth(text: str, max_depth: int = MAX_JSON_DEPTH) -> bool:
+    """Return True if JSON container nesting in ``text`` exceeds ``max_depth``."""
+    depth = 0
+    for match in _JSON_STRUCT_RE.finditer(text):
+        if match.group(1):
+            depth += 1
+            if depth > max_depth:
+                return True
+        elif match.group(2) and depth:
+            depth -= 1
+    return False
 
 
 def _post_json(url, body, timeout=None):
