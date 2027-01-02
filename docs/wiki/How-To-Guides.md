@@ -905,7 +905,7 @@ A manifest entry for a mux or `.ass` sidecar delivery lists both files under `fi
    ```sh
    docker run --rm --entrypoint python3 \
      -v /path/to/subtitles-checkout:/subs \
-     ghcr.io/xenarathon/dubtitlerr:v0.5.7 /app/tools/compress_subtitles.py --repo /subs
+     ghcr.io/xenarathon/dubtitlerr:v0.5.8 /app/tools/compress_subtitles.py --repo /subs
    ```
 
    For every `.ass` it writes a `.ass.xz`, checks that the compressed file unpacks to the original bytes, and only then removes the original. It also updates the manifests and the README (with how to read a compressed file) and prints the largest file against GitHub's 100 MB limit.

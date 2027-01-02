@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.5.7`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.5.8`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -249,6 +249,9 @@ episode does not reach into a skipped folder inside the show when it is transcri
 The review page, `review_apply.py` and `dub_signs_merge.py` log each folder they skip once (not `@eaDir`): review work stored
 there stays on disk, but the review page does not list it until the folder is renamed or moved back, and a sweep does not
 apply it unless you name the episode or its folder to `review_apply.py`.
+
+If you rename a show folder, for example to add its `{tvdb-N}` tag, rename what is named after it to match: its glossary in
+`GLOSSARY_DIR`, its store in `DECISIONS_DIR`, its line in `anime_order.txt`, and its folder under `OUTPUT_ROOT` if you set one.
 
 > **`ANIME_ROOT` and `MERGE_ROOTS` have different defaults.** The generate loop defaults to
 > `/media/Anime Library` and the merge pass to `/data/Media/Anime Library`. Set both
@@ -838,6 +841,10 @@ record the next time it is exported, unless it is `reviewed`, which stays withou
 (for example one containing an invisible or private-use character such as an emoji
 variation selector) is published without a pointer. A manifest that exists
 but cannot be parsed stops that show, so nothing it protected is overwritten.
+
+The publisher never lists or publishes a folder whose name starts with a dot and has no
+`{tvdb-<digits>}` tag, such as a recycle bin, whether it is at the top of the library or inside a
+show. This holds for the scheduled run and the backfill, even when `SHOWS` names the folder.
 
 ### One-time backfill
 
