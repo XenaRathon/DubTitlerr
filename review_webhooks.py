@@ -18,7 +18,7 @@ import secrets
 import time
 import urllib.parse
 
-from common import log
+from common import json_exceeds_depth, log
 
 BODY_CAP = 256 * 1024
 DEDUP_WINDOW_S = 24 * 3600
@@ -530,6 +530,9 @@ def handle(
         if len(raw.encode("utf-8") if isinstance(raw, str) else raw) > BODY_CAP:
             return 413, {"error": "body too large"}
         try:
+            text = raw if isinstance(raw, str) else raw.decode(json.detect_encoding(raw))
+            if json_exceeds_depth(text):
+                return 400, {"error": "invalid JSON"}
             payload = json.loads(raw)
         except (ValueError, UnicodeDecodeError, RecursionError):
             return 400, {"error": "invalid JSON"}
