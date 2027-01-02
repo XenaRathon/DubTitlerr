@@ -267,10 +267,27 @@ def skipped_dir(name: str) -> bool:
     return name.startswith(".") and not _TVDB_TAG.search(name)
 
 
-def walk_library(top: str):
-    """os.walk(top) without the folders `skipped_dir` names."""
+_reported_skips: set = set()
+
+
+def report_skipped(path: str) -> None:
+    """Say once that a walk left a folder out, so review work stored in it does not drop from sight silently (#525).
+    Not for @eaDir: Synology puts one of thumbnails in every folder."""
+    if os.path.basename(path).lower() != "@eadir" and path not in _reported_skips:
+        _reported_skips.add(path)
+        log(f"skipped folder {path}: extras, recycle or hidden, so no episode or review work in it is listed or applied")
+
+
+def walk_library(top: str, on_skip=None):
+    """os.walk(top) without the folders `skipped_dir` names; ``on_skip`` is told the path of each one left out."""
     for dirpath, dirnames, filenames in os.walk(top):
-        dirnames[:] = [d for d in dirnames if not skipped_dir(d)]
+        kept = []
+        for d in dirnames:
+            if not skipped_dir(d):
+                kept.append(d)
+            elif on_skip:
+                on_skip(os.path.join(dirpath, d))
+        dirnames[:] = kept
         yield dirpath, dirnames, filenames
 
 

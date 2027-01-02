@@ -1969,10 +1969,11 @@ _STOPPED = object()  # _one's marker for a term skipped by the soft stop (None i
 def arcs_in_show(show_dir: str) -> list[str]:
     """The distinct arc names of the show's seasons: every directory under ``show_dir`` holding a season.nfo, read with
     glossary.arc_for (the repair stage's own resolver). Sorted; [] when there are none."""
+    import common
     import glossary
 
     arcs = set()
-    for root, _dirs, files in os.walk(show_dir):
+    for root, _dirs, files in common.walk_library(show_dir):
         if "season.nfo" in files:
             arc = glossary.arc_for(os.path.join(root, "season"))
             if arc:
@@ -2079,7 +2080,7 @@ def scopes_in_show(cfg: dict, show_dir: str) -> list[dict]:
         return [{"key": "scope:whole_wiki:all", "season": None, "episodes": None, "video": None}]
     named = {str(k) for key in ("season_parts", "season_offsets") if isinstance(cfg.get(key), dict) for k in cfg[key]}
     seasons: dict[int, dict] = {}
-    for root, _dirs, files in os.walk(show_dir):
+    for root, _dirs, files in common.walk_library(show_dir):
         for name in sorted(files):
             if not name.lower().endswith(common.VIDEO_EXTS):
                 continue
