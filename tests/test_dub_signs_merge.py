@@ -663,6 +663,67 @@ def test_dub_card_inside_a_song_span_is_dropped(tmp_path, monkeypatch):
     assert dub == 1  # only the surviving card counted
 
 
+@pytest.mark.parametrize("style", ["SongAlt", "songalt"])
+def test_songalt_drops_duplicate_romaji_but_keeps_dialogue(tmp_path, monkeypatch, style):
+    track = pysubs2.SSAFile()
+    track.styles[style] = pysubs2.SSAStyle()
+    track.events = [
+        pysubs2.SSAEvent(start=1000, end=3000, style=style, text=r"{\an8}Whenever I turn around"),
+        pysubs2.SSAEvent(start=4000, end=5000, style=style, text="A light appears"),
+        pysubs2.SSAEvent(start=17000, end=18000, style=style, text=r"{\k20}Kimi {\k20}no koe"),
+        pysubs2.SSAEvent(start=30000, end=31000, style=style, text="Another line"),
+    ]
+    monkeypatch.setattr(dsm, "signs_sub_streams", lambda video, langs: [0])
+    monkeypatch.setattr(dsm, "extract", lambda video, idx, out: track.save(out) or True)
+    lines = [
+        (1000, 2000, "Furikaereba itsumo."),
+        (2000, 3000, "I can hear you."),
+        (3000, 4000, "Kaze ga fuku."),  # gap between lyrics, touching both boundaries
+        (4000, 5000, "Hikari ga mieru."),
+        (17000, 18000, "Kimi no koe!"),  # same words, even though 'no' can be English
+        (30000, 31000, "Yumi Sato!"),  # a name alone is not a song
+    ]
+    # A song is only a small part of the episode.
+    lines += [(s, s + 900, "Spoken dialogue.") for s in range(40000, 60000, 1000)]
+    dub = pysubs2.SSAFile()
+    dub.events = [pysubs2.SSAEvent(start=s, end=e, text=t) for s, e, t in lines]
+    dub.save(str(tmp_path / "in.srt"))
+    out = str(tmp_path / "out.ass")
+
+    status, signs, added = dsm.build("fake-video.mkv", str(tmp_path / "in.srt"), out)
+
+    merged = pysubs2.load(out)
+    assert (status, signs, added) == ("ok", 4, len(lines) - 3)
+    assert [(e.start, e.end, e.text) for e in merged if e.style == "Dubtitles"] == [lines[1], lines[2], *lines[5:]]
+    assert [e.text for e in merged if e.style == style] == [e.text for e in track]
+
+
+@pytest.mark.parametrize(
+    ("style", "start", "lyric", "dub"),
+    [
+        ("SongAlternate", 0, "Kimi no koe", "Kimi no koe!"),
+        ("Song", 0, "Kimi no koe", "Kimi no koe!"),
+        ("SongAlt", 510, "Kimi no koe", "Kimi no koe!"),
+        ("SongAlt", 0, "Yumi", "Yumi!"),
+    ],
+)
+def test_songalt_keeps_ambiguous_cards(style, start, lyric, dub):
+    source = pysubs2.SSAEvent(start=start, end=1000, style=style, text=lyric)
+    card = pysubs2.SSAEvent(start=0, end=1000, text=dub)
+    assert not dsm._songalt_duplicates([source], [card])
+    assert not dsm._song_spans([source])  # export still checks for missing dialogue here
+
+
+def test_songalt_keeps_calls_and_names_even_during_a_song():
+    texts = ["Furikaereba itsumo.", "Yumi Sato.", "Tanaka san.", "Yuki sato!", "Uh huh.", "Ha ha.", "Hikari ga mieru."]
+    song = [pysubs2.SSAEvent(start=0, end=7000, style="SongAlt", text="Translated lyrics")]
+    lines = texts + ["Spoken dialogue."] * 24
+    dub = [pysubs2.SSAEvent(start=i * 1000, end=(i + 1) * 1000, text=t) for i, t in enumerate(lines)]
+    assert dsm._songalt_duplicates(song, dub) == {0, 6}
+    song[0].end = 6000  # only one overlapping possible lyric, not a run
+    assert not dsm._songalt_duplicates(song, dub)
+
+
 def test_fansub_song_lyrics_survive_alongside_the_drop(tmp_path, monkeypatch):
     monkeypatch.setattr(dsm, "signs_sub_streams", lambda video, langs: [0])
     monkeypatch.setattr(dsm, "extract", lambda video, idx, out: _song_track().save(out) or True)

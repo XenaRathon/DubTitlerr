@@ -577,6 +577,46 @@ def _song_spans(kept_events):
     return merged
 
 
+def _songalt_duplicates(kept, dub):
+    """SongAlt (#292) carries lyrics, but may share its time with spoken dialogue.
+
+    Don't extend _song_spans: it bridges gaps and also excuses missing lines in the
+    export checks. Require a real lyric over at least half the transcribed card.
+    """
+    lyrics = [
+        (ev.start, ev.end, _plain_words(ev.text)) for ev in kept if (ev.style or "").casefold() == "songalt" and not ev.is_drawing
+    ]
+    if not lyrics:
+        return set()
+
+    import publish_gate
+
+    duplicates, candidates = set(), set()
+    for i, ev in enumerate(dub):
+        words = _plain_words(ev.text)
+        if ev.end <= ev.start or len(words) < 2:
+            continue
+        matches = [
+            lyric
+            for start, end, lyric in lyrics
+            if lyric and start < ev.end and ev.start < end and 2 * (min(ev.end, end) - max(ev.start, start)) >= ev.end - ev.start
+        ]
+        if words in matches:
+            duplicates.add(i)
+        elif matches and publish_gate.is_lyric_shaped(ev.plaintext):
+            # The release may translate rather than transcribe the song. Keep
+            # ambiguous calls, names and interjections ("Yumi Sato", "Uh huh").
+            if re.search(r"[!?]|[A-Z]", ev.plaintext[1:]) or len(set(words)) < 2:
+                continue
+            if words[-1] not in {"san", "kun", "chan", "sama", "sensei"} and all(word[-1] in "aeioun" for word in words):
+                candidates.add(i)
+
+    # Only overlapping candidates can establish a song. Leave the other cards
+    # in the count for the gate's episode-share limit, never drop them by span.
+    cues = [(ev.start / 1000, ev.end / 1000, ev.plaintext if i in candidates else "") for i, ev in enumerate(dub)]
+    return duplicates | (candidates & publish_gate.song_indexes(cues))
+
+
 def _overlaps_any(start, end, spans):
     return any(start < s_end and end > s_start for s_start, s_end in spans)
 
@@ -932,8 +972,9 @@ def build(video, dub_srt, out_ass):
     base.styles["Dubtitles"] = st
     dub = pysubs2.load(dub_srt)
     song_spans = _song_spans(kept)
+    songalt = _songalt_duplicates(kept, dub)
     added = dropped_song = 0
-    for ev in dub:
+    for i, ev in enumerate(dub):
         if ev.is_comment:
             continue
         # load() turned the SRT's line breaks into \N: undo that around the cleanup so they survive it
@@ -951,7 +992,7 @@ def build(video, dub_srt, out_ass):
         # reading them. Revisit by gating on avg_logprob, which already separates sung
         # hallucination (-1.7 to -4.1) from ordinary dialogue (-0.3/-0.7), instead of
         # cutting a blanket span.
-        if _overlaps_any(ev.start, ev.end, song_spans):
+        if i in songalt or _overlaps_any(ev.start, ev.end, song_spans):
             dropped_song += 1
             continue
         ev.style = "Dubtitles"
