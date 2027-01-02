@@ -1643,7 +1643,7 @@ def test_a_301_second_trailing_chunk_is_not_folded_and_its_empty_reply_is_refuse
     assert len(transport.calls) == 2
 
 
-def test_a_last_chunk_whose_words_stop_early_with_speech_after_warns_and_completes(tmp_path, monkeypatch, capsys):
+def test_a_tone_after_the_last_word_is_reported_without_claiming_speech_or_truncation(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("GEMINI_API_KEY", SECRET)
     wav = _write_wav(tmp_path / "episode.wav", seconds=60.0)
     transport = FakeTransport(_timed_doc("One.", [("One.", 1.0, 2.0)]))
@@ -1653,7 +1653,38 @@ def test_a_last_chunk_whose_words_stop_early_with_speech_after_warns_and_complet
 
     out = capsys.readouterr().out
     assert "ends at 2.0s" in out and "runs to 60.0s" in out and "58.0s" in out
+    assert "has speech" not in out and "tail may be missing" not in out
     assert result.segments[0].text == "One."
+
+
+@pytest.mark.parametrize(
+    ("duration", "end", "report"),
+    [
+        (850.0, 339.75, True),
+        (850.16, 339.91, True),  # 10s rounds just below the threshold after subtracting the offset
+        (850.16, 339.92, False),  # 9.99s
+    ],
+)
+def test_only_the_final_gap_is_reported_in_episode_time(tmp_path, monkeypatch, capsys, duration, end, report):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    # Both chunks have audio after their words. The second starts at 500.25s,
+    # so its final gap is exactly 10s or just below the reporting threshold.
+    wav = _write_wav(tmp_path / "long.wav", seconds=duration, rate=100, quiet_s=(500.0, 501.0))
+    transport = FakeTransport(
+        _timed_doc("One.", [("One.", 1.0, 2.0)]),
+        _timed_doc("Two.", [("Two.", 339.0, end)]),
+    )
+
+    result = _gemini(transport).run(_request(wav, duration_seconds=duration))
+
+    assert len(transport.calls) == 2
+    assert result.segments[-1].words[-1].end == pytest.approx(500.25 + end)
+    out = capsys.readouterr().out
+    if report:
+        assert out.count("ends at") == 1
+        assert f"ends at {duration - 10:.1f}s" in out and f"runs to {duration:.1f}s" in out and "10.0s" in out
+    else:
+        assert "ends at" not in out
 
 
 def test_a_last_chunk_with_silence_after_its_words_does_not_warn(tmp_path, monkeypatch, capsys):

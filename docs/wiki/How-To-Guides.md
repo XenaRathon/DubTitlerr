@@ -356,7 +356,9 @@ reply where the audio has speech is refused and handled by the failure setting, 
 
 **If Gemini fails.** A failed call writes no subtitle and the log says why. Turn on `ASR_FALLBACK_TO_LOCAL` to use local faster-whisper instead; a fallback transcript is judged as local. A request that would take the month over the limit is refused and the log says why.
 
-**Known issue since 0.5.2.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes.
+**Check the end of the episode.** If the final timed word ends at least 10 seconds before the audio
+ends and the gap contains sound, the log gives both times in the episode. Play that section to check
+for missed dialogue. An ending song or a preview can also produce this note. The episode still completes.
 
 ---
 
