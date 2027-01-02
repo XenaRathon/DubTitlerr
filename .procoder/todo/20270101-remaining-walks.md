@@ -53,3 +53,10 @@ Read from the code (verified). Nothing stored is deleted.
 1. **A requested hidden show can no longer be reviewed.** A show you request is transcribed whatever its folder's name, but the review page now skips an untagged hidden one, so its queue rows cannot be reached there. Before this change it was listed. Criterion 1 requires the skip; the way out is a `{tvdb-N}` tag or a rename. Say if requested shows should be listed anyway.
 2. The log names a skipped folder but not whether it holds review work, because finding out means entering it. Extras folders are skipped by the same rule, so an episode transcribed there by hand also leaves the review page.
 3. Outside `Owns:`, walks that do not use the rule, not changed and not assessed: `unresolved.py:711`, `tools/export_reviewed.py:85`, `tools/reapply_glossary.py:110`, `tools/reopen_for_signs.py:78`.
+
+## Review
+
+214824c critic @ dubtitlerr-critic: PASS, verdict file reviews/20270101-remaining-walks/critic-214824c.json
+criteria 3/3 met
+prior findings: glossary-verify-quiet confirmed, requested-hidden-show confirmed, env-suite confirmed
+1. [N1] `common.py:273` — info: Targeted pytest (34 passed) and `ruff check` ran green here; did not re-run the full ~9,743-test suite or `procoder check` in this sandbox. `reviewer-214824c.json`'s `/tmp/review-run.YIVIC9` log is not present here.
