@@ -40,14 +40,16 @@ Done: the walks in all four files now use `common.walk_library` (six walk sites)
 
 ### What reads these walks (stored decisions and queue rows)
 
-Read from the code (verified); no walk result is used to delete or rewrite anything stored.
+Read from the code (verified). Nothing stored is deleted.
 
 - Review page: the list is `known_stems()`, the allow-list for every episode route, the index, shared rows and the status page. An episode in a skipped folder drops from all of them, and its routes refuse it. Its queue file and the show's decision store stay on disk.
 - `review_apply.py` sweep: stored decisions are not applied there; naming the episode or its folder still applies them.
 - `review_apply.py --pickup-waiting`: a waiting episode there is no longer queued.
 - `dub_signs_merge.py` direct run: a loose `.srt` there is left as it is; naming the file still merges it.
-- Arc and scope discovery: arcs and seasons found only in a skipped folder are no longer counted.
+- Arc tagging: an arc or scope found only in a skipped folder keeps its titles and tags, but its coverage record is rewritten to `stale` (`glossary_verify.py:2255`), the same as a season that was removed. A later run that finds it again writes the normal record (`:2222` for arcs). With no arc and no scope left, nothing is written (`:2191`).
 
 ### Escalation
 
-- The log names a skipped folder but not whether it holds review work, because finding out means entering it. Extras folders are skipped by the same rule, so an episode transcribed there by hand also leaves the review page. If you want a count of stored queue rows per skipped folder, that is a look inside and your call.
+1. **A requested hidden show can no longer be reviewed.** A show you request is transcribed whatever its folder's name, but the review page now skips an untagged hidden one, so its queue rows cannot be reached there. Before this change it was listed. Criterion 1 requires the skip; the way out is a `{tvdb-N}` tag or a rename. Say if requested shows should be listed anyway.
+2. The log names a skipped folder but not whether it holds review work, because finding out means entering it. Extras folders are skipped by the same rule, so an episode transcribed there by hand also leaves the review page.
+3. Outside `Owns:`, walks that do not use the rule, not changed and not assessed: `unresolved.py:711`, `tools/export_reviewed.py:85`, `tools/reapply_glossary.py:110`, `tools/reopen_for_signs.py:78`.
