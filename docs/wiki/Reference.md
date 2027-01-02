@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.5.7`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.5.8`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -838,6 +838,10 @@ record the next time it is exported, unless it is `reviewed`, which stays withou
 (for example one containing an invisible or private-use character such as an emoji
 variation selector) is published without a pointer. A manifest that exists
 but cannot be parsed stops that show, so nothing it protected is overwritten.
+
+The publisher never lists or publishes a folder whose name starts with a dot and has no
+`{tvdb-<digits>}` tag, such as a recycle bin, whether it is at the top of the library or inside a
+show. This holds for the scheduled run and the backfill, even when `SHOWS` names the folder.
 
 ### One-time backfill
 

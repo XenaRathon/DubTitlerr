@@ -76,29 +76,34 @@ the **Shared lines** list covers every episode it lists).
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`. `:latest` follows the project's
 releases, which land about nightly, so a restart can pull a newer version. To stay on one version, pin a
-release tag such as `v0.5.7` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
+release tag such as `v0.5.8` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
 shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.5.7
+## What's new in 0.5.8
 
-0.5.7 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first.
+0.5.8 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.3 or earlier with your own compose file? Add `stop_grace_period: 15m` to the `dubtitlerr` service first.
 
-- **Quicker single-episode requests.** Only new or changed videos are read for names. A show is still read in full once after this update.
-- **Review page.** It now says when a change was saved but the page could not refresh.
-- **Clearer settings** in `compose.yaml` and on the Settings page. A new image does not update your own `compose.yaml`.
+- **Recycle and hidden folders are left alone.** If a show folder's name starts with a dot, give it its `{tvdb-N}` tag so it is still processed. See [Folders the walks skip](Reference.md).
+- **Subtitle publisher** fixes, for those who run it. A normal install does not.
 
-The [0.5.7 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#057---2027-01-01) has the full list.
+The [0.5.8 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#058---2027-01-02) has the full list.
+
+---
+
+## Versioning
+
+DubTitlerr uses [Pride Versioning](https://pridever.org) from now on, written PROUD.DEFAULT.SHAME. The first number goes up for a release the author is proud of, the second for a normal release with new features or breaking changes, and the third for fixes. Earlier version numbers are unchanged.
 
 ---
 
 ## Roadmap
 
 - **Community sharing, first** - [XenaRathon/DubTitlerr-glossaries](https://github.com/XenaRathon/DubTitlerr-glossaries)
-  is the shared repository of per-show glossaries (CC0): 20 shows today. You add them by hand, either
+  is the shared repository of per-show glossaries (CC0): 29 shows today. You add them by hand, either
   by mounting a clone as `GLOSSARY_DIR` (`git pull` updates it, as `decisions.py` documents) or by copying
   a show's file into your own glossary folder (a file with the same name replaces yours, so keep a copy).
   Planned: downloading glossaries from it and contributing yours back, from inside the app, never
