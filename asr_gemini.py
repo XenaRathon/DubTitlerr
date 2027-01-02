@@ -83,10 +83,9 @@ SHORT_TAIL_S = 30.0
 # stays within CHUNK_MODEL_LIMIT_S, so it is never sent alone. Kept separate from
 # SHORT_TAIL_S: the empty-reply accept limit stays at 30 s.
 FOLD_TAIL_S = 300.0
-# A final chunk whose last timed word ends this many seconds (or more) before the chunk's
-# audio ends, while the remainder still carries speech, likely dropped its tail. Warn; the
-# episode still completes because the earlier words are valid.
-TAIL_TRUNCATION_WARN_S = 10.0
+# Report a gap this long after the final timed word only if the audio is not quiet.
+# Loudness alone cannot distinguish missed dialogue from an ending song or a preview.
+TAIL_GAP_S = 10.0
 
 # Gemini API paid-tier list prices read 2026-12-23:
 # input audio $1.25/1M tokens ($0.0019/min), output text $7.50/1M tokens ($0.0013/min).
@@ -125,10 +124,10 @@ def _wav_duration_seconds(path: str) -> float | None:
     return frames / rate if rate > 0 else None
 
 
-def _wav_has_speech(path: str, start_s: float = 0.0, end_s: float | None = None) -> bool:
+def _wav_has_signal(path: str, start_s: float = 0.0, end_s: float | None = None) -> bool:
     """True when the PCM audio in [start_s, end_s) carries a signal above a quiet noise floor.
 
-    ``end_s=None`` reads to the end. An unreadable chunk is treated as speech so an empty
+    ``end_s=None`` reads to the end. An unreadable chunk is treated as non-quiet so an empty
     reply is refused rather than silently accepted."""
     try:
         with wave.open(path, "rb") as wav:
@@ -170,21 +169,22 @@ def _last_word_end(segments) -> float | None:
     return None
 
 
-def _warn_if_tail_dropped(chunk_path: str, offset: float, parsed: _ParsedChunk) -> None:
-    """Warn when the last chunk's words stop well before its audio while speech remains."""
+def _log_tail_gap(chunk_path: str, offset: float, parsed: _ParsedChunk) -> None:
+    """Read the WAV in chunk time and report the gap in episode time."""
     last_word_end = _last_word_end(parsed.segments)
     chunk_seconds = _wav_duration_seconds(chunk_path)
     if last_word_end is None or chunk_seconds is None:
         return
     relative_end = last_word_end - offset
     gap = chunk_seconds - relative_end
-    if gap < TAIL_TRUNCATION_WARN_S:
+    # Subtracting the chunk offset can put an exact 10s gap just below the threshold.
+    if gap < TAIL_GAP_S and not math.isclose(gap, TAIL_GAP_S, rel_tol=0.0, abs_tol=1e-9):
         return
-    if not _wav_has_speech(chunk_path, relative_end):
+    if not _wav_has_signal(chunk_path, relative_end):
         return
     print(
-        f"Gemini transcription of the last chunk ends at {relative_end:.1f}s but the chunk runs to "
-        f"{chunk_seconds:.1f}s and the remaining {gap:.1f}s has speech; the tail may be missing",
+        f"Gemini's last timed word ends at {last_word_end:.1f}s. Episode audio runs to "
+        f"{offset + chunk_seconds:.1f}s. Check the final {gap:.1f}s for dialogue, music or a preview.",
         flush=True,
     )
 
@@ -854,7 +854,7 @@ class GeminiProvider(asr_provider.ASRProvider):
                                 f"chunk ({chunk_seconds:.1f}s); accepting the gap",
                                 flush=True,
                             )
-                        elif _wav_has_speech(chunk_path):
+                        elif _wav_has_signal(chunk_path):
                             raise asr_provider.ASRProviderError(
                                 f"Gemini returned an empty transcript where the audio has speech (chunk at {offset:.1f}s)"
                             )
@@ -874,7 +874,7 @@ class GeminiProvider(asr_provider.ASRProvider):
                     else:
                         segments.extend(parsed.segments)
                     if chunk_index == len(chunks) - 1:
-                        _warn_if_tail_dropped(chunk_path, offset, parsed)
+                        _log_tail_gap(chunk_path, offset, parsed)
                     if cost is None:
                         cost_known = False
                     else:
