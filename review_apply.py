@@ -253,7 +253,7 @@ def queue_waiting(root: str, apply: bool = False, requests_dir: str | None = Non
     for walk_root in dict.fromkeys((root, common.out_path(root))):
         if not os.path.isdir(walk_root):
             continue
-        for dp, _dns, fs in os.walk(walk_root):
+        for dp, _dns, fs in common.walk_library(walk_root, on_skip=common.report_skipped):
             for f in fs:
                 if f.endswith(SRT_SUFFIX):
                     stems.add(common.media_path(os.path.join(dp, f[: -len(SRT_SUFFIX)])))
@@ -1206,7 +1206,7 @@ def _walk(root: str) -> list:
     for walk_root in dict.fromkeys((root, common.out_path(root))):
         if not os.path.isdir(walk_root):
             continue
-        for dp, _dns, fs in os.walk(walk_root):
+        for dp, _dns, fs in common.walk_library(walk_root, on_skip=common.report_skipped):
             for f in fs:
                 if f.endswith(CONF_SUFFIX):
                     out.add(common.media_path(os.path.join(dp, f[: -len(CONF_SUFFIX)])))

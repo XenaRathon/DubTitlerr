@@ -55,7 +55,9 @@ from common import (
     out_for,
     out_path,
     output_mode,
+    report_skipped,
     signs_sub_streams,
+    walk_library,
     write_stage,
 )
 from common import extract_sub as extract
@@ -1042,7 +1044,7 @@ def main():
             for walk_root in dict.fromkeys((root, out_path(root))):
                 if not os.path.isdir(walk_root):
                     continue
-                for dp, _, files in os.walk(walk_root):
+                for dp, _, files in walk_library(walk_root, on_skip=report_skipped):
                     for f in files:
                         if f.endswith(SUFFIX):
                             # Map every found path back to its media spelling so a pre-OUTPUT_ROOT copy and its

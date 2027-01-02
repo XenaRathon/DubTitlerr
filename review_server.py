@@ -415,7 +415,7 @@ def _walk_library() -> tuple:
             if not os.path.isdir(walk_root):
                 continue
             real_root = os.path.realpath(walk_root)
-            for dp, _dns, fs in os.walk(walk_root):
+            for dp, _dns, fs in common.walk_library(walk_root, on_skip=common.report_skipped):
                 names = set(fs)
                 for f in fs:
                     if not f.endswith(CONF_SUFFIX):

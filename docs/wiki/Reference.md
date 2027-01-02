@@ -240,10 +240,15 @@ line for review, and the stage still records `ok`.
 | `WIKI_CACHE_DIR` | `/config/wiki_cache`        | Cached Fandom wiki responses                                                            |
 | `MODEL_DIR`      | `/subgen/models`            | Whisper model directory                                                                 |
 
-**Folders the walks skip.** Transcription, mining, term acquisition, repair, mux and the merge pass do not enter extras folders
+**Folders the walks skip.** Transcription, mining, term acquisition, repair, mux, the merge pass, the review page, `review_apply.py`
+sweeps, arc and wiki-scope discovery and direct `dub_signs_merge.py` runs do not enter extras folders
 (`data/extras.txt`), `#recycle`, `@eaDir`, `$RECYCLE.BIN`, `lost+found`, or a folder whose name starts with a dot, unless
-that name has a `{tvdb-N}` tag. A folder you point them at, or a show you request, is scanned whatever its name. A request for one
+that name has a `{tvdb-N}` tag. A folder you point them at, or a show you request, is scanned whatever its name; the review page is the exception, and
+does not list a show in a hidden folder without the tag even after you request it. A request for one
 episode does not reach into a skipped folder inside the show when it is transcribed. Pruning old mux backups looks everywhere.
+The review page, `review_apply.py` and `dub_signs_merge.py` log each folder they skip once (not `@eaDir`): review work stored
+there stays on disk, but the review page does not list it until the folder is renamed or moved back, and a sweep does not
+apply it unless you name the episode or its folder to `review_apply.py`.
 
 > **`ANIME_ROOT` and `MERGE_ROOTS` have different defaults.** The generate loop defaults to
 > `/media/Anime Library` and the merge pass to `/data/Media/Anime Library`. Set both
